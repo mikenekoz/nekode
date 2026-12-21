@@ -14,7 +14,7 @@ use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::input::{read_pending_input, wait_for_input};
 use zcode::tui::window::WindowStatus;
 use zcode::tui::{self, terminal_guard::TerminationSignal};
-use zcode::ui::backend::terminal::RatatuiTerminal;
+use zcode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
 use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
@@ -104,7 +104,12 @@ fn main() -> io::Result<()> {
         tracing::warn!(error = ?e, "keyboard protocol setup failed");
     }
 
-    let mut terminal = RatatuiTerminal::new(io::stdout(), capabilities.styled_underline)
+    let images = tui::probe::select_image_transport(&capabilities);
+    let features = TerminalFeatures {
+        styled_underline: capabilities.styled_underline,
+        images: images.filter(|_| !flag("ZCODE_DISABLE_IMAGES")),
+    };
+    let mut terminal = RatatuiTerminal::new(io::stdout(), features)
         .inspect_err(|e| tracing::error!(error = ?e, "terminal init failed"))?;
     let mut window = WindowStatus::new(capabilities.native_progress);
     let result = run_app(
@@ -189,7 +194,7 @@ impl Session {
         }
 
         if woken {
-            changed |= self.workbench.poll_kernel_bus();
+            changed |= self.workbench.poll_background();
         }
         if self.workbench.take_palette_refresh_request() {
             self.refresh_colors();

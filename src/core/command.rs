@@ -166,6 +166,7 @@ pub enum Command {
     // ==================== 视图操作 ====================
     ToggleSidebar,
     ToggleOutline,
+    ToggleMinimap,
     FocusExplorer,
     FocusSearch,
     FocusEditor,
@@ -305,6 +306,7 @@ impl Command {
             "commandLineConfirm" => Command::CommandLineConfirm,
             "toggleSidebar" => Command::ToggleSidebar,
             "toggleOutline" => Command::ToggleOutline,
+            "toggleMinimap" => Command::ToggleMinimap,
             "focusExplorer" => Command::FocusExplorer,
             "focusSearch" => Command::FocusSearch,
             "focusEditor" => Command::FocusEditor,

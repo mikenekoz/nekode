@@ -8,6 +8,7 @@
 pub mod color;
 pub mod command;
 pub mod env;
+pub mod escape;
 pub mod event;
 pub mod fuzzy;
 pub mod perf;

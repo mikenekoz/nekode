@@ -7,6 +7,7 @@
 mod frame_layout;
 mod interaction;
 mod lsp_sync;
+mod minimap;
 mod outline;
 mod preview;
 mod render_cache;
@@ -16,6 +17,7 @@ mod ui_display;
 pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
 pub(in crate::app::workbench) use interaction::InteractionState;
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
+pub(in crate::app::workbench) use minimap::MinimapState;
 pub(in crate::app::workbench) use outline::OutlineState;
 pub(in crate::app::workbench) use preview::PreviewState;
 pub(in crate::app::workbench) use render_cache::RenderCache;

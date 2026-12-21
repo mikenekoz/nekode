@@ -8,6 +8,7 @@
 use crate::core::event::KeyCode;
 use crate::core::Command;
 use crate::ui::core::geom::Rect;
+use crate::views::MinimapView;
 use std::path::PathBuf;
 
 /// 数字键 1–9 直接打开，所以最多列 9 个。
@@ -36,5 +37,6 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) dialog_buttons: Vec<(Rect, KeyCode)>,
     /// 命令行上方每条候选的位置与序号。
     pub(in crate::app::workbench) command_matches: Vec<(Rect, usize)>,
+    pub(in crate::app::workbench) minimap: Option<MinimapView>,
     pub(in crate::app::workbench) editor_area: Option<Rect>,
 }

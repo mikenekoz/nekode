@@ -46,8 +46,8 @@ mod tick;
 mod util;
 
 use state::{
-    FrameLayout, InteractionState, LspSyncState, OutlineState, PreviewState, RenderCache,
-    ThemeState, UiDisplayState,
+    FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState, PreviewState,
+    RenderCache, ThemeState, UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -193,6 +193,7 @@ pub struct Workbench {
     file_watcher: Option<FileWatcherService>,
     tab_row: TabRow,
     outline: OutlineState,
+    minimap: MinimapState,
     preview: PreviewState,
     recent_files: RecentFiles,
 }
@@ -244,6 +245,7 @@ impl Workbench {
             palette: Default::default(),
         };
 
+        let minimap = MinimapState::new(runtime.tokio_handle(), wakeup.clone());
         let mut kernel_services = KernelServiceHost::new();
         if let Some(wakeup) = wakeup {
             kernel_services.set_wakeup(wakeup);
@@ -323,6 +325,7 @@ impl Workbench {
             },
             tab_row: TabRow::default(),
             outline: OutlineState::default(),
+            minimap,
             preview: PreviewState::default(),
             recent_files,
         };

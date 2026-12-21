@@ -229,6 +229,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * Click to place the cursor, double-click to select a word, triple-click to select a line, drag to select text.
   * `Alt + Click` adds a cursor.
   * Scroll with the wheel (horizontal scrolling is supported), or drag the scrollbar.
+  * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Resting the mouse on a symbol shows the LSP hover.
   * Right-click menu: Cut, Copy, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
@@ -238,6 +239,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
+  * **Minimap**: A thumbnail of the whole file on the right, with error and warning lines marked. Ghostty and kitty draw it with real pixels, other terminals with dot characters. It hides itself when the editor is narrower than 90 columns.
   * **Tab bar**: `●` marks unsaved changes and a red name marks errors. Files with the same name also show their folder, such as `mod.rs store` and `mod.rs editor`.
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
@@ -257,7 +259,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
-* **Terminal capability detection**: At startup zcode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
+* **Terminal capability detection**: At startup zcode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, `ZCODE_DISABLE_IMAGES=1` to turn off only pixel graphics, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
 * **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.
 
 ## Configuration
@@ -277,6 +279,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
     "tab_size": 4,
     "show_line_numbers": true,
     "breadcrumbs": true,
+    "minimap": true,
     "auto_indent": true,
     "show_indent_guides": true,
     "scroll_lines": 1
@@ -289,6 +292,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
 | `tab_size` | `4` | Display width of a tab character (indentation always uses hard tabs) |
 | `show_line_numbers` | `true` | Show line numbers |
 | `breadcrumbs` | `true` | Show the file path and the function around the cursor below the tabs |
+| `minimap` | `true` | Show the minimap on the right; `View: Toggle Minimap` in the command line toggles it for the session |
 | `auto_indent` | `true` | Auto-indent on newline |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
 | `scroll_lines` | `1` | Lines scrolled per mouse-wheel step |
@@ -391,6 +395,12 @@ Install one of the following:
   set -s extended-keys-format csi-u
   set -s set-clipboard on
   set -as terminal-features 'xterm*:extkeys:clipboard'
+  ```
+
+  To have the minimap drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart zcode:
+
+  ```tmux
+  set -g allow-passthrough on
   ```
 
 ### LSP server not found

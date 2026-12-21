@@ -12,6 +12,7 @@ mod context_menu;
 mod dialogs;
 mod editor;
 mod layout;
+mod minimap;
 mod outline;
 mod overlay;
 mod sidebar;

@@ -1,8 +1,12 @@
+use crate::core::escape::ImageTransport;
 use crate::ui::backend::cell_writer::{CellWriter, UNDERCURL};
+use crate::ui::backend::graphics::{ImageStore, PLACEHOLDER};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
+use crate::ui::core::image::Image;
 use crate::ui::core::painter::{BorderKind, PaintCmd};
 use crate::ui::core::style::{Color, Mod, Style};
+use ratatui::backend::Backend as _;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect as RRect;
 use ratatui::style::{Color as RColor, Modifier as RModifier, Style as RStyle};
@@ -15,18 +19,17 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub struct RatatuiBackend<'a, 'f> {
+struct RatatuiBackend<'a, 'f> {
     frame: &'a mut Frame<'f>,
     cursor: Option<Pos>,
+    images: Option<&'a mut Images>,
 }
 
-impl<'a, 'f> RatatuiBackend<'a, 'f> {
-    pub fn new(frame: &'a mut Frame<'f>) -> Self {
-        Self {
-            frame,
-            cursor: None,
-        }
-    }
+/// 能显示图片的终端才有。
+struct Images {
+    store: ImageStore,
+    sink: FrameSink,
+    cell_pixels: (u16, u16),
 }
 
 impl Drop for RatatuiBackend<'_, '_> {
@@ -63,6 +66,36 @@ impl Backend for RatatuiBackend<'_, '_> {
 
     fn set_cursor(&mut self, pos: Option<Pos>) {
         self.cursor = pos;
+    }
+
+    fn cell_pixels(&self) -> Option<(u16, u16)> {
+        self.images.as_ref().map(|images| images.cell_pixels)
+    }
+
+    fn draw_image(&mut self, area: Rect, image: &Image, first_row: u16) {
+        let Some(images) = self.images.as_deref_mut() else {
+            return;
+        };
+        // 写进同一帧的缓冲，排在用到它的格子前面。
+        let number = match images.store.upload(image, &mut images.sink) {
+            Ok(Some(number)) => number,
+            Ok(None) => return,
+            Err(err) => return tracing::warn!(error = ?err, "image upload failed"),
+        };
+        let buf = self.frame.buffer_mut();
+        for row in 0..area.h.min(image.rows.saturating_sub(first_row)) {
+            release_covered_half(buf, area.x, area.y + row);
+            for col in 0..area.w.min(image.cols) {
+                let cell = buf.cell_mut((area.x + col, area.y + row));
+                let symbol = images.store.placeholder(first_row + row, col);
+                if let (Some(cell), Some(symbol)) = (cell, symbol) {
+                    let bg = cell.bg;
+                    cell.reset();
+                    cell.set_symbol(&symbol);
+                    cell.set_fg(RColor::Indexed(number)).set_bg(bg);
+                }
+            }
+        }
     }
 }
 
@@ -137,18 +170,47 @@ impl Write for FrameSink {
     }
 }
 
+/// 终端支持的可选能力。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TerminalFeatures {
+    /// 认识波浪线和带颜色的下划线。
+    pub styled_underline: bool,
+    /// 能显示图片，以及怎么把图片送过去。
+    pub images: Option<ImageTransport>,
+}
+
 /// Opaque terminal wrapper so the rest of the crate does not need to reference `ratatui` types.
 pub struct RatatuiTerminal {
     terminal: Terminal<CellWriter<FrameSink>>,
     sink: FrameSink,
+    images: Option<Images>,
+    area: Rect,
 }
 
 impl RatatuiTerminal {
-    /// `styled_underline`：终端是否认识波浪线和带颜色的下划线。
-    pub fn new(stdout: io::Stdout, styled_underline: bool) -> io::Result<Self> {
+    pub fn new(stdout: io::Stdout, features: TerminalFeatures) -> io::Result<Self> {
         let sink = FrameSink::new(Box::new(stdout));
-        let terminal = Terminal::new(CellWriter::new(sink.clone(), styled_underline))?;
-        Ok(Self { terminal, sink })
+        let writer = CellWriter::new(sink.clone(), features.styled_underline);
+        let terminal = Terminal::new(writer)?;
+        Ok(Self::with_parts(terminal, sink, features.images))
+    }
+
+    fn with_parts(
+        terminal: Terminal<CellWriter<FrameSink>>,
+        sink: FrameSink,
+        images: Option<ImageTransport>,
+    ) -> Self {
+        let images = images.map(|transport| Images {
+            store: ImageStore::new(transport),
+            sink: sink.clone(),
+            cell_pixels: TYPICAL_CELL,
+        });
+        Self {
+            terminal,
+            sink,
+            images,
+            area: Rect::default(),
+        }
     }
 
     pub fn draw<F>(&mut self, f: F) -> io::Result<()>
@@ -156,18 +218,64 @@ impl RatatuiTerminal {
         F: FnOnce(&mut dyn Backend, Rect),
     {
         self.sink.begin_frame();
-        let drawn = self.terminal.draw(|frame| {
-            let area: Rect = frame.area().into();
-            let mut backend = RatatuiBackend::new(frame);
-            f(&mut backend, area);
+        // 先处理窗口大小变化：它会清屏，图片要在清屏之后重新上传。
+        let resized = self.terminal.autoresize();
+        let area: Rect = self.terminal.get_frame().area().into();
+        if let Some(images) = &mut self.images {
+            images.store.begin_frame();
+            if area != self.area {
+                images.store.forget_uploads();
+                images.cell_pixels = cell_pixels(self.terminal.backend_mut());
+            }
+        }
+        self.area = area;
+
+        let images = self.images.as_mut();
+        let drawn = resized.and_then(|()| {
+            self.terminal.draw(|frame| {
+                let mut backend = RatatuiBackend {
+                    frame,
+                    cursor: None,
+                    images,
+                };
+                f(&mut backend, area);
+            })
         });
         match drawn {
             Ok(_) => self.sink.commit_frame(),
             Err(err) => {
                 self.sink.discard_frame();
+                if let Some(images) = &mut self.images {
+                    images.store.forget_uploads();
+                }
                 Err(err)
             }
         }
+    }
+}
+
+impl Drop for RatatuiTerminal {
+    fn drop(&mut self) {
+        if let Some(images) = &mut self.images {
+            let deleted = images.store.delete_all(&mut images.sink);
+            let _ = deleted.and_then(|()| images.sink.flush());
+        }
+    }
+}
+
+/// 问不到格子的像素大小时按这个画，终端会缩放到实际大小。
+const TYPICAL_CELL: (u16, u16) = (10, 20);
+
+fn cell_pixels(backend: &mut CellWriter<FrameSink>) -> (u16, u16) {
+    let Ok(size) = backend.window_size() else {
+        return TYPICAL_CELL;
+    };
+    let (grid, pixels) = (size.columns_rows, size.pixels);
+    let width = pixels.width.checked_div(grid.width);
+    let height = pixels.height.checked_div(grid.height);
+    match (width, height) {
+        (Some(width @ 1..), Some(height @ 1..)) => (width, height),
+        _ => TYPICAL_CELL,
     }
 }
 
@@ -287,7 +395,11 @@ fn style_rect(buf: &mut Buffer, rect: Rect, style: Style) {
     for y in rect.y..bottom {
         for x in rect.x..right {
             if let Some(cell) = buf.cell_mut((x, y)) {
+                let image_number = cell.symbol().starts_with(PLACEHOLDER).then_some(cell.fg);
                 cell.set_style(style);
+                if let Some(number) = image_number {
+                    cell.set_fg(number);
+                }
             }
         }
     }

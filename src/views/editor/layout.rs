@@ -2,6 +2,8 @@ use crate::kernel::editor::EditorPaneState;
 use crate::kernel::services::ports::EditorConfig;
 use crate::ui::core::geom::Rect;
 
+use super::minimap::COLS;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerticalScrollbarMetrics {
     pub track_area: Rect,
@@ -38,6 +40,7 @@ pub struct EditorPaneLayout {
     pub editor_area: Rect,
     pub gutter_area: Rect,
     pub content_area: Rect,
+    pub minimap_area: Option<Rect>,
     pub v_scrollbar_area: Option<Rect>,
 }
 
@@ -59,6 +62,7 @@ pub fn compute_editor_pane_layout(
             editor_area: Rect::default(),
             gutter_area: Rect::default(),
             content_area: Rect::default(),
+            minimap_area: None,
             v_scrollbar_area: None,
         };
     }
@@ -87,6 +91,7 @@ pub fn compute_editor_pane_layout(
     let (gutter_area, content_area) = compute_gutter(editor_area, pane, config);
     let (content_area, v_scrollbar_area) =
         compute_vertical_scrollbar(editor_area, content_area, pane);
+    let (content_area, minimap_area) = compute_minimap(editor_area, content_area, pane, config);
 
     EditorPaneLayout {
         area,
@@ -96,6 +101,7 @@ pub fn compute_editor_pane_layout(
         editor_area,
         gutter_area,
         content_area,
+        minimap_area,
         v_scrollbar_area,
     }
 }
@@ -175,6 +181,27 @@ fn compute_vertical_scrollbar(
     );
 
     (content, Some(scrollbar_area))
+}
+
+/// 编辑区窄到放不下常见的 80 列代码时，不让小地图来占地方。
+fn compute_minimap(
+    editor_area: Rect,
+    content_area: Rect,
+    pane: &EditorPaneState,
+    config: &EditorConfig,
+) -> (Rect, Option<Rect>) {
+    const MIN_EDITOR_WIDTH: u16 = 90;
+    /// 和正文隔开一列。
+    const GAP: u16 = 1;
+    let has_room = editor_area.w >= MIN_EDITOR_WIDTH && content_area.w > COLS + GAP;
+    if !config.minimap || !has_room || editor_area.h == 0 || pane.active_tab().is_none() {
+        return (content_area, None);
+    }
+    let x = content_area.right() - COLS;
+    let minimap = Rect::new(x, content_area.y, COLS, content_area.h);
+    let mut content = content_area;
+    content.w -= COLS + GAP;
+    (content, Some(minimap))
 }
 
 pub fn vertical_scrollbar_metrics(

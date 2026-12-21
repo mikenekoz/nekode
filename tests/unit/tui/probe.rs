@@ -1,7 +1,7 @@
 use super::*;
 
 const GHOSTTY: &[u8] =
-    b"\x1b[?0u\x1bP>|ghostty 1.3.1\x1b\\\x1bP1$r0;48:2::17:34:51m\x1b\\\x1b]10;rgb:d5d5/c4c4/a1a1\x1b\\\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b]4;1;rgb:fbfb/4949/3434\x1b\\\x1b[?62;22;52c";
+    b"\x1b[?0u\x1bP>|ghostty 1.3.1\x1b\\\x1bP1$r0;48:2::17:34:51m\x1b\\\x1b]10;rgb:d5d5/c4c4/a1a1\x1b\\\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b]4;1;rgb:fbfb/4949/3434\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[?62;22;52c";
 
 #[test]
 fn reads_every_reply_from_ghostty() {
@@ -16,6 +16,7 @@ fn reads_every_reply_from_ghostty() {
             true_color: true,
             styled_underline: true,
             native_progress: true,
+            kitty_images: true,
             palette: TerminalPalette {
                 foreground: Some((0xd5, 0xc4, 0xa1)),
                 background: Some((0x28, 0x2c, 0x34)),
@@ -135,4 +136,37 @@ fn native_progress_needs_a_recent_ghostty() {
     ] {
         assert_eq!(shows_native_progress(name), expected, "{name}");
     }
+}
+
+#[test]
+fn images_need_a_terminal_that_draws_them_from_placeholders() {
+    let caps = |name: &str, kitty_images| TerminalCapabilities {
+        name: Some(name.to_string()),
+        kitty_images,
+        ..Default::default()
+    };
+    let transport = |name, kitty_images, outer: Option<&str>| {
+        image_transport_for(&caps(name, kitty_images), || outer.map(String::from))
+    };
+    let direct = Some(ImageTransport::Direct);
+    let through_tmux = Some(ImageTransport::TmuxPassthrough);
+    assert_eq!(transport("ghostty 1.3.1", true, None), direct);
+    assert_eq!(transport("kitty(0.42.0)", true, None), direct);
+    assert_eq!(transport("ghostty 1.3.1", false, None), None);
+    assert_eq!(transport("WezTerm 20240203", true, None), None);
+
+    assert_eq!(
+        transport("tmux 3.6a", false, Some("on ghostty 1.3.1\n")),
+        through_tmux
+    );
+    assert_eq!(
+        transport("tmux 3.6a", false, Some("all kitty(0.42.0)")),
+        through_tmux
+    );
+    assert_eq!(
+        transport("tmux 3.6a", false, Some("off ghostty 1.3.1")),
+        None
+    );
+    assert_eq!(transport("tmux 3.6a", false, Some("on iTerm2 3.5")), None);
+    assert_eq!(transport("tmux 3.6a", false, None), None);
 }

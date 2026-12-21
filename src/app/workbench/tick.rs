@@ -21,6 +21,7 @@ impl Workbench {
         changed |= self.poll_idle_hover();
         changed |= self.poll_definition_jump_highlight();
         changed |= self.poll_outline();
+        changed |= self.minimap.poll();
         self.track_recent_file();
         self.poll_completion_rank_save();
 
@@ -89,7 +90,12 @@ impl Workbench {
         changed
     }
 
-    pub fn poll_kernel_bus(&mut self) -> bool {
+    /// 后台有结果送到，主循环被叫醒时调用。
+    pub fn poll_background(&mut self) -> bool {
+        self.poll_kernel_bus() | self.minimap.poll()
+    }
+
+    fn poll_kernel_bus(&mut self) -> bool {
         let mut changed = false;
         for _ in 0..super::MAX_KERNEL_BUS_DRAIN_PER_TICK {
             let Ok(message) = self.kernel_services.try_recv() else {

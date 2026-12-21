@@ -229,6 +229,7 @@ zcode
   * 单击定位光标，双击选中单词，三击选中整行，按住拖动选择文本。
   * `Alt + 单击` 添加一个光标。
   * 滚轮滚动（支持横向滚动），也可以拖动滚动条。
+  * 在小地图上单击跳到对应位置，拖动视口框快速滚动。
   * 鼠标停在符号上片刻会显示 LSP 悬停提示。
   * 右键菜单：剪切、复制、粘贴、全选、跳转定义、查找引用、重命名、格式化文档、Code Action。
   * 在 Markdown 文件中点击任务列表的复选框（`- [ ]`）可以直接勾选或取消。
@@ -238,6 +239,7 @@ zcode
 * **现代化 TUI 编辑器**：基于 `ratatui` 和 `crossterm` 构建，界面由侧栏、多标签页编辑区、状态栏、底部 `:` 命令行和居中浮层（telescope 风格）组成。
   * **启动页**：没有打开文件时列出最近文件（按 `1`–`9` 或点击打开）和常用操作。
   * **侧栏大纲**：文件列表下方显示当前文件的函数、类型或 Markdown 标题，跟随光标，点击跳转。直接由语法树得出，不需要语言服务器。
+  * **小地图**：编辑区右侧显示整个文件的缩略图，标出有错误和警告的行。Ghostty 和 kitty 里用真像素绘制，其他终端用点阵字符。编辑区不足 90 列时自动隐藏。
   * **标签栏**：`●` 表示有未保存的修改，文件名变红表示有错误；同名文件会带上所在的目录，例如 `mod.rs store` 和 `mod.rs editor`。
   * **面包屑**：标签栏下方显示文件路径，以及光标所在的类型和函数；窗口很矮时自动隐藏。
   * **行内诊断**：出错的代码画波浪线，行尾显示消息，行号随严重程度变色，文件列表标出有问题的文件和目录。鼠标悬停或按 `F2` 看全文。终端不支持波浪线时改用普通下划线。
@@ -257,7 +259,7 @@ zcode
 * **文件监听**：文件被外部修改时，没有未保存修改的标签页会自动重新加载；有未保存修改的标签页会标记为冲突，再保存时由你选择覆盖磁盘上的版本还是重新加载；文件被删除时也会标记出来。也可以通过命令行手动从磁盘重新加载。
 * **键位映射**：所有快捷键都可以在 `setting.json` 中按上下文重新绑定或解绑。
 * **剪贴板集成**：与系统剪贴板互通；通过 SSH 或在 tmux 里使用时，复制还会用 OSC 52 送到你面前这台机器的剪贴板。
-* **终端能力自动探测**：启动时直接询问终端的配色、是否支持真彩色和增强键盘协议，不依赖环境变量，SSH 下同样有效。设置 `ZCODE_DISABLE_TERM_PROBE=1` 可跳过，用 `ZCODE_COLOR_SUPPORT=truecolor|256|16` 可手动指定颜色。
+* **终端能力自动探测**：启动时直接询问终端的配色、是否支持真彩色和增强键盘协议，不依赖环境变量，SSH 下同样有效。设置 `ZCODE_DISABLE_TERM_PROBE=1` 可跳过，`ZCODE_DISABLE_IMAGES=1` 只关掉像素图形，用 `ZCODE_COLOR_SUPPORT=truecolor|256|16` 可手动指定颜色。
 * **设置热重载**：修改并保存 `setting.json` 后会自动生效，无需重启。
 
 ## 配置
@@ -277,6 +279,7 @@ zcode
     "tab_size": 4,
     "show_line_numbers": true,
     "breadcrumbs": true,
+    "minimap": true,
     "auto_indent": true,
     "show_indent_guides": true,
     "scroll_lines": 1
@@ -289,6 +292,7 @@ zcode
 | `tab_size` | `4` | Tab 字符的显示宽度（缩进本身始终使用硬 Tab） |
 | `show_line_numbers` | `true` | 是否显示行号 |
 | `breadcrumbs` | `true` | 是否在标签栏下方显示文件路径和光标所在的函数 |
+| `minimap` | `true` | 是否在右侧显示小地图；也可以在命令行用 `View: Toggle Minimap` 临时切换 |
 | `auto_indent` | `true` | 换行时是否自动缩进 |
 | `show_indent_guides` | `true` | 是否显示缩进引导线（也兼容 `showIndentGuides` 写法） |
 | `scroll_lines` | `1` | 每次滚轮滚动的行数 |
@@ -391,6 +395,12 @@ zcode
   set -s extended-keys-format csi-u
   set -s set-clipboard on
   set -as terminal-features 'xterm*:extkeys:clipboard'
+  ```
+
+  想让小地图在 tmux 里也用真像素绘制（外层终端得是 Ghostty 或 kitty），再加一行，然后重启 zcode：
+
+  ```tmux
+  set -g allow-passthrough on
   ```
 
 ### LSP server 找不到

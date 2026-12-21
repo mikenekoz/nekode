@@ -45,6 +45,7 @@ static COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("View: Toggle Sidebar", "", Command::ToggleSidebar),
     ("View: Toggle Outline", "", Command::ToggleOutline),
+    ("View: Toggle Minimap", "", Command::ToggleMinimap),
     ("View: Focus Explorer", "", Command::FocusExplorer),
     ("View: Focus Search", "", Command::FocusSearch),
     ("View: Focus Editor", "", Command::FocusEditor),

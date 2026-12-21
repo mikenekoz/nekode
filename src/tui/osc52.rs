@@ -1,10 +1,8 @@
+use crate::core::escape::{base64, tmux_passthrough};
 use std::io::{self, Write};
 
 const OSC52_PREFIX: &str = "\x1b]52;c;";
 const OSC52_SUFFIX_BEL: &str = "\x07";
-
-const TMUX_PREFIX: &str = "\x1bPtmux;\x1b\x1b]52;c;";
-const TMUX_SUFFIX: &str = "\x07\x1b\\";
 
 // Many terminals apply fairly small OSC52 length limits; keep this conservative.
 pub const OSC52_MAX_BYTES: usize = 100 * 1024; // 100KB
@@ -60,12 +58,11 @@ pub fn build_sequence(text: &str, env: Osc52Env) -> Result<String, Osc52Error> {
         return Err(Osc52Error::TooLarge { bytes: bytes.len() });
     }
 
-    let b64 = base64_encode(bytes);
-    let mut seq = format!("{OSC52_PREFIX}{b64}{OSC52_SUFFIX_BEL}");
+    let mut seq = format!("{OSC52_PREFIX}{}{OSC52_SUFFIX_BEL}", base64(bytes));
     if env.is_tmux {
         // 直发需要 `set-clipboard on`，透传需要 `allow-passthrough on`，两者默认都关；
         // 都发一遍，用户开了哪个都能用。
-        seq.push_str(&format!("{TMUX_PREFIX}{b64}{TMUX_SUFFIX}"));
+        seq.push_str(&tmux_passthrough(&seq));
     }
     Ok(seq)
 }
@@ -79,43 +76,6 @@ pub fn write_sequence<W: Write>(mut w: W, text: &str, env: Osc52Env) -> Result<(
 
 pub fn copy_to_clipboard(text: &str) -> Result<(), Osc52Error> {
     write_sequence(io::stdout(), text, Osc52Env::detect())
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b0 = bytes[i];
-        let b1 = bytes.get(i + 1).copied().unwrap_or(0);
-        let b2 = bytes.get(i + 2).copied().unwrap_or(0);
-
-        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
-        let c0 = TABLE[((n >> 18) & 0x3f) as usize] as char;
-        let c1 = TABLE[((n >> 12) & 0x3f) as usize] as char;
-        let c2 = TABLE[((n >> 6) & 0x3f) as usize] as char;
-        let c3 = TABLE[(n & 0x3f) as usize] as char;
-
-        out.push(c0);
-        out.push(c1);
-
-        if i + 1 < bytes.len() {
-            out.push(c2);
-        } else {
-            out.push('=');
-        }
-
-        if i + 2 < bytes.len() {
-            out.push(c3);
-        } else {
-            out.push('=');
-        }
-
-        i = i.saturating_add(3);
-    }
-
-    out
 }
 
 #[cfg(test)]

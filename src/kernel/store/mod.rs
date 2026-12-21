@@ -589,6 +589,11 @@ impl Store {
                 self.state.ui.outline_visible = !self.state.ui.outline_visible;
                 DispatchResult::changed(true)
             }
+            Command::ToggleMinimap => {
+                let config = &mut self.state.editor.config;
+                config.minimap = !config.minimap;
+                DispatchResult::changed(true)
+            }
             Command::FocusExplorer => {
                 self.state.ui.focus = FocusTarget::Explorer;
                 self.state.ui.sidebar_visible = true;

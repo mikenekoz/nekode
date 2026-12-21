@@ -4,6 +4,8 @@ pub mod color_support;
 pub mod geom;
 #[path = "primitives/id.rs"]
 pub mod id;
+#[path = "scene/image.rs"]
+pub mod image;
 #[path = "interaction/input.rs"]
 pub mod input;
 #[path = "primitives/layout.rs"]

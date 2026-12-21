@@ -569,6 +569,7 @@ impl Workbench {
             self.paint_start_page(&mut painter, layout.editor_area);
         }
         backend.draw(layout.area, painter.cmds());
+        self.render_minimap(backend, &layout);
     }
 }
 

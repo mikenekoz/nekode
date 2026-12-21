@@ -8,6 +8,7 @@
 
 use super::terminal_guard::KeyboardProtocol;
 use crate::core::color::{Rgb, TerminalPalette};
+use crate::core::escape::ImageTransport;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ const PROBE_RGB: [&str; 3] = ["17", "34", "51"];
 
 /// 依次为：kitty 键盘协议、终端名与版本、真彩色（设色 → 读回 → 复位）。
 const FEATURE_QUERIES: &str = "\x1b[?u\x1b[>0q\x1b[48;2;17;34;51m\x1bP$qm\x1b\\\x1b[0m";
+/// 用 kitty 图形协议传一个像素，只问行不行，不显示。
+const IMAGE_QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 const DA1_QUERY: &str = "\x1b[c";
 
 /// 距上次收到数据多久没动静就放弃。SSH 往返可能有几百毫秒，留足余量，避免应答迟到后
@@ -33,6 +36,8 @@ pub struct TerminalCapabilities {
     pub styled_underline: bool,
     /// 能在窗口上显示原生进度条（OSC 9;4）。
     pub native_progress: bool,
+    /// 接受 kitty 图形协议的图片。
+    pub kitty_images: bool,
     pub palette: TerminalPalette,
     /// 是否等到了 DA1；为假说明应答不完整。
     pub complete: bool,
@@ -43,8 +48,11 @@ pub fn probe_terminal() -> TerminalCapabilities {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return TerminalCapabilities::default();
     }
+    // tmux 会把这种序列当成窗格标题，不能对它问。
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    let image_query = if in_tmux { "" } else { IMAGE_QUERY };
     query_terminal(&format!(
-        "{FEATURE_QUERIES}{}{DA1_QUERY}",
+        "{FEATURE_QUERIES}{image_query}{}{DA1_QUERY}",
         palette_queries()
     ))
     .and_then(|caps| {
@@ -165,6 +173,14 @@ fn parse_replies(bytes: &[u8]) -> TerminalCapabilities {
                 }
                 rest = &body[end + 2..];
             }
+            Some(b'_') => {
+                let body = &rest[1..];
+                let Some(end) = body.windows(2).position(|w| w == b"\x1b\\") else {
+                    break;
+                };
+                caps.kitty_images |= body[..end].starts_with(b"G") && body[..end].ends_with(b";OK");
+                rest = &body[end + 2..];
+            }
             Some(b']') => {
                 let body = &rest[1..];
                 // 以 BEL 或 ST 结尾，看终端习惯。
@@ -273,10 +289,52 @@ fn keyboard_protocol_for(
     KeyboardProtocol::Legacy
 }
 
+/// 能不能显示图片，以及怎么把图片送过去。
+///
+/// 只认会用占位符显示图片的终端：别的终端支持图形协议，也只能把图画在固定位置，滚动和浮层
+/// 都会错乱。
+pub fn select_image_transport(caps: &TerminalCapabilities) -> Option<ImageTransport> {
+    image_transport_for(caps, tmux_outer_terminal)
+}
+
+fn image_transport_for(
+    caps: &TerminalCapabilities,
+    tmux_outer: impl FnOnce() -> Option<String>,
+) -> Option<ImageTransport> {
+    let has_placeholders = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("ghostty") || name.starts_with("kitty")
+    };
+    let name = caps.name.as_deref()?;
+    if has_placeholders(name) {
+        return caps.kitty_images.then_some(ImageTransport::Direct);
+    }
+    if !name.starts_with("tmux") {
+        return None;
+    }
+    let outer = tmux_outer()?;
+    let (passthrough, outer_name) = outer.trim().split_once(' ')?;
+    let gets_through = matches!(passthrough, "on" | "all") && has_placeholders(outer_name);
+    gets_through.then_some(ImageTransport::TmuxPassthrough)
+}
+
+/// `allow-passthrough` 的取值，和 tmux 外面那个终端自报的名字。
+fn tmux_outer_terminal() -> Option<String> {
+    ask_tmux(&[
+        "display-message",
+        "-p",
+        "#{allow-passthrough} #{client_termtype}",
+    ])
+}
+
 fn tmux_extended_keys_format() -> Option<String> {
+    ask_tmux(&["show-options", "-sv", "extended-keys-format"])
+}
+
+fn ask_tmux(args: &[&str]) -> Option<String> {
     std::env::var_os("TMUX")?;
     let output = std::process::Command::new("tmux")
-        .args(["show-options", "-sv", "extended-keys-format"])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;

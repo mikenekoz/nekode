@@ -124,6 +124,7 @@ impl Workbench {
 
     fn press_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
         self.interaction.editor_scrollbar_drag = None;
+        self.interaction.minimap_drag = None;
         let (x, y) = (event.column, event.row);
         let pane = self.store.state().editor.pane(self.active_editor_pane());
         let Some(pane) = pane else {
@@ -148,7 +149,7 @@ impl Workbench {
             }
             return true;
         }
-        if self.press_scrollbar(layout, x, y) {
+        if self.press_minimap(x, y) || self.press_scrollbar(layout, x, y) {
             return true;
         }
         let Some((x, y)) = hit_test_editor_mouse(layout, x, y) else {
@@ -218,6 +219,9 @@ impl Workbench {
     }
 
     fn drag_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
+        if self.drag_minimap(event.row) {
+            return true;
+        }
         if let Some(grab_offset) = self.interaction.editor_scrollbar_drag {
             if let Some(metrics) = self.scrollbar_metrics(layout) {
                 self.scroll_editor_to(metrics.line_offset_for_pointer_row(event.row, grab_offset));
@@ -259,7 +263,9 @@ impl Workbench {
     }
 
     fn release_in_editor(&mut self, ui_out: &UiRuntimeOutput) {
-        if self.interaction.editor_scrollbar_drag.take().is_some() {
+        let scrollbar = self.interaction.editor_scrollbar_drag.take();
+        let minimap = self.interaction.minimap_drag.take();
+        if scrollbar.is_some() || minimap.is_some() {
             return;
         }
         let mut on_tab = false;
@@ -396,7 +402,7 @@ impl Workbench {
         }
     }
 
-    fn scroll_editor_to(&mut self, line_offset: usize) {
+    pub(super) fn scroll_editor_to(&mut self, line_offset: usize) {
         if let Some(tab) = self.active_editor_tab() {
             self.scroll_editor_by(line_offset as isize - tab.viewport.line_offset as isize);
         }

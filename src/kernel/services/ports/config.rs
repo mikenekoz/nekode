@@ -11,6 +11,8 @@ pub struct EditorConfig {
     pub show_line_numbers: bool,
     /// 标签栏下显示文件路径和光标所在的函数。
     pub breadcrumbs: bool,
+    /// 编辑区右侧显示整个文件的缩略图；窗口较窄时自动隐藏。
+    pub minimap: bool,
     pub auto_indent: bool,
     #[serde(alias = "showIndentGuides")]
     pub show_indent_guides: bool,
@@ -114,6 +116,7 @@ impl Default for EditorConfig {
             scroll_lines: 1,
             show_line_numbers: true,
             breadcrumbs: true,
+            minimap: true,
             auto_indent: true,
             show_indent_guides: true,
             lsp_input_timing: LspInputTimingConfig::default(),

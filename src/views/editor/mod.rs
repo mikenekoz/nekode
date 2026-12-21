@@ -4,6 +4,7 @@ pub mod coord;
 mod diagnostics;
 mod hit_test;
 mod layout;
+mod minimap;
 mod render;
 mod search_bar_layout;
 mod tab_row;
@@ -15,6 +16,10 @@ pub use hit_test::{
 pub use layout::{
     compute_editor_pane_layout, vertical_scrollbar_metrics, EditorPaneLayout,
     VerticalScrollbarMetrics,
+};
+pub use minimap::{
+    MinimapInk, MinimapTile, MinimapView, TileSource, COLS as MINIMAP_COLS,
+    TILE_ROWS as MINIMAP_TILE_ROWS,
 };
 pub use render::{
     cursor_position_editor, paint_editor_pane, EditorPaneRenderOptions, TransientRowHighlight,

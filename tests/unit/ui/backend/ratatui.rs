@@ -36,7 +36,7 @@ fn terminal_with(recorder: &Recorder, styled_underline: bool) -> RatatuiTerminal
         },
     )
     .unwrap();
-    RatatuiTerminal { terminal, sink }
+    RatatuiTerminal::with_parts(terminal, sink, Some(ImageTransport::Direct))
 }
 
 fn text(x: u16, y: u16, text: &str) -> PaintCmd {
@@ -175,4 +175,41 @@ fn undercurl_falls_back_to_a_plain_underline() {
         plain.contains("\x1b[4m\x1b[38;5;4;49mbad\x1b[0mok"),
         "{plain:?}"
     );
+}
+
+#[test]
+fn an_image_is_uploaded_before_the_cells_that_show_it() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    let image = Image::from_rgba(4, 2, (4, 2), &[9; 32]);
+    let highlight = PaintCmd::StyleRect {
+        rect: Rect::new(0, 0, 20, 1),
+        style: Style::default()
+            .bg(Color::Indexed(4))
+            .fg(Color::Indexed(200)),
+    };
+    let mut draw = |cmds: &[PaintCmd]| {
+        term.draw(|backend, area| {
+            assert!(backend.cell_pixels().is_some());
+            backend.draw_image(Rect::new(2, 0, 4, 3), &image, 1);
+            backend.draw(area, cmds);
+        })
+        .unwrap();
+        String::from_utf8(recorder.writes().last().unwrap().clone()).unwrap()
+    };
+
+    let frame = draw(&[]);
+    let upload = frame.find("\x1b_Ga=T").expect("upload");
+    let first = frame.find(PLACEHOLDER).expect("placeholder");
+    assert!(upload < first);
+    // 只剩图片的最后一行，占 4 格。
+    assert_eq!(frame.matches(PLACEHOLDER).count(), 4);
+
+    // 整行换底色时，图片编号（前景色）不能被改掉。
+    let frame = draw(&[highlight]);
+    assert!(!frame.contains("\x1b_G"));
+    assert!(frame.contains("\x1b[38;5;1;48;5;4m"), "{frame:?}");
+
+    drop(term);
+    assert!(contains(&recorder.writes().concat(), b"\x1b_Ga=d,d=I"));
 }

@@ -56,6 +56,15 @@ impl Theme {
         }
     }
 
+    /// 小地图上标出当前可见范围的底色。
+    pub fn minimap_slider_bg(&self) -> Color {
+        if self.is_layered() {
+            self.md_code_bg
+        } else {
+            self.palette_selected_bg
+        }
+    }
+
     pub fn syntax_fg(&self, group: SyntaxColorGroup) -> Color {
         self.syntax_colors[group as usize]
     }

@@ -30,6 +30,7 @@ fn layout_with_content_area(content_area: Rect) -> crate::views::EditorPaneLayou
         editor_area: Rect::new(0, 1, 80, 23),
         gutter_area: Rect::new(0, 1, content_area.x, content_area.h),
         content_area,
+        minimap_area: None,
         v_scrollbar_area: None,
     }
 }

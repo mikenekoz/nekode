@@ -1,3 +1,4 @@
+use crate::core::color::{Rgb, TerminalPalette};
 use crate::ui::core::color_support::TerminalColorSupport;
 use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
@@ -63,6 +64,19 @@ fn map_color_for_support(color: Color, support: TerminalColorSupport) -> Color {
             let (r, g, b) = ansi256_index_to_rgb(i);
             Color::Indexed(rgb_to_ansi16_index(r, g, b))
         }
+    }
+}
+
+/// 颜色在当前终端里实际显示成什么样，用来画图片。默认前景色不知道时按中灰算。
+pub fn color_to_rgb(color: Color, palette: &TerminalPalette) -> Rgb {
+    const UNKNOWN_FOREGROUND: Rgb = (160, 160, 160);
+    match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Indexed(index) => {
+            let known = palette.ansi.get(index as usize).copied().flatten();
+            known.unwrap_or_else(|| ansi256_index_to_rgb(index))
+        }
+        Color::Reset => palette.foreground.unwrap_or(UNKNOWN_FOREGROUND),
     }
 }
 
