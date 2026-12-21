@@ -7,14 +7,16 @@
 //! 前面不会再有别的应答，不支持的查询也不必等超时。
 
 use super::terminal_guard::KeyboardProtocol;
+use crate::ui::core::color_support::{Rgb, TerminalPalette};
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
 /// 用来探测真彩色的前景无关颜色：设成背景色再读回来，读得到原值才算支持。
 const PROBE_RGB: [&str; 3] = ["17", "34", "51"];
 
-/// 依次为：kitty 键盘协议、终端名与版本、真彩色（设色 → 读回 → 复位）、DA1。
-const QUERIES: &[u8] = b"\x1b[?u\x1b[>0q\x1b[48;2;17;34;51m\x1bP$qm\x1b\\\x1b[0m\x1b[c";
+/// 依次为：kitty 键盘协议、终端名与版本、真彩色（设色 → 读回 → 复位）。
+const FEATURE_QUERIES: &str = "\x1b[?u\x1b[>0q\x1b[48;2;17;34;51m\x1bP$qm\x1b\\\x1b[0m";
+const DA1_QUERY: &str = "\x1b[c";
 
 /// 距上次收到数据多久没动静就放弃。SSH 往返可能有几百毫秒，留足余量，避免应答迟到后
 /// 被当成用户输入。
@@ -27,6 +29,7 @@ pub struct TerminalCapabilities {
     pub name: Option<String>,
     pub kitty_keyboard: bool,
     pub true_color: bool,
+    pub palette: TerminalPalette,
     /// 是否等到了 DA1；为假说明应答不完整。
     pub complete: bool,
 }
@@ -36,15 +39,43 @@ pub fn probe_terminal() -> TerminalCapabilities {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return TerminalCapabilities::default();
     }
-    query_terminal().unwrap_or_else(|err| {
+    query_terminal(&format!(
+        "{FEATURE_QUERIES}{}{DA1_QUERY}",
+        palette_queries()
+    ))
+    .and_then(|caps| {
+        // 不认识某条查询的终端可能把它当文本显示出来。
+        let mut stdout = io::stdout();
+        stdout.write_all(b"\x1b[0m\x1b[2J\x1b[H")?;
+        stdout.flush()?;
+        Ok(caps)
+    })
+    .unwrap_or_else(|err| {
         tracing::warn!(error = ?err, "terminal probe failed");
         TerminalCapabilities::default()
     })
 }
 
-fn query_terminal() -> io::Result<TerminalCapabilities> {
+/// 重新问一次配色（终端可能已换主题或随系统切换深浅色）。只该对启动时答过的终端调用，
+/// 否则会白等超时；等待期间收到的按键会被丢弃。
+pub fn probe_palette() -> Option<TerminalPalette> {
+    let caps = query_terminal(&format!("{}{DA1_QUERY}", palette_queries())).ok()?;
+    caps.palette.background.is_some().then_some(caps.palette)
+}
+
+/// 前景（OSC 10）、背景（OSC 11）与 16 个调色板颜色（OSC 4）。调色板逐个问：有的终端只认
+/// 一条序列里的第一个编号。
+fn palette_queries() -> String {
+    let mut queries = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
+    for index in 0..16 {
+        queries.push_str(&format!("\x1b]4;{index};?\x1b\\"));
+    }
+    queries
+}
+
+fn query_terminal(queries: &str) -> io::Result<TerminalCapabilities> {
     let mut stdout = io::stdout();
-    stdout.write_all(QUERIES)?;
+    stdout.write_all(queries.as_bytes())?;
     stdout.flush()?;
 
     let started = Instant::now();
@@ -66,10 +97,6 @@ fn query_terminal() -> io::Result<TerminalCapabilities> {
             caps = parse_replies(&replies);
         }
     }
-
-    // 不认识某条查询的终端可能把它当文本显示出来。
-    stdout.write_all(b"\x1b[0m\x1b[2J\x1b[H")?;
-    stdout.flush()?;
     Ok(caps)
 }
 
@@ -134,11 +161,54 @@ fn parse_replies(bytes: &[u8]) -> TerminalCapabilities {
                 }
                 rest = &body[end + 2..];
             }
+            Some(b']') => {
+                let body = &rest[1..];
+                // 以 BEL 或 ST 结尾，看终端习惯。
+                let Some(end) = body.iter().position(|b| matches!(b, 0x07 | 0x1b)) else {
+                    break;
+                };
+                let payload = String::from_utf8_lossy(&body[..end]);
+                read_color_reply(&payload, &mut caps.palette);
+                rest = &body[end..];
+            }
             _ => {}
         }
     }
     caps.true_color |= caps.name.as_deref().is_some_and(is_true_color_terminal);
     caps
+}
+
+/// 读取 `10;颜色`、`11;颜色` 或 `4;编号;颜色` 形式的应答，其余忽略。
+fn read_color_reply(payload: &str, palette: &mut TerminalPalette) {
+    let fields: Vec<&str> = payload.split(';').collect();
+    match fields.as_slice() {
+        ["10", color] => palette.foreground = parse_x11_color(color),
+        ["11", color] => palette.background = parse_x11_color(color),
+        ["4", index, color] => {
+            let slot = index
+                .parse()
+                .ok()
+                .and_then(|i: usize| palette.ansi.get_mut(i));
+            if let Some(slot) = slot {
+                *slot = parse_x11_color(color);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 解析 `rgb:RRRR/GGGG/BBBB`；每个分量 1 到 4 位十六进制，按各自位数归一到 8 位。
+fn parse_x11_color(value: &str) -> Option<Rgb> {
+    let (_, channels) = value.split_once(':')?;
+    let mut channels = channels.split('/').map(|hex| {
+        let max = match hex.len() {
+            len @ 1..=4 => (1u32 << (4 * len)) - 1,
+            _ => return None,
+        };
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        Some(((value * 255 + max / 2) / max) as u8)
+    });
+    Some((channels.next()??, channels.next()??, channels.next()??))
 }
 
 /// 终端回报的 SGR 里是否原样带着探测色。分隔符 `;` 与 `:` 两种写法都有，后者可能多一个

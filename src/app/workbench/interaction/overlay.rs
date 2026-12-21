@@ -23,16 +23,14 @@ impl Workbench {
                     return EventResult::Consumed;
                 }
 
-                // 内层：去掉边框；标题占一行；search 额外有 query + summary 两行。
-                let inner_top = popup.y.saturating_add(1);
-                let list_top = match kind {
-                    OverlayKind::Search => inner_top.saturating_add(3),
-                    _ => inner_top.saturating_add(1),
-                };
-                if event.row < list_top {
+                let Some(list) = self
+                    .frame_layout
+                    .overlay_list_area
+                    .filter(|list| util::rect_contains(*list, event.column, event.row))
+                else {
                     return EventResult::Consumed;
-                }
-                let visible_row = (event.row - list_top) as usize;
+                };
+                let visible_row = (event.row - list.y) as usize;
 
                 match kind {
                     OverlayKind::Search => self.click_search_row(visible_row),

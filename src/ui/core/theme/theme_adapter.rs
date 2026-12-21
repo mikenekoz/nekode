@@ -1,4 +1,3 @@
-use crate::kernel::editor::SyntaxColorGroup;
 use crate::ui::core::color_support::TerminalColorSupport;
 use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
@@ -8,7 +7,7 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
         return theme.clone();
     }
 
-    let mut adapted = Theme {
+    Theme {
         focus_border: map_color_for_support(theme.focus_border, support),
         separator: map_color_for_support(theme.separator, support),
         accent_fg: map_color_for_support(theme.accent_fg, support),
@@ -25,10 +24,9 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
         indent_guide_fg: map_color_for_support(theme.indent_guide_fg, support),
         editor_bg: map_color_for_support(theme.editor_bg, support),
         sidebar_bg: map_color_for_support(theme.sidebar_bg, support),
+        tab_bar_bg: map_color_for_support(theme.tab_bar_bg, support),
         popup_bg: map_color_for_support(theme.popup_bg, support),
         statusbar_bg: map_color_for_support(theme.statusbar_bg, support),
-        mode_insert_bg: map_color_for_support(theme.mode_insert_bg, support),
-        mode_text_fg: map_color_for_support(theme.mode_text_fg, support),
         md_heading1_fg: map_color_for_support(theme.md_heading1_fg, support),
         md_heading2_fg: map_color_for_support(theme.md_heading2_fg, support),
         md_heading3_fg: map_color_for_support(theme.md_heading3_fg, support),
@@ -45,58 +43,6 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
         search_match_bg: map_color_for_support(theme.search_match_bg, support),
         search_current_match_bg: map_color_for_support(theme.search_current_match_bg, support),
         bracket_match_fg: map_color_for_support(theme.bracket_match_fg, support),
-    };
-
-    apply_non_truecolor_syntax_palette(&mut adapted, theme, support);
-    adapted
-}
-
-fn apply_non_truecolor_syntax_palette(
-    adapted: &mut Theme,
-    original: &Theme,
-    support: TerminalColorSupport,
-) {
-    let defaults = Theme::default();
-
-    const FALLBACKS: &[(SyntaxColorGroup, u8, u8)] = &[
-        (SyntaxColorGroup::Comment, 65, 2),
-        (SyntaxColorGroup::Keyword, 33, 4),
-        (SyntaxColorGroup::KeywordControl, 5, 5),
-        (SyntaxColorGroup::String, 114, 10),
-        (SyntaxColorGroup::Number, 108, 10),
-        (SyntaxColorGroup::Type, 44, 6),
-        (SyntaxColorGroup::Attribute, 44, 6),
-        (SyntaxColorGroup::Namespace, 44, 6),
-        (SyntaxColorGroup::Macro, 68, 4),
-        (SyntaxColorGroup::Function, 179, 11),
-        (SyntaxColorGroup::Variable, 81, 6),
-        (SyntaxColorGroup::Constant, 39, 12),
-        (SyntaxColorGroup::Regex, 167, 9),
-        (SyntaxColorGroup::Tag, 33, 4),
-    ];
-
-    for &(group, ansi256, ansi16) in FALLBACKS {
-        maybe_apply_syntax_fallback(
-            &mut adapted.syntax_colors[group as usize],
-            original.syntax_colors[group as usize],
-            defaults.syntax_colors[group as usize],
-            support,
-            ansi256,
-            ansi16,
-        );
-    }
-}
-
-fn maybe_apply_syntax_fallback(
-    out: &mut Color,
-    original: Color,
-    default: Color,
-    support: TerminalColorSupport,
-    ansi256_index: u8,
-    ansi16_index: u8,
-) {
-    if original == default {
-        *out = syntax_fallback_color(support, ansi256_index, ansi16_index);
     }
 }
 
@@ -116,20 +62,6 @@ fn map_color_for_support(color: Color, support: TerminalColorSupport) -> Color {
             let (r, g, b) = ansi256_index_to_rgb(i);
             Color::Indexed(rgb_to_ansi16_index(r, g, b))
         }
-    }
-}
-
-fn syntax_fallback_color(
-    support: TerminalColorSupport,
-    ansi256_index: u8,
-    ansi16_index: u8,
-) -> Color {
-    match support {
-        TerminalColorSupport::TrueColor => {
-            unreachable!("syntax fallback palette should only apply in non-truecolor mode")
-        }
-        TerminalColorSupport::Ansi256 => Color::Indexed(ansi256_index),
-        TerminalColorSupport::Ansi16 => Color::Indexed(ansi16_index),
     }
 }
 

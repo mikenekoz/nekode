@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use crate::core::Command;
 use crate::kernel::editor::EditorAction;
+use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::panel::problems::ProblemItem;
 use crate::kernel::panel::symbols::SymbolItem;
@@ -27,6 +28,7 @@ pub enum Action {
     Editor(EditorAction),
     OpenPath(PathBuf),
     Tick,
+    SetOutlineVisible(bool),
     EditorConfigUpdated {
         config: EditorConfig,
     },
@@ -179,7 +181,17 @@ pub enum Action {
     LspApplyWorkspaceEdit {
         edit: LspWorkspaceEdit,
     },
-    LspProgressEnd,
+    LspServerPhase {
+        server: LspServerKind,
+        root: PathBuf,
+        phase: LspServerPhase,
+    },
+    LspProgress {
+        server: LspServerKind,
+        root: PathBuf,
+        token: String,
+        update: LspProgressUpdate,
+    },
     CompletionClose,
     CompletionMoveSelection {
         delta: isize,

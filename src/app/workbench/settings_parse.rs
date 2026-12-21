@@ -15,6 +15,7 @@ pub(super) struct ParsedSettings {
     pub editor_config: EditorConfig,
     pub lsp_settings_override: Option<(String, Vec<String>, Option<serde_json::Value>)>,
     pub lsp_server_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
+    pub outline_visible: bool,
 }
 
 pub(super) fn parse_settings(settings: Settings) -> ParsedSettings {
@@ -92,6 +93,7 @@ pub(super) fn parse_settings(settings: Settings) -> ParsedSettings {
         editor_config: settings.editor,
         lsp_settings_override,
         lsp_server_overrides,
+        outline_visible: settings.ui.outline,
     }
 }
 

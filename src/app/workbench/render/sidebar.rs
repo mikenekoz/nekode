@@ -1,4 +1,4 @@
-use super::super::Workbench;
+use super::super::{active_tab, Workbench};
 use crate::models::{FileTreeRow, NodeId};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
@@ -42,8 +42,11 @@ impl Workbench {
 
             let hovered = self.ui_runtime.hovered() == Some(splitter_id)
                 || self.interaction.sidebar_split_dragging;
+            // 两侧底色不同就足以分界，竖线只在能拖动时出现。
             let fg = if hovered {
                 self.theme.core.focus_border
+            } else if self.theme.core.is_layered() {
+                self.theme.core.sidebar_bg
             } else {
                 self.theme.core.separator
             };
@@ -61,14 +64,24 @@ impl Workbench {
         // Clear the sidebar background so old content doesn't leak through on partial redraws.
         painter.fill_rect(inner, UiStyle::default().bg(self.theme.core.sidebar_bg));
 
-        // 头部：聚焦时 " EXPLORER"，否则 " explorer"（青色加粗），下方留一空行。
+        // 头部：工作区名，焦点在文件列表时点亮，下方留一空行。
         let header_h = 2u16.min(inner.h);
         if header_h >= 1 {
-            let focused = self.store.state().ui.focus == crate::kernel::FocusTarget::Explorer;
-            let header = if focused { " EXPLORER" } else { " explorer" };
+            let state = self.store.state();
+            let name = state.workspace_root.file_name();
+            let header = format!(
+                " {}",
+                name.unwrap_or(state.workspace_root.as_os_str())
+                    .to_string_lossy()
+            );
+            let fg = if state.ui.focus == crate::kernel::FocusTarget::Explorer {
+                self.theme.core.header_fg
+            } else {
+                self.theme.core.palette_fg
+            };
             let header_style = UiStyle::default()
                 .bg(self.theme.core.sidebar_bg)
-                .fg(self.theme.core.header_fg)
+                .fg(fg)
                 .add_mod(crate::ui::core::style::Mod::BOLD);
             let header_clip = UiRect::new(inner.x, inner.y, inner.w, 1);
             painter.text_clipped(
@@ -79,12 +92,30 @@ impl Workbench {
             );
         }
 
-        let tree_area = UiRect::new(
+        let below_header = UiRect::new(
             inner.x,
             inner.y.saturating_add(header_h),
             inner.w,
             inner.h.saturating_sub(header_h),
         );
+        let outline_h = if self.outline_shown() {
+            // 换标签页时立刻换大纲；同一文件的编辑由 tick 在停止输入后更新。
+            let tab = active_tab(&self.store);
+            if self.outline.is_other_tab(tab) {
+                self.outline.refresh(tab);
+            }
+            super::outline::outline_height(
+                below_header.h,
+                self.store.state().explorer.rows.len(),
+                self.outline.items().len(),
+            )
+        } else {
+            0
+        };
+        let (tree_area, outline_area) = below_header.split_bottom(outline_h);
+        if !outline_area.is_empty() {
+            self.paint_outline(&mut painter, outline_area);
+        }
 
         self.sync_explorer_view_height(tree_area.h);
         let active_open_file_id = {

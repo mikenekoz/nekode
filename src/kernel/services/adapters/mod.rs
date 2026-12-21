@@ -7,6 +7,7 @@ pub mod file_watcher;
 pub mod keybinding;
 pub mod lsp;
 pub mod perf;
+pub mod recent_files;
 pub mod runtime;
 pub mod search;
 pub mod settings;
@@ -20,6 +21,7 @@ pub use config::ConfigService;
 pub use file_watcher::{FileWatchEvent, FileWatcherService};
 pub use keybinding::{KeybindingContext, KeybindingService};
 pub use lsp::LspService;
+pub use recent_files::RecentFiles;
 pub use runtime::{AppMessage, AsyncRuntime};
 pub use search::{
     search_regex_in_slice, GlobalSearchService, GlobalSearchTask, RopeReader, SearchConfig,

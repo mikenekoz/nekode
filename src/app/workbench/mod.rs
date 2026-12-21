@@ -3,10 +3,10 @@
 use crate::core::event::InputEvent;
 use crate::core::wakeup::WakeupSender;
 use crate::core::Command;
-use crate::kernel::editor::TabId;
+use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
 use crate::kernel::services::adapters::perf;
-use crate::kernel::services::adapters::{AppMessage, AsyncRuntime};
+use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, RecentFiles};
 use crate::kernel::services::adapters::{
     ClipboardService, ConfigService, FileWatcherService, GlobalSearchService, GlobalSearchTask,
     KeybindingService, LspService, SearchService, SearchTask,
@@ -19,7 +19,9 @@ use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, Store};
 use crate::models::build_file_tree;
 use crate::tui::view::{EventResult, View};
 use crate::ui::backend::Backend;
-use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColorSupport};
+use crate::ui::core::color_support::{
+    detect_terminal_color_support, TerminalColors, TerminalPalette,
+};
 use crate::ui::core::geom::Rect;
 use crate::views::doc::RenderCache as DocRenderCache;
 use crate::views::ExplorerView;
@@ -44,7 +46,10 @@ mod tests;
 mod tick;
 mod util;
 
-use state::{FrameLayout, InteractionState, LspSyncState, RenderCache, ThemeState, UiDisplayState};
+use state::{
+    FrameLayout, InteractionState, LspSyncState, OutlineState, PreviewState, RenderCache,
+    ThemeState, UiDisplayState,
+};
 
 const STATUS_HEIGHT: u16 = 1;
 const SIDEBAR_WIDTH_PERCENT: u16 = 20;
@@ -55,6 +60,7 @@ const MAX_KERNEL_BUS_DRAIN_PER_TICK: usize = 256;
 const EDITOR_SEARCH_CHANNEL_CAP: usize = 64;
 const GLOBAL_SEARCH_CHANNEL_CAP: usize = 64;
 const SETTINGS_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+const OUTLINE_IDLE_DELAY: Duration = Duration::from_millis(200);
 const HOVER_IDLE_DELAY: Duration = Duration::from_millis(500);
 const DEFINITION_JUMP_HIGHLIGHT_DURATION: Duration = Duration::from_millis(1100);
 const DEFINITION_JUMP_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -90,6 +96,15 @@ fn env_truthy(key: &str) -> bool {
             .as_deref(),
         Some("1") | Some("true") | Some("yes") | Some("on")
     )
+}
+
+/// 当前活动标签页。只借用 `store`，调用方可以同时改 `Workbench` 的其他字段。
+fn active_tab(store: &Store) -> Option<&EditorTabState> {
+    let state = store.state();
+    state
+        .editor
+        .pane(state.ui.editor_layout.active_pane)?
+        .active_tab()
 }
 
 fn settings_enabled() -> bool {
@@ -198,8 +213,13 @@ pub struct Workbench {
     pending_definition_highlight: Option<PendingDefinitionHighlight>,
     definition_jump_highlight: Option<DefinitionJumpHighlight>,
     pending_restart: Option<PendingRestart>,
+    /// 用户要求重新读取终端配色；只有主循环能安全地询问终端。
+    palette_refresh_requested: bool,
     pending_completion_rank_save_deadline: Option<Instant>,
     file_watcher: Option<FileWatcherService>,
+    outline: OutlineState,
+    preview: PreviewState,
+    recent_files: RecentFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +252,7 @@ impl Workbench {
             None;
         let mut lsp_server_overrides: FxHashMap<LspServerKind, LspServerCommandOverride> =
             FxHashMap::default();
+        let mut outline_visible = true;
 
         let settings_path = if !settings_enabled() {
             None
@@ -251,10 +272,14 @@ impl Workbench {
                 editor_config = parsed.editor_config;
                 lsp_settings_override = parsed.lsp_settings_override;
                 lsp_server_overrides = parsed.lsp_server_overrides;
+                outline_visible = parsed.outline_visible;
             }
         }
 
-        let terminal_color_support = detect_terminal_color_support();
+        let terminal_colors = TerminalColors {
+            support: detect_terminal_color_support(),
+            palette: TerminalPalette::default(),
+        };
 
         let mut kernel_services = KernelServiceHost::new();
         if let Some(wakeup) = wakeup {
@@ -282,10 +307,17 @@ impl Workbench {
         let completion_ranker =
             crate::kernel::services::adapters::settings::load_completion_ranker();
         let watcher_root = absolute_root.clone();
-        let store = Store::new_with_ranker(
+        let recent_files = RecentFiles::load(
+            absolute_root.clone(),
+            settings_enabled()
+                .then(RecentFiles::default_storage)
+                .flatten(),
+        );
+        let mut store = Store::new_with_ranker(
             crate::kernel::AppState::new(absolute_root, file_tree, editor_config),
             completion_ranker,
         );
+        let _ = store.dispatch(KernelAction::SetOutlineVisible(outline_visible));
         let panes = store.state().ui.editor_layout.panes.max(1);
         let lsp_open_paths_version = store.state().editor.open_paths_version;
         let file_watcher_open_paths_version = store.state().editor.open_paths_version;
@@ -306,7 +338,7 @@ impl Workbench {
                 file_watcher_open_paths_version,
                 ..LspSyncState::default()
             },
-            theme: ThemeState::new(terminal_color_support),
+            theme: ThemeState::new(terminal_colors),
             ui_runtime: crate::ui::core::runtime::UiRuntime::new(),
             ui_tree: crate::ui::core::tree::UiTree::new(),
             runtime,
@@ -331,6 +363,7 @@ impl Workbench {
             pending_definition_highlight: None,
             definition_jump_highlight: None,
             pending_restart: None,
+            palette_refresh_requested: false,
             pending_completion_rank_save_deadline: None,
             file_watcher: match FileWatcherService::new(watcher_root.as_path()) {
                 Ok(w) => Some(w),
@@ -339,10 +372,17 @@ impl Workbench {
                     None
                 }
             },
+            outline: OutlineState::default(),
+            preview: PreviewState::default(),
+            recent_files,
         };
 
         workbench.maybe_warn_clipboard_unavailable();
         Ok(workbench)
+    }
+
+    pub fn take_palette_refresh_request(&mut self) -> bool {
+        std::mem::take(&mut self.palette_refresh_requested)
     }
 
     pub fn take_pending_restart(&mut self) -> Option<(PathBuf, bool)> {
@@ -602,9 +642,26 @@ impl Workbench {
         }));
     }
 
-    /// 按终端的实际色彩能力重新派生配色；`new` 只能根据环境变量猜。
-    pub fn set_color_support(&mut self, support: TerminalColorSupport) {
-        self.theme = ThemeState::new(support);
+    /// 按终端的实际色彩能力与背景色重新派生配色；`new` 只能根据环境变量猜。
+    pub fn set_terminal_colors(&mut self, colors: TerminalColors) {
+        self.theme = ThemeState::new(colors);
+    }
+
+    fn active_editor_tab(&self) -> Option<&EditorTabState> {
+        active_tab(&self.store)
+    }
+
+    fn outline_shown(&self) -> bool {
+        let ui = &self.store.state().ui;
+        ui.sidebar_visible && ui.outline_visible
+    }
+
+    /// 命令当前绑定的按键，写成给人看的样子。
+    fn key_label_for(&self, command: &Command) -> Option<String> {
+        self.kernel_services
+            .get::<KeybindingService>()?
+            .key_for(command)
+            .map(|key| key.to_string())
     }
 
     pub fn runtime(&self) -> &AsyncRuntime {

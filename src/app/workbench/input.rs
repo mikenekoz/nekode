@@ -37,6 +37,8 @@ fn dispatch_by_target(
         MouseTarget::Explorer => workbench.handle_explorer_mouse(mouse_event, ui_out),
         MouseTarget::Editor => workbench.handle_editor_mouse(mouse_event, ui_out),
         MouseTarget::Overlay => workbench.handle_overlay_mouse(mouse_event),
+        MouseTarget::Outline => workbench.handle_outline_mouse(mouse_event),
+        MouseTarget::StartPage => workbench.handle_start_page_mouse(mouse_event),
         MouseTarget::ContextMenu | MouseTarget::CommandLine | MouseTarget::ByFocus => {
             EventResult::Ignored
         }

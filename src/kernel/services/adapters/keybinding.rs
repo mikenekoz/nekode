@@ -94,6 +94,20 @@ impl KeybindingService {
         }
     }
 
+    /// 触发 `command` 的按键，供界面提示。同一命令绑了多个键时取修饰键最少的。
+    pub fn key_for(&self, command: &Command) -> Option<Key> {
+        [KeybindingContext::Global, KeybindingContext::Editor]
+            .into_iter()
+            .flat_map(|context| self.bindings(context))
+            .filter(|(_, bound)| *bound == command)
+            .map(|(key, _)| (key, key.to_string()))
+            .min_by(|(_, a), (_, b)| {
+                let modifiers = |label: &str| label.matches('+').count();
+                modifiers(a).cmp(&modifiers(b)).then_with(|| a.cmp(b))
+            })
+            .map(|(key, _)| *key)
+    }
+
     pub fn bind(&mut self, context: KeybindingContext, key: Key, command: Command) {
         self.map_mut(context).insert(key, command);
     }

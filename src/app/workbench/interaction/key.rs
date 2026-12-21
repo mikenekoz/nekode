@@ -218,6 +218,12 @@ impl Workbench {
             return EventResult::Consumed;
         }
 
+        if let (KeyCode::Char(ch @ '1'..='9'), true) = (key.code, key.modifiers.is_empty()) {
+            if self.open_recent_file(ch as usize - '1' as usize) {
+                return EventResult::Consumed;
+            }
+        }
+
         match context {
             KeybindingContext::EditorSearchBar => {
                 let pane = self.store.state().ui.editor_layout.active_pane;

@@ -1,20 +1,60 @@
 use super::*;
 
 const GHOSTTY: &[u8] =
-    b"\x1b[?0u\x1bP>|ghostty 1.3.1\x1b\\\x1bP1$r0;48:2::17:34:51m\x1b\\\x1b[?62;22;52c";
+    b"\x1b[?0u\x1bP>|ghostty 1.3.1\x1b\\\x1bP1$r0;48:2::17:34:51m\x1b\\\x1b]10;rgb:d5d5/c4c4/a1a1\x1b\\\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b]4;1;rgb:fbfb/4949/3434\x1b\\\x1b[?62;22;52c";
 
 #[test]
 fn reads_every_reply_from_ghostty() {
     let caps = parse_replies(GHOSTTY);
+    let mut ansi = [None; 16];
+    ansi[1] = Some((0xfb, 0x49, 0x34));
     assert_eq!(
         caps,
         TerminalCapabilities {
             name: Some("ghostty 1.3.1".to_string()),
             kitty_keyboard: true,
             true_color: true,
+            palette: TerminalPalette {
+                foreground: Some((0xd5, 0xc4, 0xa1)),
+                background: Some((0x28, 0x2c, 0x34)),
+                ansi,
+            },
             complete: true,
         }
     );
+}
+
+#[test]
+fn background_color_accepts_every_reply_format() {
+    let background = |reply: &[u8]| parse_replies(reply).palette.background;
+    assert_eq!(
+        background(b"\x1b]11;rgb:ff/80/00\x07\x1b[?1c"),
+        Some((255, 128, 0))
+    );
+    assert_eq!(
+        background(b"\x1b]11;rgba:ffff/0000/8080/ffff\x1b\\"),
+        Some((255, 0, 128))
+    );
+    assert_eq!(background(b"\x1b]11;rgb:f/0/0\x07"), Some((255, 0, 0)));
+    // 别的 OSC、残缺或看不懂的值都当没回答。
+    assert_eq!(background(b"\x1b]10;rgb:ff/ff/ff\x07"), None);
+    assert_eq!(background(b"\x1b]11;rgb:ff/ff\x07"), None);
+    assert_eq!(background(b"\x1b]11;white\x07"), None);
+}
+
+#[test]
+fn unexpected_palette_replies_are_ignored() {
+    for reply in [
+        "4;16;rgb:ff/ff/ff",
+        "4;x;rgb:ff/ff/ff",
+        "4;1",
+        "4;1;red",
+        "52;c;aGk=",
+    ] {
+        let caps = parse_replies(format!("\x1b]{reply}\x07\x1b[?1c").as_bytes());
+        assert!(caps.complete, "{reply}");
+        assert_eq!(caps.palette, TerminalPalette::default(), "{reply}");
+    }
 }
 
 #[test]

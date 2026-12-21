@@ -14,6 +14,8 @@ pub mod painter;
 pub mod runtime;
 #[path = "primitives/style.rs"]
 pub mod style;
+#[path = "theme/terminal_theme.rs"]
+pub mod terminal_theme;
 #[path = "theme/theme.rs"]
 pub mod theme;
 #[path = "theme/theme_adapter.rs"]

@@ -21,6 +21,8 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     let _scope = perf::scope("render.frame");
     workbench.frame_layout.render_area = Some(area);
     workbench.ui_tree.clear();
+    workbench.frame_layout.outline_list_area = None;
+    workbench.frame_layout.start_page.clear();
 
     let (body_area, status_area) = area.split_bottom(super::super::STATUS_HEIGHT);
 
@@ -75,7 +77,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
         workbench.paint_overlay(&mut painter, main_area);
         backend.draw(main_area, painter.cmds());
     } else {
-        workbench.frame_layout.overlay_area = None;
+        workbench.close_overlay_frame();
     }
 
     render_drag_preview(workbench, backend, area);

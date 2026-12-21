@@ -19,6 +19,11 @@ pub static PALETTE_ITEMS: &[PaletteItem] = &[
         command: Command::ToggleSidebar,
     },
     PaletteItem {
+        label: "View: Toggle Outline",
+        label_lc: "view: toggle outline",
+        command: Command::ToggleOutline,
+    },
+    PaletteItem {
         label: "View: Focus Explorer",
         label_lc: "view: focus explorer",
         command: Command::FocusExplorer,

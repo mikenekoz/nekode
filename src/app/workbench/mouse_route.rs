@@ -12,6 +12,8 @@ pub(super) enum MouseTarget {
     CommandLine,
     Overlay,
     SidebarSplitter,
+    Outline,
+    StartPage,
     ByFocus,
     Explorer,
     Editor,
@@ -105,6 +107,22 @@ pub(super) fn plan_mouse_dispatch(workbench: &Workbench, event: &MouseEvent) -> 
 
     if let Some(target) = split_target(workbench, event) {
         return MouseDispatchPlan::modal(target);
+    }
+
+    // 拖拽途中经过大纲或启动页时，事件仍归拖拽的来源处理。
+    if workbench.ui_runtime.capture().is_none() {
+        let contains = |area| util::rect_contains(area, event.column, event.row);
+        if workbench
+            .frame_layout
+            .outline_list_area
+            .is_some_and(contains)
+        {
+            return MouseDispatchPlan::modal(MouseTarget::Outline);
+        }
+        let on_entry = |(area, _): &(_, _)| contains(*area);
+        if workbench.frame_layout.start_page.iter().any(on_entry) {
+            return MouseDispatchPlan::modal(MouseTarget::StartPage);
+        }
     }
 
     let focus_plan = focus_plan_for_area(workbench, event);

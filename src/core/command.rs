@@ -151,6 +151,7 @@ pub enum Command {
 
     // ==================== 视图操作 ====================
     ToggleSidebar,
+    ToggleOutline,
     FocusExplorer,
     FocusSearch,
     FocusEditor,
@@ -279,6 +280,7 @@ impl Command {
             Command::CommandLineBackspace => "commandLineBackspace",
             Command::CommandLineConfirm => "commandLineConfirm",
             Command::ToggleSidebar => "toggleSidebar",
+            Command::ToggleOutline => "toggleOutline",
             Command::FocusExplorer => "focusExplorer",
             Command::FocusSearch => "focusSearch",
             Command::FocusEditor => "focusEditor",
@@ -406,6 +408,7 @@ impl Command {
             "commandLineBackspace" => Command::CommandLineBackspace,
             "commandLineConfirm" => Command::CommandLineConfirm,
             "toggleSidebar" => Command::ToggleSidebar,
+            "toggleOutline" => Command::ToggleOutline,
             "focusExplorer" => Command::FocusExplorer,
             "focusSearch" => Command::FocusSearch,
             "focusEditor" => Command::FocusEditor,

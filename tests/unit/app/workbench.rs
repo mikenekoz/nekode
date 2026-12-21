@@ -2742,3 +2742,167 @@ fn key_release_events_do_nothing() {
     }
     assert_eq!(active_text(&workbench), "a");
 }
+
+fn screen(workbench: &mut Workbench, w: u16, h: u16) -> Vec<String> {
+    let mut backend = TestBackend::new(w, h);
+    workbench.render(&mut backend, Rect::new(0, 0, w, h));
+    let _ = workbench.flush_post_render_sync();
+    (0..h)
+        .map(|y| {
+            (0..w)
+                .filter_map(|x| backend.buffer().cell(x, y).map(|cell| cell.symbol.as_str()))
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn find_on_screen(rows: &[String], text: &str) -> Option<(u16, u16)> {
+    rows.iter().enumerate().find_map(|(y, row)| {
+        let byte = row.find(text)?;
+        Some((row[..byte].chars().count() as u16, y as u16))
+    })
+}
+
+fn press(workbench: &mut Workbench, code: KeyCode) -> EventResult {
+    workbench.handle_input(&InputEvent::Key(KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+    }))
+}
+
+fn click(workbench: &mut Workbench, (x, y): (u16, u16)) {
+    let _ = workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+    let _ = workbench.handle_input(&mouse(MouseEventKind::Up(MouseButton::Left), x, y));
+}
+
+#[test]
+fn start_page_lists_recent_files_and_opens_them_by_number_or_click() {
+    let dir = tempdir().unwrap();
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    for by_click in [false, true] {
+        let (runtime, rx) = create_test_runtime();
+        let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+        let root = workbench.store.state().workspace_root.clone();
+        workbench.recent_files.record(&root.join("one.txt"));
+        workbench.recent_files.record(&root.join("two.txt"));
+
+        let rows = screen(&mut workbench, 140, 40);
+        assert!(find_on_screen(&rows, "Recent").is_some());
+        let second = find_on_screen(&rows, "2  one.txt").expect("second recent file");
+        if by_click {
+            click(&mut workbench, second);
+        } else {
+            let _ = press(&mut workbench, KeyCode::Char('2'));
+        }
+        drive_until(&mut workbench, &rx, Duration::from_secs(5), |w| {
+            w.active_editor_tab().is_some()
+        });
+        assert_eq!(active_text(&workbench), "one.txt");
+        // 打开的文件排到最前。
+        let recent: Vec<_> = workbench.recent_files.existing().collect();
+        assert_eq!(recent, [OsStr::new("one.txt"), OsStr::new("two.txt")]);
+    }
+}
+
+#[test]
+fn start_page_digits_only_work_without_an_open_file() {
+    let (_dir, mut workbench) = workbench_with_file("");
+    let root = workbench.store.state().workspace_root.clone();
+    workbench.recent_files.record(&root.join("a.txt"));
+    let _ = press(&mut workbench, KeyCode::Char('1'));
+    assert_eq!(active_text(&workbench), "1");
+}
+
+#[test]
+fn start_page_fits_any_size() {
+    let dir = tempdir().unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    for (w, h) in [(1, 1), (20, 5), (50, 12), (80, 24), (200, 60)] {
+        let _ = screen(&mut workbench, w, h);
+        for (area, _) in &workbench.frame_layout.start_page {
+            assert!(area.right() <= w && area.bottom() <= h, "{w}x{h}: {area:?}");
+        }
+    }
+}
+
+fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
+    let dir = tempdir().unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: dir.path().join("a.rs"),
+        content: content.to_string(),
+    }));
+    (dir, workbench)
+}
+
+#[test]
+fn outline_click_jumps_to_the_symbol_and_focuses_the_editor() {
+    let (_dir, mut workbench) =
+        workbench_with_rust_file("struct Alpha;\n\nimpl Alpha {\n    fn beta(&self) {}\n}\n");
+    let rows = screen(&mut workbench, 120, 30);
+    let beta = find_on_screen(&rows, "ƒ beta").expect("beta in outline");
+    click(&mut workbench, beta);
+    assert_eq!(
+        workbench.active_editor_tab().unwrap().buffer.cursor(),
+        (3, 4)
+    );
+    assert_eq!(workbench.focus(), FocusTarget::Editor);
+
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ToggleOutline));
+    let rows = screen(&mut workbench, 120, 30);
+    assert_eq!(find_on_screen(&rows, "OUTLINE"), None);
+    assert_eq!(workbench.frame_layout.outline_list_area, None);
+}
+
+#[test]
+fn outline_updates_after_typing_stops() {
+    let (_dir, mut workbench) = workbench_with_rust_file("fn one() {}\n");
+    let _ = screen(&mut workbench, 120, 30);
+    paste(&mut workbench, "fn zero() {}\n");
+    let _ = workbench.tick();
+    assert_eq!(workbench.outline.items().len(), 1, "还在输入，先不更新");
+
+    std::thread::sleep(super::OUTLINE_IDLE_DELAY + Duration::from_millis(20));
+    let _ = workbench.tick();
+    let names: Vec<_> = workbench.outline.items().iter().map(|i| &i.name).collect();
+    assert_eq!(names, ["zero", "one"]);
+}
+
+#[test]
+fn references_overlay_shows_code_around_the_selected_location() {
+    use crate::kernel::LocationItem;
+
+    let (dir, mut workbench) = workbench_with_rust_file("fn main() {}\n");
+    let other = dir.path().join("other.rs");
+    std::fs::write(&other, "// top\nfn target() { body(); }\n").unwrap();
+    let _ = workbench.dispatch_kernel(KernelAction::LspReferences {
+        items: vec![LocationItem {
+            path: other,
+            line: 1,
+            column: 3,
+        }],
+    });
+    let rows = screen(&mut workbench, 160, 40);
+    assert!(find_on_screen(&rows, "References").is_some());
+    assert!(find_on_screen(&rows, "2 fn target() { body(); }").is_some());
+
+    // 窄屏没有预览，列表仍然可用。
+    let rows = screen(&mut workbench, 80, 24);
+    assert!(find_on_screen(&rows, "other.rs:2:4").is_some());
+    assert_eq!(find_on_screen(&rows, "body();"), None);
+}
+
+#[test]
+fn reload_settings_command_asks_for_the_terminal_colors_once() {
+    let (_dir, mut workbench) = workbench_with_file("");
+    assert!(!workbench.take_palette_refresh_request());
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ReloadSettings));
+    assert!(workbench.take_palette_refresh_request());
+    assert!(!workbench.take_palette_refresh_request());
+}

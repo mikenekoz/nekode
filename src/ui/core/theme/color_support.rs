@@ -5,6 +5,24 @@ pub enum TerminalColorSupport {
     Ansi16,
 }
 
+pub type Rgb = (u8, u8, u8);
+
+/// 终端当前的配色；没有回答的项为 `None`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalPalette {
+    pub foreground: Option<Rgb>,
+    pub background: Option<Rgb>,
+    /// 0–7 是常规色，8–15 是对应的亮色。
+    pub ansi: [Option<Rgb>; 16],
+}
+
+/// 派生主题所需的终端信息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalColors {
+    pub support: TerminalColorSupport,
+    pub palette: TerminalPalette,
+}
+
 /// 结合终端自己的回答：`true_color` 为真时至少是真彩色，但不越过用户用
 /// `ZCODE_COLOR_SUPPORT` 指定的值。
 pub fn resolve_terminal_color_support(true_color: bool) -> TerminalColorSupport {

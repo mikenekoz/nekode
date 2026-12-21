@@ -112,3 +112,29 @@ fn wide_and_combining_graphemes_keep_their_columns() {
         .unwrap();
     assert_eq!(symbols, ["中", " ", "e\u{301}", "x"]);
 }
+
+#[test]
+fn popup_edge_over_the_second_half_of_a_wide_character_is_drawn() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    term.draw(|backend, area| {
+        backend.draw(area, &[text(0, 0, "汉字汉字")]);
+        // 浮层从第 3 列开始，压在第二个字的后半格上。
+        let popup = Rect::new(3, 0, 3, 1);
+        backend.draw(
+            area,
+            &[
+                PaintCmd::FillRect {
+                    rect: popup,
+                    style: Style::default(),
+                },
+                text(3, 0, "|x|"),
+            ],
+        );
+    })
+    .unwrap();
+    let output = recorder.writes().concat();
+    let output = String::from_utf8_lossy(&output);
+    // 第 4 列起（1 起始）完整画出浮层，被压住一半的字不再出现。
+    assert!(output.contains("\x1b[1;4H|x|"), "{output:?}");
+}

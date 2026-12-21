@@ -7,13 +7,17 @@
 mod frame_layout;
 mod interaction;
 mod lsp_sync;
+mod outline;
+mod preview;
 mod render_cache;
 mod theme;
 mod ui_display;
 
-pub(in crate::app::workbench) use frame_layout::FrameLayout;
+pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction};
 pub(in crate::app::workbench) use interaction::InteractionState;
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
+pub(in crate::app::workbench) use outline::OutlineState;
+pub(in crate::app::workbench) use preview::PreviewState;
 pub(in crate::app::workbench) use render_cache::RenderCache;
 pub(in crate::app::workbench) use theme::ThemeState;
 pub(in crate::app::workbench) use ui_display::UiDisplayState;

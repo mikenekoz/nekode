@@ -15,6 +15,18 @@ pub enum LspServerKind {
 }
 
 impl LspServerKind {
+    /// 界面上显示的短名。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RustAnalyzer => "rust-analyzer",
+            Self::Gopls => "gopls",
+            Self::Pyright => "pyright",
+            Self::TypeScriptLanguageServer => "tsls",
+            Self::Clangd => "clangd",
+            Self::Jdtls => "jdtls",
+        }
+    }
+
     pub fn from_settings_key(key: &str) -> Option<Self> {
         let key = key.trim().to_ascii_lowercase();
         match key.as_str() {

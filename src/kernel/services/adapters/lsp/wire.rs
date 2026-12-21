@@ -8,6 +8,7 @@ use super::convert::{
 };
 use super::LspClient;
 use crate::kernel::language::{adapter_for_path, DefinitionPreviewContext};
+use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::services::ports::{
     LspFoldingRange, LspHoverBlock, LspHoverPayload, LspHoverPreviewPayload, LspRange,
@@ -280,17 +281,32 @@ pub(super) fn reader_loop(args: ReaderLoopArgs) {
     } = args;
     let mut reader = BufReader::new(stdout);
     let init_req_id = RequestId::from(init_id);
+    let report_phase = |phase| {
+        ctx.dispatch(Action::LspServerPhase {
+            server,
+            root: root.clone(),
+            phase,
+        });
+    };
+    // 我们自己要求关闭的不算：重新配置时新进程已经在启动，旧进程的退出不能盖掉它的状态。
+    let report_stopped = || {
+        if latest_shutdown.load(Ordering::Relaxed) == 0 {
+            report_phase(LspServerPhase::Stopped);
+        }
+    };
 
     loop {
         let msg = match Message::read(&mut reader) {
             Ok(Some(msg)) => msg,
             Ok(None) => {
                 mark_failed(&pending);
+                report_stopped();
                 return;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "lsp read failed");
                 mark_failed(&pending);
+                report_stopped();
                 return;
             }
         };
@@ -321,13 +337,17 @@ pub(super) fn reader_loop(args: ReaderLoopArgs) {
                     if let Ok(params) =
                         serde_json::from_value::<lsp_types::ProgressParams>(not.params)
                     {
-                        if let lsp_types::ProgressParamsValue::WorkDone(
-                            lsp_types::WorkDoneProgress::End(_),
-                        ) = params.value
-                        {
-                            tracing::info!(token = ?params.token, "lsp progress end");
-                            ctx.dispatch(Action::LspProgressEnd);
-                        }
+                        let lsp_types::ProgressParamsValue::WorkDone(progress) = params.value;
+                        let token = match params.token {
+                            lsp_types::NumberOrString::Number(n) => n.to_string(),
+                            lsp_types::NumberOrString::String(s) => s,
+                        };
+                        ctx.dispatch(Action::LspProgress {
+                            server,
+                            root: root.clone(),
+                            token,
+                            update: progress_update_from_lsp(progress),
+                        });
                     }
                 }
             }
@@ -336,9 +356,11 @@ pub(super) fn reader_loop(args: ReaderLoopArgs) {
                     if let Some(err) = resp.error {
                         tracing::error!(error = %err.message, code = err.code, "lsp initialize failed");
                         mark_failed(&pending);
+                        report_stopped();
                         continue;
                     }
 
+                    report_phase(LspServerPhase::Ready);
                     if let Some(result) = resp.result.as_ref() {
                         if let Ok(result) =
                             serde_json::from_value::<lsp_types::InitializeResult>(result.clone())
@@ -496,6 +518,21 @@ pub(super) fn stderr_loop(stderr: std::process::ChildStderr) {
 
     if dropped > 0 {
         tracing::warn!(dropped, "lsp stderr rate-limited");
+    }
+}
+
+fn progress_update_from_lsp(progress: lsp_types::WorkDoneProgress) -> LspProgressUpdate {
+    match progress {
+        lsp_types::WorkDoneProgress::Begin(begin) => LspProgressUpdate::Begin {
+            title: begin.title,
+            message: begin.message,
+            percentage: begin.percentage,
+        },
+        lsp_types::WorkDoneProgress::Report(report) => LspProgressUpdate::Report {
+            message: report.message,
+            percentage: report.percentage,
+        },
+        lsp_types::WorkDoneProgress::End(_) => LspProgressUpdate::End,
     }
 }
 

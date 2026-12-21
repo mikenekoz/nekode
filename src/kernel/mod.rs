@@ -5,6 +5,7 @@ pub mod editor;
 pub mod effect;
 pub mod language;
 pub mod lsp_registry;
+pub mod lsp_status;
 pub mod palette;
 pub mod panel;
 pub mod search;

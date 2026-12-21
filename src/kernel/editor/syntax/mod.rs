@@ -43,39 +43,7 @@ pub enum SyntaxColorGroup {
 
 impl SyntaxColorGroup {
     pub const COUNT: usize = 15;
-
-    pub const CONFIGURABLE: [Self; 13] = [
-        Self::Comment,
-        Self::Keyword,
-        Self::KeywordControl,
-        Self::String,
-        Self::Number,
-        Self::Type,
-        Self::Attribute,
-        Self::Namespace,
-        Self::Macro,
-        Self::Function,
-        Self::Variable,
-        Self::Constant,
-        Self::Regex,
-    ];
 }
-
-pub const DEFAULT_CONFIGURABLE_SYNTAX_RGB_HEX: [u32; SyntaxColorGroup::CONFIGURABLE.len()] = [
-    0x6A9955, // Comment
-    0x569CD6, // Keyword
-    0xC586C0, // KeywordControl
-    0xCE9178, // String
-    0xB5CEA8, // Number
-    0x4EC9B0, // Type
-    0x4EC9B0, // Attribute
-    0x4EC9B0, // Namespace
-    0x569CD6, // Macro
-    0xDCDCAA, // Function
-    0x9CDCFE, // Variable
-    0x4FC1FF, // Constant
-    0xD16969, // Regex
-];
 
 const _: () = assert!(SyntaxColorGroup::COUNT == 15);
 

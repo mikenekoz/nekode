@@ -246,10 +246,26 @@ fn fill_rect(buf: &mut Buffer, rect: Rect, style: Style) {
     let right = rect.x.saturating_add(rect.w);
     let bottom = rect.y.saturating_add(rect.h);
     for y in rect.y..bottom {
+        release_covered_half(buf, rect.x, y);
         for x in rect.x..right {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_char(' ').set_style(style);
+                // 先复位：`set_style` 只会叠加，浮层下面的粗体、暗淡会透到浮层文字上。
+                cell.reset();
+                cell.set_style(style);
             }
+        }
+    }
+}
+
+/// 从 `x` 开始画之前，如果 `x` 是左边某个宽字符的后半格，把那个字符换成空格。
+/// 否则 ratatui 会当它仍占两格，跳过 `x` 不画。
+fn release_covered_half(buf: &mut Buffer, x: u16, y: u16) {
+    let Some(left) = x.checked_sub(1) else {
+        return;
+    };
+    if let Some(cell) = buf.cell_mut((left, y)) {
+        if UnicodeWidthStr::width(cell.symbol()) > 1 {
+            cell.set_symbol(" ");
         }
     }
 }

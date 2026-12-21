@@ -11,11 +11,13 @@ use crate::kernel::services::ports::DirEntryInfo;
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::services::ports::LspClientKey;
 use crate::kernel::services::ports::LspServerCapabilities;
+use crate::kernel::services::ports::LspServerKind;
 use crate::kernel::{CodeActionsState, LocationsState, ProblemsState, SymbolsState};
 use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
 
 use super::editor::EditorState;
 use super::effect::Effect;
+use super::lsp_status::LspServerStatus;
 use super::search::SearchState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,6 +484,7 @@ pub struct ContextMenuState {
 #[derive(Debug, Clone)]
 pub struct UiState {
     pub sidebar_visible: bool,
+    pub outline_visible: bool,
     pub sidebar_width: Option<u16>,
     pub overlay: OverlayState,
     pub focus: FocusTarget,
@@ -502,6 +505,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             sidebar_visible: true,
+            outline_visible: true,
             sidebar_width: None,
             overlay: OverlayState::default(),
             focus: FocusTarget::Editor,
@@ -555,7 +559,20 @@ impl AppState {
 #[derive(Debug, Clone, Default)]
 pub struct LspState {
     pub server_capabilities: FxHashMap<LspClientKey, LspServerCapabilities>,
+    pub server_status: FxHashMap<LspClientKey, LspServerStatus>,
     pub payload_fingerprints: LspPayloadFingerprints,
+}
+
+impl LspState {
+    pub(in crate::kernel) fn server_status_mut(
+        &mut self,
+        server: LspServerKind,
+        root: PathBuf,
+    ) -> &mut LspServerStatus {
+        self.server_status
+            .entry(LspClientKey { server, root })
+            .or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

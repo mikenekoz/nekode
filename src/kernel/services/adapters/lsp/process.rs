@@ -4,6 +4,8 @@ use super::wire::{
     ReaderLoopArgs,
 };
 use super::LspClient;
+use crate::kernel::lsp_status::LspServerPhase;
+use crate::kernel::Action;
 use lsp_server::{Message, Request, RequestId};
 use lsp_types::request::Request as _;
 use std::collections::VecDeque;
@@ -20,6 +22,14 @@ impl LspClient {
         let delay_ms = 200u64.saturating_mul(1u64 << shift);
         let delay = Duration::from_millis(delay_ms.min(5_000));
         self.restart_backoff_until = Some(Instant::now() + delay);
+    }
+
+    fn report_phase(&self, phase: LspServerPhase) {
+        self.ctx.dispatch(Action::LspServerPhase {
+            server: self.server,
+            root: self.root.clone(),
+            phase,
+        });
     }
 
     pub(super) fn ensure_started(&mut self) -> bool {
@@ -83,10 +93,17 @@ impl LspClient {
             Ok(child) => child,
             Err(e) => {
                 tracing::error!(error = %e, "spawn lsp server failed");
+                self.report_phase(if e.kind() == std::io::ErrorKind::NotFound {
+                    LspServerPhase::NotFound
+                } else {
+                    LspServerPhase::Stopped
+                });
                 self.schedule_restart_backoff();
                 return false;
             }
         };
+
+        self.report_phase(LspServerPhase::Starting);
 
         let stdin = match child.stdin.take() {
             Some(stdin) => stdin,

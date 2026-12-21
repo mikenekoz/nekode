@@ -1,7 +1,8 @@
 use super::interaction::LspDebouncePipeline;
 use super::settings_parse::{parse_settings, ParsedSettings};
-use super::Workbench;
+use super::{active_tab, Workbench};
 use crate::core::Command;
+use crate::kernel::lsp_status::LspProgressUpdate;
 use crate::kernel::services::adapters::{
     ConfigService, FileWatchEvent, KeybindingService, LspService,
 };
@@ -28,6 +29,8 @@ impl Workbench {
         changed |= self.poll_lsp_debounce(LspDebouncePipeline::FoldingRange);
         changed |= self.poll_idle_hover();
         changed |= self.poll_definition_jump_highlight();
+        changed |= self.poll_outline();
+        self.track_recent_file();
         self.poll_completion_rank_save();
 
         changed
@@ -194,7 +197,13 @@ impl Workbench {
                                     "kernel bus queue wait"
                                 );
                             }
-                            let is_progress_end = matches!(&action, KernelAction::LspProgressEnd);
+                            let is_progress_end = matches!(
+                                &action,
+                                KernelAction::LspProgress {
+                                    update: LspProgressUpdate::End,
+                                    ..
+                                }
+                            );
                             drained += 1;
                             changed |= self.dispatch_kernel(action);
                             if is_progress_end {
@@ -232,6 +241,21 @@ impl Workbench {
         }
 
         false
+    }
+
+    /// 停止输入后再重新提取大纲，不占用按键路径。
+    fn poll_outline(&mut self) -> bool {
+        if self.last_input_at.elapsed() < super::OUTLINE_IDLE_DELAY || !self.outline_shown() {
+            return false;
+        }
+        let tab = active_tab(&self.store);
+        self.outline.is_stale(tab) && self.outline.refresh(tab)
+    }
+
+    fn track_recent_file(&mut self) {
+        if let Some(path) = active_tab(&self.store).and_then(|tab| tab.path.as_deref()) {
+            self.recent_files.record(path);
+        }
     }
 
     fn poll_idle_hover(&mut self) -> bool {
@@ -393,7 +417,12 @@ impl Workbench {
             editor_config,
             lsp_settings_override,
             lsp_server_overrides,
+            outline_visible,
         } = parse_settings(settings);
+
+        let _ = self
+            .store
+            .dispatch(KernelAction::SetOutlineVisible(outline_visible));
 
         let _ = self.store.dispatch(KernelAction::EditorConfigUpdated {
             config: editor_config.clone(),

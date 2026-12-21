@@ -15,6 +15,8 @@ use std::time::Instant;
 use crate::kernel::language::adapter::adapter_for;
 use crate::kernel::language::{LanguageId, LspLaunchContext, LspLaunchPlan};
 use crate::kernel::lsp_registry::language_root_for_file;
+use crate::kernel::lsp_status::LspServerPhase;
+use crate::kernel::Action;
 
 mod convert;
 mod process;
@@ -73,7 +75,7 @@ pub struct LspService {
     command_override: Option<(String, Vec<String>, Option<Value>)>,
     server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
     clients: FxHashMap<ClientKey, LspClient>,
-    warned_missing: FxHashSet<LspServerKind>,
+    warned_missing: FxHashSet<ClientKey>,
 }
 
 impl LspService {
@@ -195,12 +197,17 @@ impl LspService {
             let Some((command, args, initialization_options)) =
                 self.resolve_server_command(language, &key)
             else {
-                if self.warned_missing.insert(key.server) {
+                if self.warned_missing.insert(key.clone()) {
                     tracing::warn!(
                         language = language.display_name(),
                         hint = default_launch_plan.install_hint,
                         "lsp server not found"
                     );
+                    self.ctx.dispatch(Action::LspServerPhase {
+                        server: key.server,
+                        root: key.root,
+                        phase: LspServerPhase::NotFound,
+                    });
                 }
                 return None;
             };

@@ -207,6 +207,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
   * Single-click selects; double-click opens a file or expands / collapses a folder.
   * Right-click menu: New File / New Folder, Cut, Copy, Paste, Rename, Delete, Copy Path, Copy Relative Path.
   * Drag a file or folder onto another folder to move it; drag it onto the editor area to open it.
+* **Outline**: Click an entry to jump to it; the wheel scrolls the list.
 * **Tabs**:
   * Left-click switches tabs; middle-click or clicking `x` closes a tab (you are asked to confirm if it has unsaved changes).
   * Drag tabs to reorder them.
@@ -221,20 +222,24 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
 
 ## Core Features
 
-* **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a persistent Explorer, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
+* **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
+  * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
+  * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
+  * **Status bar**: Language server state and indexing progress, error and warning counts, indentation, language, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
+* **Colors follow your terminal**: At startup zcode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while zcode is running, run `Settings: Reload` to pick up the new one.
 * **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
 * **WYSIWYG Markdown**: Lines without the cursor are shown rendered (markers hidden, formatting applied); the cursor line shows the source. The file itself always stays plain Markdown.
 * **Multi-language LSP support** (optional): Diagnostics, hover, completion (with snippets), signature help, go-to-definition, references, rename, code actions, formatting, document / workspace symbols, inlay hints, and code folding for Rust, Go, Python, JS/TS, Java, C, and C++.
   * Monorepo-friendly: LSP root is detected per language by searching the nearest marker file (then spawns per-(language,root)).
   * Server discovery: prefers project-local `node_modules/.bin` and Python virtualenvs when available.
   * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
-* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, and shows results grouped by file in a centered overlay. In-file find supports regex, case sensitivity, and replace.
+* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. In-file find supports regex, case sensitivity, and replace.
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
 * **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting and are not overwritten. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
-* **Terminal capability detection**: At startup zcode asks the terminal itself about true color and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
+* **Terminal capability detection**: At startup zcode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
 * **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.
 
 ## Configuration
@@ -267,6 +272,22 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
 | `auto_indent` | `true` | Auto-indent on newline |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
 | `scroll_lines` | `1` | Lines scrolled per mouse-wheel step |
+
+### UI configuration
+
+```json
+{
+  "ui": {
+    "outline": true
+  }
+}
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `outline` | `true` | Show the outline below the file list; `View: Toggle Outline` in the command line toggles it for the session |
+
+Colors follow the terminal, so there are no color options. A `theme` section left over from an older `setting.json` has no effect and can be removed.
 
 ### Keybinding configuration
 

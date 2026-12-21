@@ -7,7 +7,9 @@ mod completion;
 mod editor;
 mod explorer;
 mod key;
+mod outline;
 mod overlay;
+mod start_page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LspDebouncePipeline {

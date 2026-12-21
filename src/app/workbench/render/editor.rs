@@ -672,12 +672,17 @@ impl Workbench {
             push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, hovered_tab);
             let options = EditorPaneRenderOptions {
                 hovered_tab,
-                workspace_empty: self.store.state().explorer.rows.is_empty(),
                 show_vertical_scrollbar: false,
                 transient_row_highlight: self.definition_jump_row_highlight_for_pane(pane),
             };
             let markdown = md_tab_id.and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
+            let no_tabs = pane_state.tabs.is_empty();
             self.draw_editor_pane(backend, pane, &layout, pane_state, markdown, options);
+            if no_tabs {
+                let mut painter = Painter::new();
+                self.paint_start_page(&mut painter, layout.editor_area);
+                backend.draw(layout.editor_area, painter.cmds());
+            }
         }
     }
 }

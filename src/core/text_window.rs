@@ -90,6 +90,23 @@ pub fn truncate_to_width(s: &str, max_width: usize) -> usize {
     end
 }
 
+/// 太宽时截掉前面、补上省略号。用于路径：文件名总在末尾。
+pub fn keep_tail(text: &str, width: usize) -> String {
+    let excess = text.width().saturating_sub(width);
+    if excess == 0 {
+        return text.to_string();
+    }
+    let mut cut = truncate_to_width(text, excess + 1);
+    // 宽字符可能让截断点落在前一格，多去掉一个字符补上省略号的位置。
+    while text[cut..].width() + 1 > width {
+        match text[cut..].chars().next() {
+            Some(ch) => cut += ch.len_utf8(),
+            None => break,
+        }
+    }
+    format!("…{}", &text[cut..])
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/core/text_window.rs"]
 mod tests;

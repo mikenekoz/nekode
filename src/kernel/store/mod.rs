@@ -76,7 +76,8 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspSignatureHelp { .. } => "kernel.action.lsp_signature_help",
         Action::LspApplyWorkspaceEdit { .. } => "kernel.action.lsp_apply_workspace_edit",
         Action::LspServerCapabilities { .. } => "kernel.action.lsp_server_capabilities",
-        Action::LspProgressEnd => "kernel.action.lsp_progress_end",
+        Action::LspServerPhase { .. } => "kernel.action.lsp_server_phase",
+        Action::LspProgress { .. } => "kernel.action.lsp_progress",
         Action::SearchMessage(_) => "kernel.action.search_message",
         Action::SearchStarted { .. } => "kernel.action.search_started",
         Action::DirLoaded { .. } => "kernel.action.dir_loaded",
@@ -629,9 +630,35 @@ impl Store {
             | action @ Action::LspCompletionResolved { .. }
             | action @ Action::LspSignatureHelp { .. }
             | action @ Action::LspApplyWorkspaceEdit { .. } => self.reduce_lsp_action(action),
-            Action::LspProgressEnd => DispatchResult {
+            Action::SetOutlineVisible(visible) => DispatchResult {
                 effects: Vec::new(),
-                state_changed: true,
+                state_changed: std::mem::replace(&mut self.state.ui.outline_visible, visible)
+                    != visible,
+            },
+            Action::LspServerPhase {
+                server,
+                root,
+                phase,
+            } => DispatchResult {
+                effects: Vec::new(),
+                state_changed: self
+                    .state
+                    .lsp
+                    .server_status_mut(server, root)
+                    .set_phase(phase),
+            },
+            Action::LspProgress {
+                server,
+                root,
+                token,
+                update,
+            } => DispatchResult {
+                effects: Vec::new(),
+                state_changed: self
+                    .state
+                    .lsp
+                    .server_status_mut(server, root)
+                    .update_task(token, update),
             },
             action @ Action::CompletionClose
             | action @ Action::CompletionMoveSelection { .. }
@@ -873,6 +900,10 @@ impl Store {
                 if !self.state.ui.sidebar_visible && self.state.ui.focus == FocusTarget::Explorer {
                     self.state.ui.focus = FocusTarget::Editor;
                 }
+                state_changed = true;
+            }
+            Command::ToggleOutline => {
+                self.state.ui.outline_visible = !self.state.ui.outline_visible;
                 state_changed = true;
             }
             Command::FocusExplorer => {

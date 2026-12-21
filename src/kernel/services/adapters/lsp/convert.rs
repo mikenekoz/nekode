@@ -1031,6 +1031,11 @@ pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {
             inlay_hint: Some(inlay_hint),
             ..Default::default()
         }),
+        // 不声明的话，服务器不会上报索引、检查等后台任务的进度。
+        window: Some(lsp_types::WindowClientCapabilities {
+            work_done_progress: Some(true),
+            ..Default::default()
+        }),
         general: Some(general),
         ..Default::default()
     }

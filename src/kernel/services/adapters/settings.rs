@@ -101,8 +101,13 @@ fn parse_key_code(value: &str) -> Option<KeyCode> {
     Some(code)
 }
 
+/// zcode 自己的缓存目录，设置、补全排序、最近文件都放在这里。
+pub fn app_cache_dir() -> Option<PathBuf> {
+    get_cache_dir().map(|dir| dir.join(SETTINGS_DIR))
+}
+
 pub fn completion_ranker_path() -> Option<PathBuf> {
-    get_cache_dir().map(|dir| dir.join(SETTINGS_DIR).join(COMPLETION_RANK_FILE))
+    app_cache_dir().map(|dir| dir.join(COMPLETION_RANK_FILE))
 }
 
 pub fn load_completion_ranker() -> CompletionRanker {

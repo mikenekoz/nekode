@@ -5,7 +5,16 @@
 //! 布局——render 与其后输入之间终端不会 resize（resize 会先触发重渲染再处理输入），
 //! 因此读到的几何与屏幕一致。除 render 外不得写入。
 
+use crate::core::Command;
 use crate::ui::core::geom::Rect;
+use std::path::PathBuf;
+
+/// 启动页上一行点下去做什么。
+#[derive(Debug, Clone)]
+pub(in crate::app::workbench) enum StartAction {
+    OpenFile(PathBuf),
+    Run(Command),
+}
 
 /// 每个编辑器 pane 的几何。`outer_areas` / `inner_areas` 与 pane 索引对齐。
 /// render 消费 `outer_areas`（分隔线、pane 命中），interaction 消费 `inner_areas`（文本区映射）。
@@ -28,6 +37,10 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) render_area: Option<Rect>,
     pub(in crate::app::workbench) sidebar_area: Option<Rect>,
     pub(in crate::app::workbench) sidebar_container_area: Option<Rect>,
+    pub(in crate::app::workbench) outline_list_area: Option<Rect>,
     pub(in crate::app::workbench) overlay_area: Option<Rect>,
+    pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
+    /// 启动页各行的位置；不在启动页时为空。
+    pub(in crate::app::workbench) start_page: Vec<(Rect, StartAction)>,
     pub(in crate::app::workbench) editor: EditorFrameLayout,
 }

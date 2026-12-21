@@ -241,7 +241,7 @@ pub fn paint_doc_line(painter: &mut Painter, pos: Pos, width: u16, params: DocPa
     }
 }
 
-fn line_width_with_tabs(line: &str, tab_size: u8) -> usize {
+pub fn line_width_with_tabs(line: &str, tab_size: u8) -> usize {
     let tab_size = tab_size.max(1) as usize;
     let mut col = 0usize;
     let mut first = true;

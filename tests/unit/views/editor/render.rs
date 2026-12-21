@@ -20,7 +20,7 @@ fn default_render_options(show_vertical_scrollbar: bool) -> crate::views::Editor
 }
 
 #[test]
-fn paint_editor_pane_no_tab_renders_empty_message() {
+fn paint_editor_pane_without_tabs_leaves_the_area_for_the_start_page() {
     let config = EditorConfig::default();
     let pane = EditorPaneState::new();
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 40, 10), &pane, &config);
@@ -36,11 +36,10 @@ fn paint_editor_pane_no_tab_renders_empty_message() {
         None,
     );
 
-    let has_message = painter
+    assert!(!painter
         .cmds()
         .iter()
-        .any(|cmd| matches!(cmd, PaintCmd::Text { text, .. } if text.contains("No file open")));
-    assert!(has_message);
+        .any(|cmd| matches!(cmd, PaintCmd::Text { .. })));
 }
 
 #[test]

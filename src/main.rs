@@ -17,7 +17,7 @@ use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::view::{EventResult, View};
 use zcode::tui::{self, terminal_guard::TerminationSignal};
 use zcode::ui::backend::terminal::RatatuiTerminal;
-use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColorSupport};
+use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
 
 #[derive(Debug)]
 struct StartupPaths {
@@ -111,7 +111,10 @@ fn main() -> io::Result<()> {
         startup.root.as_path(),
         startup.open_file,
         &term_rx,
-        resolve_terminal_color_support(capabilities.true_color),
+        TerminalColors {
+            support: resolve_terminal_color_support(capabilities.true_color),
+            palette: capabilities.palette,
+        },
     );
     drop(terminal);
     let _ = restorer
@@ -146,12 +149,21 @@ fn env_truthy(key: &str) -> bool {
 fn restart_workbench(
     root: &Path,
     wakeup_tx: &WakeupSender,
-    color_support: TerminalColorSupport,
+    colors: TerminalColors,
 ) -> io::Result<(Workbench, mpsc::Receiver<AppMessage>)> {
     let (tx, rx) = mpsc::channel();
     let mut workbench = Workbench::new(root, AsyncRuntime::new(tx)?, Some(wakeup_tx.clone()))?;
-    workbench.set_color_support(color_support);
+    workbench.set_terminal_colors(colors);
     Ok((workbench, rx))
+}
+
+/// 终端可能换了主题或随系统切换了深浅色，重启工作台时跟上。启动时没答过的终端不再问。
+fn refresh_palette(colors: &mut TerminalColors) {
+    if colors.palette.background.is_some() {
+        if let Some(palette) = tui::probe::probe_palette() {
+            colors.palette = palette;
+        }
+    }
 }
 
 fn run_app(
@@ -159,12 +171,11 @@ fn run_app(
     path: &Path,
     startup_file: Option<PathBuf>,
     term_rx: &mpsc::Receiver<TerminationSignal>,
-    color_support: TerminalColorSupport,
+    mut colors: TerminalColors,
 ) -> io::Result<()> {
     let mut root_path = path.to_path_buf();
     let (wakeup_tx, wakeup_rx) = zcode::core::wakeup::wakeup_pipe()?;
-    let (mut workbench, mut rx) =
-        restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
+    let (mut workbench, mut rx) = restart_workbench(root_path.as_path(), &wakeup_tx, colors)?;
     if let Some(path) = startup_file {
         workbench.runtime().load_file(path);
     }
@@ -201,8 +212,9 @@ fn run_app(
                     EventResult::Quit => return Ok(()),
                     EventResult::Restart { path, hard } => {
                         root_path = path;
+                        refresh_palette(&mut colors);
                         let (new_workbench, new_rx) =
-                            restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
+                            restart_workbench(root_path.as_path(), &wakeup_tx, colors)?;
                         workbench = new_workbench;
                         rx = new_rx;
                         dirty = true;
@@ -226,13 +238,20 @@ fn run_app(
             }
         }
 
+        if workbench.take_palette_refresh_request() {
+            refresh_palette(&mut colors);
+            workbench.set_terminal_colors(colors);
+            dirty = true;
+        }
+
         while let Ok(msg) = rx.try_recv() {
             workbench.handle_message(msg);
             dirty = true;
             if let Some((path, hard)) = workbench.take_pending_restart() {
                 root_path = path;
+                refresh_palette(&mut colors);
                 let (new_workbench, new_rx) =
-                    restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
+                    restart_workbench(root_path.as_path(), &wakeup_tx, colors)?;
                 workbench = new_workbench;
                 rx = new_rx;
                 dirty = true;

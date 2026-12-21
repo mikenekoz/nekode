@@ -27,6 +27,8 @@ const INDENT_GUIDE_SYMBOL: &str = "\u{250A}";
 
 /// Width of the search bar navigation buttons: " ▲ ▼ ✕"
 const SEARCH_NAV_BUTTONS: &str = " \u{25B2} \u{25BC} \u{2715}";
+/// 活动标签左缘的强调竖条。
+const ACTIVE_TAB_BAR: char = '\u{258E}';
 const V_SCROLL_TRACK_SYMBOL: char = '│';
 const V_SCROLL_THUMB_SYMBOL: char = '█';
 
@@ -38,7 +40,6 @@ pub struct TransientRowHighlight {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EditorPaneRenderOptions {
     pub hovered_tab: Option<usize>,
-    pub workspace_empty: bool,
     pub show_vertical_scrollbar: bool,
     pub transient_row_highlight: Option<TransientRowHighlight>,
 }
@@ -145,12 +146,19 @@ fn paint_tabs(
     }
 
     // Clear tab bar background to avoid leaking old content on partial redraws.
-    let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
-    painter.fill_rect(area, base);
-
     if pane.tabs.is_empty() {
+        painter.fill_rect(area, Style::default().bg(theme.editor_bg));
         return;
     }
+    let base = Style::default().bg(theme.tab_bar_bg).fg(theme.palette_fg);
+    painter.fill_rect(area, base);
+
+    // 有分层底色时，活动标签与编辑区同色、像从标签栏里“接”下来；没有时用选中色标出。
+    let (active_bg, active_fg) = if theme.is_layered() {
+        (theme.editor_bg, theme.palette_fg)
+    } else {
+        (theme.palette_selected_bg, theme.palette_selected_fg)
+    };
     let y = area.y;
     let row_clip = Rect::new(area.x, y, area.w, 1.min(area.h));
     let row_layout = compute_tab_row_layout(area, pane, hovered_tab);
@@ -161,26 +169,28 @@ fn paint_tabs(
         let is_hovered = hovered_tab == Some(slot.index);
 
         if active && slot.end > slot.start {
-            let active_bg = Style::default()
-                .bg(theme.palette_selected_bg)
-                .fg(theme.palette_selected_fg);
-            painter.fill_rect(
-                Rect::new(slot.start, y, slot.end - slot.start, 1),
-                active_bg,
+            let style = Style::default().bg(active_bg).fg(active_fg);
+            painter.fill_rect(Rect::new(slot.start, y, slot.end - slot.start, 1), style);
+            painter.vline(
+                Pos::new(slot.start, y),
+                1,
+                ACTIVE_TAB_BAR,
+                style.fg(theme.focus_border),
             );
         }
 
         let text_style = if active {
             Style::default()
-                .fg(theme.palette_selected_fg)
-                .bg(theme.palette_selected_bg)
+                .fg(active_fg)
+                .bg(active_bg)
                 .add_mod(Mod::BOLD)
         } else {
             Style::default().fg(theme.palette_muted_fg)
         };
 
         if let Some(dirty_x) = slot.dirty_x {
-            painter.text_clipped(Pos::new(dirty_x, y), "● ", text_style, row_clip);
+            let dirty_style = text_style.fg(theme.warning_fg);
+            painter.text_clipped(Pos::new(dirty_x, y), "● ", dirty_style, row_clip);
         }
 
         if slot.title_width > 0 {
@@ -208,7 +218,7 @@ fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, t
         return;
     }
 
-    let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
+    let base = Style::default().bg(theme.tab_bar_bg).fg(theme.palette_fg);
     painter.fill_rect(area, base);
 
     let match_info = search_bar_match_info(state);
@@ -358,27 +368,8 @@ fn paint_editor_body(
     let base_style = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
     painter.fill_rect(layout.editor_area, base_style);
 
+    // 没有打开文件时，由工作台在这块区域画启动页。
     let Some(tab) = pane.active_tab() else {
-        let style = Style::default()
-            .bg(theme.editor_bg)
-            .fg(theme.palette_muted_fg);
-        let msg = if options.workspace_empty {
-            "Folder is empty"
-        } else {
-            "No file open"
-        };
-
-        let y = layout
-            .editor_area
-            .y
-            .saturating_add(layout.editor_area.h / 2);
-        let msg_w = UnicodeWidthStr::width(msg).min(u16::MAX as usize) as u16;
-        let x = layout
-            .editor_area
-            .x
-            .saturating_add(layout.editor_area.w.saturating_sub(msg_w) / 2);
-        let row_clip = Rect::new(layout.editor_area.x, y, layout.editor_area.w, 1);
-        painter.text_clipped(Pos::new(x, y), msg, style, row_clip);
         return;
     };
 

@@ -250,6 +250,7 @@ impl Workbench {
             KernelEffect::ReloadSettings => {
                 let _scope = perf::scope("effect.reload_settings");
                 self.reload_settings();
+                self.palette_refresh_requested = true;
             }
             KernelEffect::OpenSettings => {
                 let _scope = perf::scope("effect.open_settings");
