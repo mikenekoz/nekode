@@ -7,10 +7,11 @@ use crate::kernel::lsp_status::{LspServerPhase, LspServerStatus};
 use crate::kernel::ProblemSeverity;
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Color, Mod, Style as UiStyle};
+use crate::ui::core::style::{Color, Style as UiStyle};
+use crate::views::{severity_color, severity_icon};
 use unicode_width::UnicodeWidthStr;
 
-/// 右侧的一段信息。放不下时按 `rank` 从大到小依次舍弃。
+/// 状态栏上的一段信息。放不下时按 `rank` 从大到小依次舍弃，0 始终保留。
 struct Segment {
     text: String,
     color: Color,
@@ -24,7 +25,7 @@ const MAX_TASK_WIDTH: usize = 36;
 const INDENT_SAMPLE_LINES: usize = 200;
 
 impl Workbench {
-    /// 状态栏：左侧当前文件与问题数，右侧语言服务器、语言、缩进、光标位置。
+    /// 状态栏：左侧是语言、语言服务器和问题数，右侧是缩进、光标位置和入口提示。
     /// 命令行激活时整条状态栏由 `:` 命令行覆盖（见 layout）。
     pub(super) fn paint_status(&self, painter: &mut Painter, area: UiRect) {
         if area.is_empty() {
@@ -35,115 +36,83 @@ impl Workbench {
         painter.fill_rect(area, base.fg(theme.palette_fg));
 
         let tab = self.active_editor_tab();
-        let mut segments = self.status_segments(tab);
-        let mut width = segments_width(&segments);
-        // 先保证右侧信息不超过一半宽度，剩下的留给文件名。
-        while width > area.w as usize / 2 {
-            let Some(least) = (0..segments.len()).max_by_key(|&i| segments[i].rank) else {
+        let mut left = self.status_left(tab);
+        let mut right = self.status_right(tab);
+        while segments_width(&left) + segments_width(&right) + 1 > area.w as usize {
+            let rank = left.iter().chain(&right).map(|segment| segment.rank).max();
+            let Some(rank) = rank.filter(|rank| *rank > 0) else {
                 break;
             };
-            segments.remove(least);
-            width = segments_width(&segments);
+            left.retain(|segment| segment.rank != rank);
+            right.retain(|segment| segment.rank != rank);
         }
 
-        let left_w = (area.w as usize).saturating_sub(width);
-        let left = UiRect::new(area.x, area.y, left_w as u16, 1);
-        self.paint_status_left(painter, left, tab, base);
-
-        let mut x = left.right();
-        for segment in segments {
-            painter.text_clipped(
-                Pos::new(x, area.y),
-                segment.text.as_str(),
-                base.fg(segment.color),
-                area,
-            );
-            x = x.saturating_add((segment.text.width() + SEGMENT_GAP) as u16);
-        }
+        let mut paint = |mut x: u16, segments: Vec<Segment>| {
+            for segment in segments {
+                let style = base.fg(segment.color);
+                painter.text_clipped(Pos::new(x, area.y), segment.text.as_str(), style, area);
+                x = x.saturating_add((segment.text.width() + SEGMENT_GAP) as u16);
+            }
+        };
+        let right_x = area.right().saturating_sub(segments_width(&right) as u16);
+        paint(area.x + 1, left);
+        paint(right_x.max(area.x), right);
     }
 
-    fn paint_status_left(
-        &self,
-        painter: &mut Painter,
-        area: UiRect,
-        tab: Option<&EditorTabState>,
-        base: UiStyle,
-    ) {
+    fn status_left(&self, tab: Option<&EditorTabState>) -> Vec<Segment> {
         let theme = &self.theme.core;
-        let Some(tab) = tab else {
-            let root = self.store.state().workspace_root.display().to_string();
-            painter.text_clipped(
-                Pos::new(area.x.saturating_add(1), area.y),
-                root,
-                base.fg(theme.palette_muted_fg),
-                area,
-            );
-            return;
-        };
-
-        let mut x = area.x.saturating_add(1);
-        let name = match tab.path.as_deref() {
-            Some(path) => path
-                .strip_prefix(&self.store.state().workspace_root)
-                .unwrap_or(path)
-                .display()
-                .to_string(),
-            None => tab.title.clone(),
-        };
-        painter.text_clipped(
-            Pos::new(x, area.y),
-            name.as_str(),
-            base.fg(theme.palette_fg).add_mod(Mod::BOLD),
-            area,
-        );
-        x = x.saturating_add(name.width() as u16 + 1);
-
-        if tab.dirty {
-            painter.text_clipped(Pos::new(x, area.y), "●", base.fg(theme.warning_fg), area);
-            x = x.saturating_add(2);
-        }
-        let (disk, color) = match &tab.disk_state {
-            DiskState::ConflictExternalModified => ("[CONFLICT]", theme.error_fg),
-            DiskState::MissingOnDisk => ("[DELETED]", theme.error_fg),
-            DiskState::ReloadedFromDisk { .. } => ("[RELOADED]", theme.palette_muted_fg),
-            DiskState::InSync => return,
-        };
-        painter.text_clipped(Pos::new(x, area.y), disk, base.fg(color), area);
-    }
-
-    fn status_segments(&self, tab: Option<&EditorTabState>) -> Vec<Segment> {
-        let theme = &self.theme.core;
-        let muted = theme.palette_muted_fg;
         let mut segments = Vec::new();
         let mut push = |text: String, color, rank| segments.push(Segment { text, color, rank });
+
+        match tab {
+            Some(tab) => {
+                let language = tab.path.as_deref().and_then(LanguageId::from_path);
+                let name = language.map_or("Text", LanguageId::display_name);
+                push(name.to_string(), theme.palette_fg, 4);
+                match &tab.disk_state {
+                    DiskState::ConflictExternalModified => {
+                        push("[CONFLICT]".to_string(), theme.error_fg, 0)
+                    }
+                    DiskState::MissingOnDisk => push("[DELETED]".to_string(), theme.error_fg, 0),
+                    DiskState::ReloadedFromDisk { .. } => {
+                        push("[RELOADED]".to_string(), theme.palette_muted_fg, 5)
+                    }
+                    DiskState::InSync => {}
+                }
+            }
+            None => {
+                let root = self.store.state().workspace_root.display().to_string();
+                push(root, theme.palette_muted_fg, 7);
+            }
+        }
 
         if let Some((text, color)) = self.lsp_status_text(tab) {
             push(text, color, 3);
         }
 
-        let (errors, warnings) = self.problem_counts();
-        if errors > 0 {
-            push(format!("✕ {errors}"), theme.error_fg, 1);
+        let problems = self.store.state().problems.items();
+        for (severity, rank) in [(ProblemSeverity::Error, 1), (ProblemSeverity::Warning, 2)] {
+            let count = problems.iter().filter(|p| p.severity == severity).count();
+            if count > 0 {
+                let text = format!("{} {count}", severity_icon(severity));
+                push(text, severity_color(theme, severity), rank);
+            }
         }
-        if warnings > 0 {
-            push(format!("▲ {warnings}"), theme.warning_fg, 2);
-        }
+        segments
+    }
+
+    fn status_right(&self, tab: Option<&EditorTabState>) -> Vec<Segment> {
+        let theme = &self.theme.core;
+        let muted = theme.palette_muted_fg;
+        let mut segments = Vec::new();
+        let mut push = |text: String, color, rank| segments.push(Segment { text, color, rank });
 
         if let Some(tab) = tab {
             let (indent, mixed) = indent_label(tab);
             push(indent, if mixed { theme.warning_fg } else { muted }, 5);
-            let language = tab.path.as_deref().and_then(LanguageId::from_path);
-            push(
-                language
-                    .map_or("Text", LanguageId::display_name)
-                    .to_string(),
-                theme.palette_fg,
-                4,
-            );
             let (row, col) = tab.buffer.cursor();
             push(format!("{}:{}", row + 1, col + 1), theme.palette_fg, 0);
         }
-
         if let Some(key) = self.key_label_for(&Command::OpenCommandLine) {
             push(format!("{key} Commands"), muted, 6);
         }
@@ -184,18 +153,6 @@ impl Workbench {
                 None => (name.to_string(), theme.palette_muted_fg),
             },
         })
-    }
-
-    fn problem_counts(&self) -> (usize, usize) {
-        let mut counts = (0, 0);
-        for item in self.store.state().problems.items() {
-            match item.severity {
-                ProblemSeverity::Error => counts.0 += 1,
-                ProblemSeverity::Warning => counts.1 += 1,
-                _ => {}
-            }
-        }
-        counts
     }
 }
 

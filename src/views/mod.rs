@@ -8,6 +8,7 @@
 pub mod doc;
 pub mod editor;
 pub mod explorer;
+mod severity;
 
 pub use editor::{
     compute_editor_pane_layout, compute_pane_rects, compute_tab_row_layout, cursor_position_editor,
@@ -18,4 +19,5 @@ pub use editor::{
     SearchBarHitResult, TabHitResult, TabRowLayout, TabRowSlot, TransientRowHighlight,
     VerticalScrollbarMetrics,
 };
-pub use explorer::{ExplorerPaintCtx, ExplorerView};
+pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
+pub use severity::{severity_color, severity_icon, single_line};

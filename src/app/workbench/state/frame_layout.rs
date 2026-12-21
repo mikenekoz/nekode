@@ -38,6 +38,8 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) sidebar_area: Option<Rect>,
     pub(in crate::app::workbench) sidebar_container_area: Option<Rect>,
     pub(in crate::app::workbench) outline_list_area: Option<Rect>,
+    /// 面包屑里各个符号的位置与对应的大纲项。
+    pub(in crate::app::workbench) breadcrumbs: Vec<(Rect, usize)>,
     pub(in crate::app::workbench) overlay_area: Option<Rect>,
     pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
     /// 启动页各行的位置；不在启动页时为空。

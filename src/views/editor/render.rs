@@ -10,11 +10,13 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Color, Mod, Style};
 use crate::ui::core::theme::Theme;
 use crate::views::doc::{self, DocLine, DocSpan, DocSpanKind};
+use crate::views::severity_color;
 use memchr::memchr;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
 use super::markdown::{self, MarkdownDocument};
 use super::search_bar_layout::{
@@ -385,13 +387,15 @@ fn paint_editor_body(
     let height = layout.editor_area.h as usize;
     let visible_lines = tab.visible_lines_in_viewport(line_offset, height.max(1));
 
+    let diagnostics = LineDiagnostics::collect(tab, &visible_lines);
+
     if config.show_line_numbers && !layout.gutter_area.is_empty() {
         paint_gutter(
             painter,
             layout.gutter_area,
             tab,
             &visible_lines,
-            tab.buffer.cursor().0,
+            &diagnostics,
             theme,
         );
     }
@@ -408,6 +412,7 @@ fn paint_editor_body(
         ContentPaintCtx {
             area: layout.content_area,
             visible_lines: &visible_lines,
+            diagnostics: &diagnostics,
             horiz_offset,
             highlight_lines: syntax.as_ref(),
             tab_size: config.tab_size,
@@ -488,7 +493,7 @@ fn paint_gutter(
     area: Rect,
     tab: &EditorTabState,
     lines: &[usize],
-    active_row: usize,
+    diagnostics: &LineDiagnostics<'_>,
     theme: &Theme,
 ) {
     if area.is_empty() {
@@ -509,6 +514,7 @@ fn paint_gutter(
         .bg(theme.editor_bg)
         .fg(theme.header_fg)
         .add_mod(Mod::BOLD);
+    let active_row = tab.buffer.cursor().0;
 
     let right = area.right();
     let bottom = area.bottom();
@@ -538,6 +544,10 @@ fn paint_gutter(
             }
         }
 
+        let style = match diagnostics.shown_at(tab, line) {
+            Some((worst, _)) => style.fg(severity_color(theme, worst.severity)),
+            None => style,
+        };
         let num = line_no.to_string();
         let digits = if num.len() > digits_width {
             &num[num.len().saturating_sub(digits_width)..]
@@ -591,6 +601,7 @@ fn flush_text_segment(
 struct ContentPaintCtx<'a> {
     area: Rect,
     visible_lines: &'a [usize],
+    diagnostics: &'a LineDiagnostics<'a>,
     horiz_offset: u32,
     highlight_lines: Option<&'a SyntaxHighlightLines>,
     tab_size: u8,
@@ -606,6 +617,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
     let ContentPaintCtx {
         area,
         visible_lines,
+        diagnostics,
         horiz_offset,
         highlight_lines,
         tab_size,
@@ -718,7 +730,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
             highlight_spans
         };
 
-        let inlay_hints = tab.inlay_hint_line(row);
+        let underlines = diagnostics.underlines(tab, row);
 
         let line = tab
             .buffer
@@ -833,6 +845,17 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
                         style = style.fg(theme.bracket_match_fg).add_mod(Mod::BOLD);
                     }
                 }
+            }
+
+            let underline = underlines
+                .iter()
+                .filter(|mark| mark.start <= g_start && g_start < mark.end)
+                .map(|mark| mark.severity)
+                .min();
+            if let Some(severity) = underline {
+                style = style
+                    .underline(severity_color(theme, severity))
+                    .add_mod(Mod::UNDERCURL);
             }
 
             if g == "\t" {
@@ -968,35 +991,15 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
             }
         }
 
-        if let Some(hints) = inlay_hints {
-            if x < right {
-                let mut hint_text = String::new();
-                for hint in hints {
-                    let hint = hint.trim();
-                    if hint.is_empty() {
-                        continue;
-                    }
-                    if !hint_text.is_empty() {
-                        hint_text.push(' ');
-                    }
-                    hint_text.push_str(hint);
-                }
-
-                if !hint_text.is_empty() {
-                    hint_text.insert(0, ' ');
-                    let avail = right.saturating_sub(x) as usize;
-                    let end = text_window::truncate_to_width(&hint_text, avail);
-                    let visible_hint = hint_text.get(..end).unwrap_or_default();
-
-                    let mut hint_style = Style::default()
-                        .fg(theme.palette_muted_fg)
-                        .add_mod(Mod::ITALIC);
-                    if let Some(bg) = row_bg {
-                        hint_style = hint_style.bg(bg);
-                    }
-                    painter.text_clipped(Pos::new(x, y), visible_hint, hint_style, row_clip);
-                }
-            }
+        // 行尾只放一样东西：有诊断就让给诊断，免得它被类型提示挤出屏幕。
+        let tail = Rect::new(x, y, right.saturating_sub(x), 1);
+        if let Some((worst, more)) = diagnostics.shown_at(tab, row) {
+            paint_diagnostic_message(painter, tail, worst, more, row_base_style, theme);
+        } else if let Some(hints) = tab.inlay_hint_line(row) {
+            let style = row_base_style
+                .fg(theme.palette_muted_fg)
+                .add_mod(Mod::ITALIC);
+            painter.text_clipped(Pos::new(tail.x + 1, tail.y), hints.join(" "), style, tail);
         }
 
         if !tab.secondary_cursors.is_empty() {

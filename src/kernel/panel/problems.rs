@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use crate::kernel::panel::list_selection::ListSelectionState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 从重到轻排列，`min` 得到最严重的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProblemSeverity {
     Error,
     Warning,
@@ -53,6 +54,28 @@ pub struct ProblemsState {
 impl ProblemsState {
     pub fn items(&self) -> &[ProblemItem] {
         self.inner.items()
+    }
+
+    /// 某个文件的诊断，按位置排序。
+    pub fn for_path(&self, path: &Path) -> &[ProblemItem] {
+        self.ranges_by_path
+            .get(path)
+            .map_or(&[], |range| &self.inner.items()[range.clone()])
+    }
+
+    /// 某个目录下（含子目录）所有文件的诊断。
+    pub fn under_dir(&self, dir: &Path) -> &[ProblemItem] {
+        // 路径按组件排序，同一目录下的文件必然相邻。
+        let mut ranges = self
+            .ranges_by_path
+            .range((Excluded(dir.to_path_buf()), Unbounded))
+            .take_while(|(path, _)| path.starts_with(dir))
+            .map(|(_, range)| range);
+        let Some(first) = ranges.next() else {
+            return &[];
+        };
+        let end = ranges.last().map_or(first.end, |range| range.end);
+        &self.inner.items()[first.start..end]
     }
 
     pub fn selected_index(&self) -> usize {

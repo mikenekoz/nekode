@@ -2,4 +2,4 @@
 
 mod explorer_view;
 
-pub use explorer_view::{ExplorerPaintCtx, ExplorerView};
+pub use explorer_view::{ExplorerPaintCtx, ExplorerView, RowProblems};

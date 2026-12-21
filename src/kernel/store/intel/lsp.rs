@@ -1,3 +1,4 @@
+use crate::kernel::editor::TabDiagnostics;
 use crate::kernel::language::HoverSectionModel;
 use crate::kernel::services::ports::lsp::{
     column_for_chars, line_len_chars, lsp_col_to_char_offset_in_line,
@@ -1237,14 +1238,112 @@ impl super::super::Store {
         }
     }
 
+    /// 刚打开的文件可能早就有诊断（例如工程检查的结果），立刻标出来。
+    pub(in crate::kernel::store) fn show_known_problems(&mut self, path: &Path) {
+        // 已有标记的标签页不动：那些位置跟着编辑走，比列表里的新。
+        let unmarked = self
+            .state
+            .editor
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .any(|tab| tab.path.as_deref() == Some(path) && tab.diagnostics().items().is_empty());
+        if unmarked && !self.state.problems.for_path(path).is_empty() {
+            self.mark_tabs_with_problems(path);
+        }
+    }
+
+    fn mark_tabs_with_problems(&mut self, path: &Path) -> bool {
+        let is_open = self
+            .state
+            .editor
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .any(|tab| tab.path.as_deref() == Some(path));
+        if !is_open {
+            return false;
+        }
+        let encoding = lsp_position_encoding_for_path(&self.state, path);
+        let problems = self.state.problems.for_path(path);
+        let mut changed = false;
+        for tab in self
+            .state
+            .editor
+            .panes
+            .iter_mut()
+            .flat_map(|pane| &mut pane.tabs)
+            .filter(|tab| tab.path.as_deref() == Some(path))
+        {
+            let next = TabDiagnostics::from_problems(tab.buffer.rope(), problems, encoding);
+            changed |= *tab.diagnostics() != next;
+            tab.set_diagnostics(next);
+        }
+        changed
+    }
+
+    pub(in crate::kernel::store) fn hover_problems_at(&mut self, char_offset: usize) -> bool {
+        let pane = self.state.ui.editor_layout.active_pane;
+        let problems = self
+            .state
+            .editor
+            .pane(pane)
+            .and_then(|pane| pane.active_tab())
+            .and_then(|tab| tab.diagnostics().text_at(char_offset));
+        let changed = self.state.ui.hover.problems != problems;
+        self.state.ui.hover.problems = problems;
+        changed
+    }
+
+    pub(in crate::kernel::store) fn go_to_problem(
+        &mut self,
+        forward: bool,
+    ) -> super::super::DispatchResult {
+        let pane = self.state.ui.editor_layout.active_pane;
+        let target = self
+            .state
+            .editor
+            .pane(pane)
+            .and_then(|pane| pane.active_tab())
+            .and_then(|tab| {
+                let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
+                let problem = tab.diagnostics().next_from(cursor, forward)?;
+                Some(tab.buffer.rope().char_to_byte(problem.start))
+            });
+        let Some(byte_offset) = target else {
+            return super::super::DispatchResult {
+                effects: Vec::new(),
+                state_changed: false,
+            };
+        };
+        let focused = std::mem::replace(&mut self.state.ui.focus, FocusTarget::Editor);
+        let (moved, effects) = self
+            .state
+            .editor
+            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
+        super::super::DispatchResult {
+            effects,
+            state_changed: moved || focused != FocusTarget::Editor,
+        }
+    }
+
     pub(in crate::kernel::store) fn reduce_lsp_action(
         &mut self,
         action: Action,
     ) -> super::super::DispatchResult {
         match action {
-            Action::LspDiagnostics { path, items } => super::super::DispatchResult {
+            Action::LspDiagnostics { path, items } => {
+                let listed = self.state.problems.update_path(path.clone(), items);
+                // 列表没变也要重放：标记可能已随编辑移动，以服务器最新给的位置为准。
+                let marked = self.mark_tabs_with_problems(&path);
+                super::super::DispatchResult {
+                    effects: Vec::new(),
+                    state_changed: listed || marked,
+                }
+            }
+            Action::HoverProblemsAt { char_offset } => super::super::DispatchResult {
                 effects: Vec::new(),
-                state_changed: self.state.problems.update_path(path, items),
+                state_changed: self.hover_problems_at(char_offset),
             },
             Action::LspHoverClear => {
                 let had = self.state.ui.hover.is_active();

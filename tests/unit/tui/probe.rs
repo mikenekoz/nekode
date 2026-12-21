@@ -14,6 +14,8 @@ fn reads_every_reply_from_ghostty() {
             name: Some("ghostty 1.3.1".to_string()),
             kitty_keyboard: true,
             true_color: true,
+            styled_underline: true,
+            native_progress: true,
             palette: TerminalPalette {
                 foreground: Some((0xd5, 0xc4, 0xa1)),
                 background: Some((0x28, 0x2c, 0x34)),
@@ -120,4 +122,17 @@ fn keyboard_protocol_only_uses_encodings_we_can_parse() {
         keyboard_protocol_for(&plain, || None),
         KeyboardProtocol::Legacy
     );
+}
+
+#[test]
+fn native_progress_needs_a_recent_ghostty() {
+    for (name, expected) in [
+        ("ghostty 1.3.1", true),
+        ("ghostty 1.2.0-main+abc", true),
+        ("ghostty 1.1.3", false),
+        ("tmux 3.5a", false),
+        ("iTerm2 3.5.0", false),
+    ] {
+        assert_eq!(shows_native_progress(name), expected, "{name}");
+    }
 }

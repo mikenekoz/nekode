@@ -1,15 +1,24 @@
 //! 文件浏览器视图（纯渲染 + 命中测试）
 
 use crate::core::text_window;
+use crate::kernel::ProblemSeverity;
 use crate::models::{FileTreeRow, NodeId};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Mod, Style};
 use crate::ui::core::theme::Theme;
+use crate::views::severity_color;
 use unicode_width::UnicodeWidthStr;
 
 pub struct ExplorerView {
     area: Option<Rect>,
+}
+
+/// 一行（文件或目录）下的问题：最严重的级别与该级别的数量。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowProblems {
+    pub severity: ProblemSeverity,
+    pub count: usize,
 }
 
 pub struct ExplorerPaintCtx<'a> {
@@ -18,6 +27,8 @@ pub struct ExplorerPaintCtx<'a> {
     pub selected_id: Option<NodeId>,
     pub active_open_file_id: Option<NodeId>,
     pub scroll_offset: usize,
+    /// 取某一行的问题数，只对屏幕上的行调用。
+    pub problems: &'a dyn Fn(NodeId) -> Option<RowProblems>,
     pub theme: &'a Theme,
 }
 
@@ -91,6 +102,7 @@ impl ExplorerView {
             selected_id,
             active_open_file_id,
             scroll_offset,
+            problems,
             theme,
         } = ctx;
         self.area = Some(area);
@@ -125,6 +137,18 @@ impl ExplorerView {
 
             let row_clip = Rect::new(area.x, y, area.w, 1);
             painter.text_clipped(Pos::new(area.x, y), left_pad, row_style, row_clip);
+
+            if let Some(RowProblems { severity, count }) = problems(row.id) {
+                // 目录只提示里面有问题，数量写在文件上。
+                let badge = if row.is_dir {
+                    " ● ".to_string()
+                } else {
+                    format!(" {count} ")
+                };
+                let x = area.right().saturating_sub(badge.width() as u16);
+                let style = row_style.fg(severity_color(theme, severity));
+                painter.text_clipped(Pos::new(x, y), badge, style, row_clip);
+            }
         }
     }
 }

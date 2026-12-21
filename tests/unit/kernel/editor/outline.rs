@@ -220,4 +220,12 @@ fn index_at_line_picks_the_innermost_item() {
     assert_eq!(name_at(5), Some("two"));
     assert_eq!(name_at(7), Some("main"));
     assert_eq!(name_at(8), None);
+
+    let chain = |line| -> Vec<&str> {
+        let found = outline_ancestors_at(&items, line);
+        found.iter().map(|&i| items[i].name.as_str()).collect()
+    };
+    assert_eq!(chain(5), ["A", "two"]);
+    assert_eq!(chain(7), ["main"]);
+    assert!(chain(8).is_empty());
 }

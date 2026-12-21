@@ -1,6 +1,7 @@
 //! Editor UI: pure render + hit-test over kernel state.
 
 pub mod coord;
+mod diagnostics;
 mod hit_test;
 mod layout;
 pub mod markdown;

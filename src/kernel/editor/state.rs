@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use unicode_xid::UnicodeXID;
 
+use super::diagnostics::TabDiagnostics;
 use super::syntax::SyntaxDocument;
 use super::syntax_highlight_cache::AsyncSyntaxHighlightCache;
 use super::{viewport, HighlightSpan, LanguageId};
@@ -209,6 +210,7 @@ pub struct EditorTabState {
     pub last_applied_reload_request_id: u64,
     inlay_hints: Option<InlayHintsState>,
     folding: Option<FoldingState>,
+    pub(super) diagnostics: TabDiagnostics,
     syntax: Option<SyntaxDocument>,
     pub(super) syntax_highlight_cache: Option<AsyncSyntaxHighlightCache>,
     pub(super) syntax_highlight_last_requested_version: u64,
@@ -255,6 +257,7 @@ impl EditorTabState {
             last_applied_reload_request_id: 0,
             inlay_hints: None,
             folding: None,
+            diagnostics: TabDiagnostics::default(),
             syntax: None,
             syntax_highlight_cache: None,
             syntax_highlight_last_requested_version: u64::MAX,
@@ -298,6 +301,7 @@ impl EditorTabState {
             last_applied_reload_request_id: 0,
             inlay_hints: None,
             folding: None,
+            diagnostics: TabDiagnostics::default(),
             syntax,
             syntax_highlight_cache,
             syntax_highlight_last_requested_version: u64::MAX,
@@ -321,6 +325,7 @@ impl EditorTabState {
         self.syntax_highlight_inflight_version = None;
         self.syntax_highlight_pending_version = None;
         self.inlay_hints = None;
+        self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
         self.snippet_session = None;
     }
@@ -683,6 +688,14 @@ impl EditorTabState {
         Some(&hints.lines[start..end])
     }
 
+    pub fn diagnostics(&self) -> &TabDiagnostics {
+        &self.diagnostics
+    }
+
+    pub fn set_diagnostics(&mut self, diagnostics: TabDiagnostics) {
+        self.diagnostics = diagnostics;
+    }
+
     pub fn set_inlay_hints_from_slice(
         &mut self,
         version: u64,
@@ -1006,6 +1019,7 @@ impl EditorTabState {
         self.syntax_highlight_inflight_version = None;
         self.syntax_highlight_pending_version = None;
         self.inlay_hints = None;
+        self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, config.tab_size);
     }

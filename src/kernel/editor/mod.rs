@@ -2,6 +2,7 @@
 
 mod action;
 mod bracket;
+mod diagnostics;
 mod edit;
 mod mouse;
 mod outline;
@@ -14,7 +15,10 @@ mod viewport;
 
 pub use crate::kernel::language::LanguageId;
 pub use action::EditorAction;
-pub use outline::{outline_for_tab, outline_index_at, OutlineItem, OutlineKind};
+pub use diagnostics::{TabDiagnostic, TabDiagnostics};
+pub use outline::{
+    outline_ancestors_at, outline_for_tab, outline_index_at, OutlineItem, OutlineKind,
+};
 pub(crate) use state::SnippetTabstop;
 pub use state::{
     DiskSnapshot, DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState,

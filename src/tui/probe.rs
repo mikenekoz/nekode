@@ -29,6 +29,10 @@ pub struct TerminalCapabilities {
     pub name: Option<String>,
     pub kitty_keyboard: bool,
     pub true_color: bool,
+    /// 认识波浪线和带颜色的下划线。
+    pub styled_underline: bool,
+    /// 能在窗口上显示原生进度条（OSC 9;4）。
+    pub native_progress: bool,
     pub palette: TerminalPalette,
     /// 是否等到了 DA1；为假说明应答不完整。
     pub complete: bool,
@@ -174,7 +178,13 @@ fn parse_replies(bytes: &[u8]) -> TerminalCapabilities {
             _ => {}
         }
     }
-    caps.true_color |= caps.name.as_deref().is_some_and(is_true_color_terminal);
+    if let Some(name) = caps.name.as_deref() {
+        caps.native_progress = shows_native_progress(name);
+        if is_modern_terminal(name) {
+            caps.true_color = true;
+            caps.styled_underline = true;
+        }
+    }
     caps
 }
 
@@ -222,8 +232,19 @@ fn echoes_probe_color(sgr: &str) -> bool {
     fields.contains(&"48") && fields.windows(3).any(|w| w == PROBE_RGB)
 }
 
-/// 按名字认定支持真彩色的终端。tmux 也算：外层终端不支持时由它自己降级。
-fn is_true_color_terminal(name: &str) -> bool {
+/// Ghostty 从 1.2 起支持；更早的版本会把进度当成桌面通知弹出来。
+fn shows_native_progress(name: &str) -> bool {
+    let Some(version) = name.strip_prefix("ghostty ") else {
+        return false;
+    };
+    let mut parts = version
+        .split(['.', '-'])
+        .map(|part| part.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (1u32, 2u32)
+}
+
+/// 按名字认定支持真彩色和各式下划线的终端。tmux 也算：外层终端不支持时由它自己降级。
+fn is_modern_terminal(name: &str) -> bool {
     const KNOWN: &[&str] = &[
         "ghostty", "kitty", "wezterm", "iterm2", "foot", "tmux", "rio",
     ];

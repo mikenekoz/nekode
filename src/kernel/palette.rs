@@ -164,6 +164,16 @@ pub static PALETTE_ITEMS: &[PaletteItem] = &[
         command: Command::OpenDiagnostics,
     },
     PaletteItem {
+        label: "Go: Next Problem",
+        label_lc: "go: next problem",
+        command: Command::NextProblem,
+    },
+    PaletteItem {
+        label: "Go: Previous Problem",
+        label_lc: "go: previous problem",
+        command: Command::PrevProblem,
+    },
+    PaletteItem {
         label: "Settings: Reload",
         label_lc: "settings: reload",
         command: Command::ReloadSettings,

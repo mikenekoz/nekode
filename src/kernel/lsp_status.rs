@@ -96,9 +96,12 @@ impl LspServerStatus {
         }
     }
 
-    /// 最近开始的那个任务。
+    /// 最近开始的任务；有百分比的优先，免得同时有几个任务时来回跳。
     pub fn current_task(&self) -> Option<&LspTask> {
-        self.tasks.last()
+        let mut recent = self.tasks.iter().rev();
+        recent
+            .find(|task| task.percentage.is_some())
+            .or(self.tasks.last())
     }
 }
 

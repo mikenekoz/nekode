@@ -22,6 +22,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     workbench.frame_layout.render_area = Some(area);
     workbench.ui_tree.clear();
     workbench.frame_layout.outline_list_area = None;
+    workbench.frame_layout.breadcrumbs.clear();
     workbench.frame_layout.start_page.clear();
 
     let (body_area, status_area) = area.split_bottom(super::super::STATUS_HEIGHT);
@@ -32,6 +33,9 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
         workbench.paint_status(&mut painter, status_area);
         backend.draw(status_area, painter.cmds());
     }
+
+    // 侧栏大纲和面包屑都要用，先于两者更新。
+    workbench.sync_outline_tab();
 
     // 两区域形态：左侧常驻 explorer + 右侧编辑区；列表结果走按需弹出的居中浮层。
     let main_area = body_area;

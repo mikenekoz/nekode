@@ -13,6 +13,7 @@ pub(super) enum MouseTarget {
     Overlay,
     SidebarSplitter,
     Outline,
+    Breadcrumbs,
     StartPage,
     ByFocus,
     Explorer,
@@ -118,6 +119,9 @@ pub(super) fn plan_mouse_dispatch(workbench: &Workbench, event: &MouseEvent) -> 
             .is_some_and(contains)
         {
             return MouseDispatchPlan::modal(MouseTarget::Outline);
+        }
+        if workbench.breadcrumb_at(event.column, event.row).is_some() {
+            return MouseDispatchPlan::modal(MouseTarget::Breadcrumbs);
         }
         let on_entry = |(area, _): &(_, _)| contains(*area);
         if workbench.frame_layout.start_page.iter().any(on_entry) {

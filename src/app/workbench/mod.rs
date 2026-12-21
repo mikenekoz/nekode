@@ -4,6 +4,7 @@ use crate::core::event::InputEvent;
 use crate::core::wakeup::WakeupSender;
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, TabId};
+use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, RecentFiles};
@@ -18,6 +19,7 @@ use crate::kernel::services::KernelServiceHost;
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, Store};
 use crate::models::build_file_tree;
 use crate::tui::view::{EventResult, View};
+use crate::tui::window::Progress;
 use crate::ui::backend::Backend;
 use crate::ui::core::color_support::{
     detect_terminal_color_support, TerminalColors, TerminalPalette,
@@ -649,6 +651,46 @@ impl Workbench {
 
     fn active_editor_tab(&self) -> Option<&EditorTabState> {
         active_tab(&self.store)
+    }
+
+    /// 终端窗口的标题：当前文件与工作区名。
+    pub fn window_title(&self) -> String {
+        let root = &self.store.state().workspace_root;
+        let workspace = root.file_name().unwrap_or(root.as_os_str());
+        let workspace = workspace.to_string_lossy();
+        match self.active_editor_tab() {
+            Some(tab) => {
+                let mark = if tab.dirty { "● " } else { "" };
+                format!("{mark}{} — {workspace}", tab.title)
+            }
+            None => workspace.into_owned(),
+        }
+    }
+
+    /// 语言服务器正在做的事的进度，例如建立索引。
+    pub fn background_progress(&self) -> Option<Progress> {
+        let servers = &self.store.state().lsp.server_status;
+        let task = servers.values().find_map(LspServerStatus::current_task)?;
+        Some(match task.percentage {
+            Some(percent) => Progress::Percent(percent.min(100) as u8),
+            None => Progress::Busy,
+        })
+    }
+
+    /// 相对工作区根目录的路径，用于显示。
+    fn relative_label(&self, path: &Path) -> String {
+        path.strip_prefix(&self.store.state().workspace_root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    /// 换标签页时立刻换大纲；同一文件的编辑由 tick 在停止输入后更新。
+    fn sync_outline_tab(&mut self) {
+        let tab = active_tab(&self.store);
+        if self.outline.is_other_tab(tab) {
+            self.outline.refresh(tab);
+        }
     }
 
     fn outline_shown(&self) -> bool {

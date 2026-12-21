@@ -12,6 +12,8 @@ pub trait Backend {
     fn set_cursor(&mut self, pos: Option<Pos>);
 }
 
+mod cell_writer;
+
 // The concrete terminal backend lives in `ratatui.rs`, but we keep the module name generic so the
 // rest of the codebase does not need to mention ratatui.
 #[path = "ratatui.rs"]

@@ -16,6 +16,7 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
             .map(|c| map_color_for_support(c, support)),
         error_fg: map_color_for_support(theme.error_fg, support),
         warning_fg: map_color_for_support(theme.warning_fg, support),
+        info_fg: map_color_for_support(theme.info_fg, support),
         header_fg: map_color_for_support(theme.header_fg, support),
         palette_fg: map_color_for_support(theme.palette_fg, support),
         palette_selected_bg: map_color_for_support(theme.palette_selected_bg, support),

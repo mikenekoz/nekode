@@ -120,6 +120,10 @@ pub(super) fn inlay_hints_from_lsp(hints: Vec<lsp_types::InlayHint>) -> Vec<LspI
     let mut out = Vec::with_capacity(hints.len().min(128));
 
     for hint in hints.into_iter().take(512) {
+        // 提示都画在行尾，参数名离开了参数就看不懂。
+        if hint.kind == Some(lsp_types::InlayHintKind::PARAMETER) {
+            continue;
+        }
         let label = match hint.label {
             lsp_types::InlayHintLabel::String(s) => s,
             lsp_types::InlayHintLabel::LabelParts(parts) => {

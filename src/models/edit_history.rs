@@ -1,4 +1,4 @@
-use super::edit_op::{EditOp, OpId};
+use super::edit_op::{EditOp, OpId, OpKind};
 use ropey::Rope;
 use rustc_hash::FxHashMap;
 
@@ -7,6 +7,8 @@ pub struct UndoResult {
     pub rope: Rope,
     pub cursor: (usize, usize),
     pub secondary_cursors: Option<Vec<(usize, usize)>>,
+    /// 实际施加到 rope 上的改动，供依赖位置的数据跟着移动。
+    pub change: OpKind,
 }
 
 /// 纯内存撤销/重做 DAG。
@@ -66,7 +68,8 @@ impl EditHistory {
         self.preferred_child.insert(parent_id, current_id);
 
         let mut rope = current_rope.clone();
-        current_op.inverse().apply(&mut rope);
+        let change = current_op.inverse();
+        change.apply(&mut rope);
 
         // 移动 HEAD 到父节点
         self.head = parent_id;
@@ -75,6 +78,7 @@ impl EditHistory {
             rope,
             cursor: cursor_pos,
             secondary_cursors,
+            change,
         })
     }
 
@@ -97,7 +101,8 @@ impl EditHistory {
         let secondary_cursors = next_op.extra_cursors_after.clone();
 
         let mut rope = current_rope.clone();
-        next_op.apply(&mut rope);
+        let change = next_op.kind.clone();
+        change.apply(&mut rope);
 
         // 移动 HEAD
         self.head = next_id;
@@ -107,6 +112,7 @@ impl EditHistory {
             rope,
             cursor: cursor_pos,
             secondary_cursors,
+            change,
         })
     }
 

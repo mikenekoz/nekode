@@ -1,4 +1,5 @@
-use super::super::{active_tab, Workbench};
+use super::super::Workbench;
+use crate::kernel::{ProblemItem, ProblemSeverity};
 use crate::models::{FileTreeRow, NodeId};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
@@ -7,6 +8,7 @@ use crate::ui::core::id::IdPath;
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style as UiStyle;
 use crate::ui::core::tree::{Axis, Node, NodeKind, Sense, UiTree};
+use crate::views::RowProblems;
 
 impl Workbench {
     /// 常驻文件列表：sidebar 只画 explorer，没有 activity bar / 标签栏。
@@ -99,11 +101,6 @@ impl Workbench {
             inner.h.saturating_sub(header_h),
         );
         let outline_h = if self.outline_shown() {
-            // 换标签页时立刻换大纲；同一文件的编辑由 tick 在停止输入后更新。
-            let tab = active_tab(&self.store);
-            if self.outline.is_other_tab(tab) {
-                self.outline.refresh(tab);
-            }
             super::outline::outline_height(
                 below_header.h,
                 self.store.state().explorer.rows.len(),
@@ -130,6 +127,17 @@ impl Workbench {
         };
         let state = self.store.state();
         let explorer_state = &state.explorer;
+        let problems = |id| {
+            if state.problems.items().is_empty() {
+                return None;
+            }
+            let (path, is_dir) = explorer_state.path_and_kind_for(id)?;
+            row_problems(if is_dir {
+                state.problems.under_dir(&path)
+            } else {
+                state.problems.for_path(&path)
+            })
+        };
         self.explorer.paint(
             &mut painter,
             crate::views::ExplorerPaintCtx {
@@ -138,6 +146,7 @@ impl Workbench {
                 selected_id: explorer_state.selected(),
                 active_open_file_id,
                 scroll_offset: explorer_state.scroll_offset,
+                problems: &problems,
                 theme: &self.theme.core,
             },
         );
@@ -151,6 +160,15 @@ impl Workbench {
 
         backend.draw(ui_full, painter.cmds());
     }
+}
+
+/// 文件列表只标错误和警告；信息和提示太多，标了等于没标。
+fn row_problems(items: &[ProblemItem]) -> Option<RowProblems> {
+    let severity = items.iter().map(|item| item.severity).min()?;
+    (severity <= ProblemSeverity::Warning).then(|| RowProblems {
+        severity,
+        count: items.iter().filter(|p| p.severity == severity).count(),
+    })
 }
 
 fn push_explorer_nodes(

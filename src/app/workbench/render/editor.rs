@@ -678,6 +678,11 @@ impl Workbench {
             let markdown = md_tab_id.and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
             let no_tabs = pane_state.tabs.is_empty();
             self.draw_editor_pane(backend, pane, &layout, pane_state, markdown, options);
+            if let Some(row) = layout.breadcrumb_area {
+                let mut painter = Painter::new();
+                self.paint_breadcrumbs(&mut painter, row);
+                backend.draw(row, painter.cmds());
+            }
             if no_tabs {
                 let mut painter = Painter::new();
                 self.paint_start_page(&mut painter, layout.editor_area);

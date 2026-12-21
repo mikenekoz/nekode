@@ -646,6 +646,7 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
         let _ = workbench.handle_input(&InputEvent::Key(close));
         assert!(!workbench.state().ui.completion.visible);
 
+        // 该位置有诊断时，全文排在语言服务器的说明前面。
         let _ = workbench.handle_input(&InputEvent::Key(hover));
         drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
             w.state()
@@ -653,7 +654,7 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
                 .hover
                 .display_text()
                 .as_deref()
-                .is_some_and(|m| m.starts_with("stub hover @"))
+                .is_some_and(|m| m.contains("didOpen") && m.contains("stub hover @"))
         });
 
         let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {

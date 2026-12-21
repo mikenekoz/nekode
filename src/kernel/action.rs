@@ -117,6 +117,10 @@ pub enum Action {
         path: PathBuf,
         items: Vec<ProblemItem>,
     },
+    /// 在悬浮窗里显示某个位置（当前标签页的字符偏移）上的诊断。
+    HoverProblemsAt {
+        char_offset: usize,
+    },
     LspHoverClear,
     LspHoverResponse {
         session: i32,

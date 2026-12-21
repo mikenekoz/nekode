@@ -99,7 +99,7 @@ fn paint_item(
     painter.text_clipped(Pos::new(x, row.y), item.name.as_str(), style, row);
 }
 
-fn item_icon(kind: OutlineKind, theme: &Theme) -> (&'static str, Color) {
+pub(super) fn item_icon(kind: OutlineKind, theme: &Theme) -> (&'static str, Color) {
     match kind {
         OutlineKind::Function => ("ƒ", theme.syntax_fg(SyntaxColorGroup::Function)),
         OutlineKind::Type => ("◆", theme.syntax_fg(SyntaxColorGroup::Type)),

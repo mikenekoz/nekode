@@ -24,6 +24,7 @@ fn layout_with_content_area(content_area: Rect) -> crate::views::EditorPaneLayou
     crate::views::EditorPaneLayout {
         area: Rect::new(0, 0, 80, 24),
         tab_area: Rect::new(0, 0, 80, 1),
+        breadcrumb_area: None,
         search_area: None,
         editor_area: Rect::new(0, 1, 80, 23),
         gutter_area: Rect::new(0, 1, content_area.x, content_area.h),

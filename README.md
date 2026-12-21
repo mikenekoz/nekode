@@ -95,6 +95,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + Shift + e` | Focus Explorer |
 | `Ctrl + Shift + f` | Open the global search overlay |
 | `Ctrl + j` | Open the diagnostics (Problems) overlay |
+| `F8` / `Shift + F8` | Go to the next / previous problem |
 | `Esc` | Close the current overlay / search bar / completion, etc. |
 
 **Tabs**
@@ -208,6 +209,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
   * Right-click menu: New File / New Folder, Cut, Copy, Paste, Rename, Delete, Copy Path, Copy Relative Path.
   * Drag a file or folder onto another folder to move it; drag it onto the editor area to open it.
 * **Outline**: Click an entry to jump to it; the wheel scrolls the list.
+* **Breadcrumbs**: Click a type or function name to jump to where it starts.
 * **Tabs**:
   * Left-click switches tabs; middle-click or clicking `x` closes a tab (you are asked to confirm if it has unsaved changes).
   * Drag tabs to reorder them.
@@ -225,7 +227,10 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
-  * **Status bar**: Language server state and indexing progress, error and warning counts, indentation, language, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
+  * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
+  * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
+  * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
+  * **Window title**: Shows the current file and workspace. In Ghostty 1.2 or later, background work such as indexing also gets a native progress bar.
 * **Colors follow your terminal**: At startup zcode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while zcode is running, run `Settings: Reload` to pick up the new one.
 * **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
 * **WYSIWYG Markdown**: Lines without the cursor are shown rendered (markers hidden, formatting applied); the cursor line shows the source. The file itself always stays plain Markdown.
@@ -258,6 +263,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
   "editor": {
     "tab_size": 4,
     "show_line_numbers": true,
+    "breadcrumbs": true,
     "auto_indent": true,
     "show_indent_guides": true,
     "scroll_lines": 1
@@ -269,6 +275,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
 | --- | --- | --- |
 | `tab_size` | `4` | Display width of a tab character (indentation always uses hard tabs) |
 | `show_line_numbers` | `true` | Show line numbers |
+| `breadcrumbs` | `true` | Show the file path and the function around the cursor below the tabs |
 | `auto_indent` | `true` | Auto-indent on newline |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
 | `scroll_lines` | `1` | Lines scrolled per mouse-wheel step |

@@ -9,3 +9,4 @@ pub mod osc52;
 pub mod probe;
 pub mod terminal_guard;
 pub mod view;
+pub mod window;

@@ -15,6 +15,7 @@ use zcode::core::event::InputEvent;
 use zcode::core::wakeup::WakeupSender;
 use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::view::{EventResult, View};
+use zcode::tui::window::WindowStatus;
 use zcode::tui::{self, terminal_guard::TerminationSignal};
 use zcode::ui::backend::terminal::RatatuiTerminal;
 use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
@@ -104,10 +105,12 @@ fn main() -> io::Result<()> {
         tracing::warn!(error = ?e, "keyboard protocol setup failed");
     }
 
-    let mut terminal = RatatuiTerminal::new(io::stdout())
+    let mut terminal = RatatuiTerminal::new(io::stdout(), capabilities.styled_underline)
         .inspect_err(|e| tracing::error!(error = ?e, "terminal init failed"))?;
+    let mut window = WindowStatus::new(capabilities.native_progress);
     let result = run_app(
         &mut terminal,
+        &mut window,
         startup.root.as_path(),
         startup.open_file,
         &term_rx,
@@ -117,6 +120,7 @@ fn main() -> io::Result<()> {
         },
     );
     drop(terminal);
+    let _ = window.update(&mut io::stdout(), "", None);
     let _ = restorer
         .restore()
         .inspect_err(|e| tracing::error!(error = ?e, "terminal restore failed"));
@@ -168,6 +172,7 @@ fn refresh_palette(colors: &mut TerminalColors) {
 
 fn run_app(
     terminal: &mut RatatuiTerminal,
+    window: &mut WindowStatus,
     path: &Path,
     startup_file: Option<PathBuf>,
     term_rx: &mpsc::Receiver<TerminationSignal>,
@@ -192,6 +197,11 @@ fn run_app(
 
         if dirty {
             terminal.draw(|backend, area| workbench.render(backend, area))?;
+            window.update(
+                &mut io::stdout(),
+                &workbench.window_title(),
+                workbench.background_progress(),
+            )?;
             dirty = workbench.flush_post_render_sync();
         }
 

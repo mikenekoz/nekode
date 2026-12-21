@@ -53,6 +53,7 @@ impl VerticalScrollbarMetrics {
 pub struct EditorPaneLayout {
     pub area: Rect,
     pub tab_area: Rect,
+    pub breadcrumb_area: Option<Rect>,
     pub search_area: Option<Rect>,
     pub editor_area: Rect,
     pub gutter_area: Rect,
@@ -67,11 +68,14 @@ pub fn compute_editor_pane_layout(
     config: &EditorConfig,
 ) -> EditorPaneLayout {
     const TAB_HEIGHT: u16 = 1;
+    /// 窗口比这更矮时，行数留给正文。
+    const BREADCRUMB_MIN_HEIGHT: u16 = 12;
 
     if area.is_empty() {
         return EditorPaneLayout {
             area,
             tab_area: Rect::default(),
+            breadcrumb_area: None,
             search_area: None,
             editor_area: Rect::default(),
             gutter_area: Rect::default(),
@@ -84,18 +88,17 @@ pub fn compute_editor_pane_layout(
     let tab_height = TAB_HEIGHT.min(area.h);
     let tab_area = Rect::new(area.x, area.y, area.w, tab_height);
 
-    let search_h = pane.search_bar.height();
-    let available_after_tabs = area.h.saturating_sub(tab_height);
-    let search_height = search_h.min(available_after_tabs);
+    let has_breadcrumbs =
+        config.breadcrumbs && area.h >= BREADCRUMB_MIN_HEIGHT && pane.active_tab().is_some();
+    let breadcrumb_area =
+        has_breadcrumbs.then(|| Rect::new(area.x, area.y + tab_height, area.w, 1));
+    let header_h = tab_height + breadcrumb_area.map_or(0, |row| row.h);
 
-    let search_area = (search_height > 0).then_some(Rect::new(
-        area.x,
-        area.y.saturating_add(tab_height),
-        area.w,
-        search_height,
-    ));
+    let search_height = pane.search_bar.height().min(area.h - header_h);
+    let search_area =
+        (search_height > 0).then_some(Rect::new(area.x, area.y + header_h, area.w, search_height));
 
-    let chrome_h = tab_height.saturating_add(search_height);
+    let chrome_h = header_h + search_height;
     let editor_area = Rect::new(
         area.x,
         area.y.saturating_add(chrome_h),
@@ -110,6 +113,7 @@ pub fn compute_editor_pane_layout(
     EditorPaneLayout {
         area,
         tab_area,
+        breadcrumb_area,
         search_area,
         editor_area,
         gutter_area,

@@ -149,6 +149,7 @@ fn theme_from_roles(roles: Roles) -> Theme {
         syntax_colors,
         error_fg: roles.red,
         warning_fg: roles.yellow,
+        info_fg: roles.blue,
         header_fg: roles.cyan,
         palette_fg: foreground,
         palette_selected_bg: roles.selected_bg,

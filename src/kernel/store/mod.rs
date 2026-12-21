@@ -112,6 +112,8 @@ fn perf_command_label(command: &Command) -> &'static str {
         Command::FocusExplorer => "kernel.command.focus_explorer",
         Command::FocusSearch => "kernel.command.focus_search",
         Command::OpenDiagnostics => "kernel.command.open_diagnostics",
+        Command::NextProblem => "kernel.command.next_problem",
+        Command::PrevProblem => "kernel.command.prev_problem",
         Command::CloseOverlay => "kernel.command.close_overlay",
         Command::Escape => "kernel.command.escape",
         _ => "kernel.command.other",
@@ -424,6 +426,7 @@ impl Store {
                                 self.state.ui.pending_editor_nav = None;
                             }
 
+                            self.show_known_problems(&opened_path);
                             self.schedule_lsp_requests_for_opened_file(
                                 pane,
                                 &opened_path,
@@ -615,6 +618,7 @@ impl Store {
                 state_changed: self.state.symbols.set_view_height(height),
             },
             action @ Action::LspDiagnostics { .. }
+            | action @ Action::HoverProblemsAt { .. }
             | action @ Action::LspHoverClear
             | action @ Action::LspHoverResponse { .. }
             | action @ Action::LspHoverImplementationPreview { .. }
@@ -926,6 +930,8 @@ impl Store {
                     state_changed,
                 };
             }
+            Command::NextProblem => return self.go_to_problem(true),
+            Command::PrevProblem => return self.go_to_problem(false),
             Command::CloseOverlay => {
                 state_changed = self.close_overlay();
                 return DispatchResult {

@@ -2675,7 +2675,9 @@ fn paste(workbench: &mut Workbench, text: &str) {
 
 /// 打开一个内容为 `content` 的文件并返回 workbench；`TempDir` 一并返回以保持目录存活。
 fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
-    let dir = tempdir().unwrap();
+    // 与正式启动一致，用规范化后的路径（macOS 的临时目录是个符号链接）。
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let dir = tempfile::tempdir_in(temp).unwrap();
     let path = dir.path().join("a.txt");
     std::fs::write(&path, content).unwrap();
     let (runtime, _rx) = create_test_runtime();
@@ -2905,4 +2907,104 @@ fn reload_settings_command_asks_for_the_terminal_colors_once() {
     let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ReloadSettings));
     assert!(workbench.take_palette_refresh_request());
     assert!(!workbench.take_palette_refresh_request());
+}
+
+#[test]
+fn diagnostics_show_in_the_editor_the_file_list_and_the_popup() {
+    use crate::kernel::{ProblemItem, ProblemRange, ProblemSeverity};
+
+    let (dir, mut workbench) = workbench_with_file("let good = 1;\nlet broken = nope;\n");
+    let path = dir.path().join("a.txt");
+    let _ = workbench.dispatch_kernel(KernelAction::LspDiagnostics {
+        path: path.clone(),
+        items: vec![ProblemItem {
+            path,
+            range: ProblemRange {
+                start_line: 1,
+                start_col: 13,
+                end_line: 1,
+                end_col: 17,
+            },
+            severity: ProblemSeverity::Error,
+            message: "cannot find value".to_string(),
+            source: None,
+        }],
+    });
+
+    let rows = screen(&mut workbench, 100, 20);
+    assert!(find_on_screen(&rows, "nope;   ✕ cannot find value").is_some());
+    let (_, y) = find_on_screen(&rows, "  a.txt").expect("file list row");
+    assert!(
+        rows[y as usize][..30].contains(" 1 "),
+        "{}",
+        rows[y as usize]
+    );
+
+    // F8 跳到问题处，F2 在悬浮窗里显示全文。
+    let _ = press(&mut workbench, KeyCode::F(8));
+    let cursor = active_tab(&workbench.store).unwrap().buffer.cursor();
+    assert_eq!(cursor, (1, 13));
+    let _ = press(&mut workbench, KeyCode::F(2));
+    let rows = screen(&mut workbench, 100, 20);
+    assert!(find_on_screen(&rows, "error cannot find value").is_some());
+
+    // 编辑后消息跟着代码走；离开该位置后悬浮窗消失。
+    let _ = press(&mut workbench, KeyCode::Home);
+    let _ = press(&mut workbench, KeyCode::Enter);
+    let rows = screen(&mut workbench, 100, 20);
+    let (_, y) = find_on_screen(&rows, "✕ cannot find value").unwrap();
+    assert!(rows[y as usize].contains("3"), "{}", rows[y as usize]);
+    assert!(find_on_screen(&rows, "error cannot find value").is_none());
+}
+
+#[test]
+fn opening_a_file_shows_problems_reported_earlier() {
+    use crate::kernel::{ProblemItem, ProblemRange, ProblemSeverity};
+
+    let (dir, mut workbench) = workbench_with_file("one\n");
+    let path = dir.path().join("b.txt");
+    let _ = workbench.dispatch_kernel(KernelAction::LspDiagnostics {
+        path: path.clone(),
+        items: vec![ProblemItem {
+            path: path.clone(),
+            range: ProblemRange {
+                start_line: 0,
+                start_col: 0,
+                end_line: 0,
+                end_col: 3,
+            },
+            severity: ProblemSeverity::Warning,
+            message: "stale".to_string(),
+            source: None,
+        }],
+    });
+    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path,
+        content: "two\n".to_string(),
+    }));
+    let rows = screen(&mut workbench, 100, 20);
+    assert!(find_on_screen(&rows, "two   ▲ stale").is_some());
+}
+
+#[test]
+fn breadcrumbs_show_the_enclosing_symbols_and_jump_on_click() {
+    let (_dir, mut workbench) = workbench_with_rust_file(
+        "struct A;\nimpl A {\n    fn one() {}\n    fn two() {\n    }\n}\n",
+    );
+    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::GotoByteOffset {
+        pane: 0,
+        byte_offset: "struct A;\nimpl A {\n    fn one() {}\n    fn two() {".len(),
+    }));
+    let rows = screen(&mut workbench, 100, 20);
+    assert!(rows[1].contains("a.rs › ◇ A › ƒ two"), "{}", rows[1]);
+
+    let (x, y) = find_on_screen(&rows[..2], "◇ A").unwrap();
+    click(&mut workbench, (x + 2, y));
+    let cursor = active_tab(&workbench.store).unwrap().buffer.cursor();
+    assert_eq!(cursor.0, 1);
+
+    // 窗口很矮时把这一行让给正文。
+    let rows = screen(&mut workbench, 100, 10);
+    assert!(!rows[1].contains("a.rs ›"), "{}", rows[1]);
 }

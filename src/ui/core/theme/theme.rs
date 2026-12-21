@@ -12,6 +12,7 @@ pub struct Theme {
     pub syntax_colors: [Color; SyntaxColorGroup::COUNT],
     pub error_fg: Color,
     pub warning_fg: Color,
+    pub info_fg: Color,
     pub header_fg: Color,
     pub palette_fg: Color,
     pub palette_selected_bg: Color,

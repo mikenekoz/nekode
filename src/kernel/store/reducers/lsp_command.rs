@@ -19,6 +19,15 @@ impl super::Store {
         match command {
             Command::LspHover => {
                 let pane = self.state.ui.editor_layout.active_pane;
+                let cursor = self
+                    .state
+                    .editor
+                    .pane(pane)
+                    .and_then(|pane| pane.active_tab())
+                    .map(|tab| tab.buffer.pos_to_char(tab.buffer.cursor()));
+                if let Some(cursor) = cursor {
+                    state_changed |= self.hover_problems_at(cursor);
+                }
                 let Some(tab) = self
                     .state
                     .editor
@@ -47,7 +56,7 @@ impl super::Store {
                 if !supports_hover {
                     return DispatchResult {
                         effects,
-                        state_changed: false,
+                        state_changed,
                     };
                 }
                 let cursor = tab.buffer.cursor();

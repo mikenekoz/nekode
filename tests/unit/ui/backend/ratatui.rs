@@ -24,9 +24,13 @@ impl Write for Recorder {
 
 /// 固定视口，不查询真实终端尺寸，测试环境没有 tty 也能跑。
 fn terminal(recorder: &Recorder) -> RatatuiTerminal {
+    terminal_with(recorder, true)
+}
+
+fn terminal_with(recorder: &Recorder, styled_underline: bool) -> RatatuiTerminal {
     let sink = FrameSink::new(Box::new(recorder.clone()));
     let terminal = Terminal::with_options(
-        CrosstermBackend::new(sink.clone()),
+        CellWriter::new(sink.clone(), styled_underline),
         TerminalOptions {
             viewport: Viewport::Fixed(RRect::new(0, 0, 20, 3)),
         },
@@ -137,4 +141,38 @@ fn popup_edge_over_the_second_half_of_a_wide_character_is_drawn() {
     let output = String::from_utf8_lossy(&output);
     // 第 4 列起（1 起始）完整画出浮层，被压住一半的字不再出现。
     assert!(output.contains("\x1b[1;4H|x|"), "{output:?}");
+}
+
+#[test]
+fn undercurl_falls_back_to_a_plain_underline() {
+    let frame = |styled_underline| {
+        let recorder = Recorder::default();
+        let mut term = terminal_with(&recorder, styled_underline);
+        let marked = Style::default()
+            .fg(Color::Indexed(4))
+            .underline(Color::Indexed(1))
+            .add_mod(Mod::UNDERCURL);
+        term.draw(|backend, area| {
+            let cmd = PaintCmd::Text {
+                pos: Pos::new(0, 0),
+                text: "bad".into(),
+                style: marked,
+                clip: None,
+            };
+            backend.draw(area, &[cmd, text(3, 0, "ok")]);
+        })
+        .unwrap();
+        String::from_utf8(recorder.writes().concat()).unwrap()
+    };
+    // 前景色 4、下划线色 1；离开标记后全部复位。
+    let styled = frame(true);
+    assert!(
+        styled.contains("\x1b[4:3m\x1b[38;5;4;49m\x1b[58;5;1mbad\x1b[0mok"),
+        "{styled:?}"
+    );
+    let plain = frame(false);
+    assert!(
+        plain.contains("\x1b[4m\x1b[38;5;4;49mbad\x1b[0mok"),
+        "{plain:?}"
+    );
 }

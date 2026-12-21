@@ -1,6 +1,6 @@
 use super::interaction::LspDebouncePipeline;
 use super::settings_parse::{parse_settings, ParsedSettings};
-use super::{active_tab, Workbench};
+use super::{active_tab, IdleHoverTarget, Workbench};
 use crate::core::Command;
 use crate::kernel::lsp_status::LspProgressUpdate;
 use crate::kernel::services::adapters::{
@@ -245,7 +245,7 @@ impl Workbench {
 
     /// 停止输入后再重新提取大纲，不占用按键路径。
     fn poll_outline(&mut self) -> bool {
-        if self.last_input_at.elapsed() < super::OUTLINE_IDLE_DELAY || !self.outline_shown() {
+        if self.last_input_at.elapsed() < super::OUTLINE_IDLE_DELAY {
             return false;
         }
         let tab = active_tab(&self.store);
@@ -256,6 +256,24 @@ impl Workbench {
         if let Some(path) = active_tab(&self.store).and_then(|tab| tab.path.as_deref()) {
             self.recent_files.record(path);
         }
+    }
+
+    fn show_hovered_problems(&mut self, target: IdleHoverTarget) -> bool {
+        let state = self.store.state();
+        if target.pane != state.ui.editor_layout.active_pane {
+            return false;
+        }
+        let Some(tab) = active_tab(&self.store) else {
+            return false;
+        };
+        let row = target.row.min(tab.buffer.len_lines().saturating_sub(1));
+        let col = target.col.min(tab.buffer.line_grapheme_len(row));
+        let char_offset = tab.buffer.pos_to_char((row, col));
+        if tab.diagnostics().text_at(char_offset).is_none() {
+            return false;
+        }
+        self.ui.hover_popup.last_anchor = Some(target.anchor);
+        self.dispatch_kernel(KernelAction::HoverProblemsAt { char_offset })
     }
 
     fn poll_idle_hover(&mut self) -> bool {
@@ -293,6 +311,8 @@ impl Workbench {
         let pane = target.pane;
         let pos = (target.row, target.col);
         let anchor = Some(target.anchor);
+        // 诊断是现成的，先显示；语言服务器的说明到了再接在后面。
+        let shown = self.show_hovered_problems(target);
         let Some(tab) = self
             .store
             .state()
@@ -300,14 +320,14 @@ impl Workbench {
             .pane(pane)
             .and_then(|pane| pane.active_tab())
         else {
-            return false;
+            return shown;
         };
 
         let Some(path) = tab.path.as_ref() else {
-            return false;
+            return shown;
         };
         if !crate::kernel::lsp_registry::is_lsp_source_path(path) {
-            return false;
+            return shown;
         }
 
         // Resolve server capabilities/encoding for this path.
@@ -318,7 +338,7 @@ impl Workbench {
         .and_then(|(_, key)| self.store.state().lsp.server_capabilities.get(&key));
         let supports_hover = caps.map(|c| c.hover).unwrap_or(true);
         if !supports_hover {
-            return false;
+            return shown;
         }
         let encoding = caps
             .map(|c| c.position_encoding)
@@ -330,18 +350,18 @@ impl Workbench {
         let buf_pos = (row, col);
 
         let Some(buf_pos) = tab.identifier_pos_at(buf_pos) else {
-            return false;
+            return shown;
         };
 
         let char_offset = tab.buffer.pos_to_char(buf_pos);
         if tab.is_in_string_or_comment_at_char(char_offset) {
-            return false;
+            return shown;
         }
 
         let (line, column) = lsp_position_from_buffer_pos(tab, buf_pos, encoding);
         let key = (path.clone(), line, column, tab.edit_version);
         if self.ui.hover_popup.last_request.as_ref() == Some(&key) {
-            return false;
+            return shown;
         }
         self.ui.hover_popup.last_request = Some(key);
         self.ui.hover_popup.last_anchor = anchor;
@@ -363,7 +383,7 @@ impl Workbench {
                 },
             );
         }
-        false
+        shown
     }
 
     /// 三条 LSP debounce（语义高亮 / inlay / 折叠）到点后下发对应刷新命令，共享

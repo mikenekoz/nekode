@@ -1,3 +1,4 @@
+use super::super::util::rect_contains;
 use super::super::Workbench;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
@@ -25,6 +26,24 @@ impl Workbench {
         } else {
             EventResult::Ignored
         }
+    }
+
+    pub(in super::super) fn handle_breadcrumb_mouse(&mut self, event: &MouseEvent) -> EventResult {
+        if event.kind != MouseEventKind::Down(MouseButton::Left) {
+            return EventResult::Ignored;
+        }
+        match self.breadcrumb_at(event.column, event.row) {
+            Some(item) if self.jump_to_outline_item(item) => EventResult::Consumed,
+            _ => EventResult::Ignored,
+        }
+    }
+
+    pub(in super::super) fn breadcrumb_at(&self, x: u16, y: u16) -> Option<usize> {
+        self.frame_layout
+            .breadcrumbs
+            .iter()
+            .find(|(area, _)| rect_contains(*area, x, y))
+            .map(|&(_, item)| item)
     }
 
     fn jump_to_outline_item(&mut self, index: usize) -> bool {

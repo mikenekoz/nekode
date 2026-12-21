@@ -55,6 +55,23 @@ pub fn outline_index_at(items: &[OutlineItem], line: usize) -> Option<usize> {
     items[..end].iter().rposition(|item| line <= item.end_line)
 }
 
+/// 包含该行的各级大纲项，从外到内。
+pub fn outline_ancestors_at(items: &[OutlineItem], line: usize) -> Vec<usize> {
+    let Some(mut index) = outline_index_at(items, line) else {
+        return Vec::new();
+    };
+    let mut chain = vec![index];
+    while let Some(parent) = items[..index]
+        .iter()
+        .rposition(|item| item.level < items[index].level)
+    {
+        chain.push(parent);
+        index = parent;
+    }
+    chain.reverse();
+    chain
+}
+
 enum Visit {
     Item {
         kind: OutlineKind,

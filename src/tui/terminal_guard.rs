@@ -37,6 +37,10 @@ impl KeyboardProtocol {
     }
 }
 
+/// 保存、恢复窗口标题。先清空再恢复：不支持恢复的终端至少不会留着编辑器的标题。
+const SAVE_TITLE: &str = "\x1b[22;2t";
+const RESTORE_TITLE: &str = "\x1b]2;\x1b\\\x1b[23;2t";
+
 #[derive(Debug, Default)]
 pub struct CrosstermTerminalOps {
     keyboard: Mutex<KeyboardProtocol>,
@@ -55,12 +59,14 @@ impl TerminalOps for CrosstermTerminalOps {
             cursor,
             event::{EnableBracketedPaste, EnableMouseCapture},
             execute,
+            style::Print,
             terminal::{enable_raw_mode, EnterAlternateScreen},
         };
 
         enable_raw_mode()?;
         execute!(
             io::stdout(),
+            Print(SAVE_TITLE),
             EnterAlternateScreen,
             EnableMouseCapture,
             EnableBracketedPaste,
@@ -93,6 +99,7 @@ impl TerminalOps for CrosstermTerminalOps {
             DisableBracketedPaste,
             LeaveAlternateScreen,
             DisableMouseCapture,
+            Print(RESTORE_TITLE),
             cursor::SetCursorStyle::DefaultUserShape
         ) {
             first_err.get_or_insert(err);

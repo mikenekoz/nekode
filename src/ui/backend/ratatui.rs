@@ -1,8 +1,8 @@
+use crate::ui::backend::cell_writer::{CellWriter, UNDERCURL};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::{BorderKind, PaintCmd};
 use crate::ui::core::style::{Color, Mod, Style};
-use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect as RRect;
 use ratatui::style::{Color as RColor, Modifier as RModifier, Style as RStyle};
@@ -139,14 +139,15 @@ impl Write for FrameSink {
 
 /// Opaque terminal wrapper so the rest of the crate does not need to reference `ratatui` types.
 pub struct RatatuiTerminal {
-    terminal: Terminal<CrosstermBackend<FrameSink>>,
+    terminal: Terminal<CellWriter<FrameSink>>,
     sink: FrameSink,
 }
 
 impl RatatuiTerminal {
-    pub fn new(stdout: io::Stdout) -> io::Result<Self> {
+    /// `styled_underline`：终端是否认识波浪线和带颜色的下划线。
+    pub fn new(stdout: io::Stdout, styled_underline: bool) -> io::Result<Self> {
         let sink = FrameSink::new(Box::new(stdout));
-        let terminal = Terminal::new(CrosstermBackend::new(sink.clone()))?;
+        let terminal = Terminal::new(CellWriter::new(sink.clone(), styled_underline))?;
         Ok(Self { terminal, sink })
     }
 
@@ -206,6 +207,9 @@ fn to_ratatui_style(s: Style) -> RStyle {
     if let Some(bg) = s.bg {
         out = out.bg(to_ratatui_color(bg));
     }
+    if let Some(underline) = s.underline {
+        out = out.underline_color(to_ratatui_color(underline));
+    }
     out = out.add_modifier(to_ratatui_mods(s.mods));
     out
 }
@@ -231,6 +235,9 @@ fn to_ratatui_mods(m: Mod) -> RModifier {
     }
     if m.contains(Mod::UNDERLINE) {
         out |= RModifier::UNDERLINED;
+    }
+    if m.contains(Mod::UNDERCURL) {
+        out |= UNDERCURL;
     }
     if m.contains(Mod::REVERSE) {
         out |= RModifier::REVERSED;

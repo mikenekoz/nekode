@@ -191,6 +191,8 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::ctrl_shift(KeyCode::Char('e')), Command::FocusExplorer);
     bindings.insert(Key::ctrl_shift(KeyCode::Char('f')), Command::FocusSearch);
     bindings.insert(Key::ctrl(KeyCode::Char('j')), Command::OpenDiagnostics);
+    bindings.insert(Key::simple(KeyCode::F(8)), Command::NextProblem);
+    bindings.insert(Key::shift(KeyCode::F(8)), Command::PrevProblem);
     bindings.insert(Key::ctrl(KeyCode::Char(',')), Command::OpenSettings);
 
     bindings

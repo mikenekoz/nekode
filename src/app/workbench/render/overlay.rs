@@ -1,10 +1,10 @@
 use super::super::Workbench;
 use crate::core::text_window::keep_tail;
-use crate::kernel::{OverlayKind, ProblemSeverity, SearchResultItem};
+use crate::kernel::{OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};
-use crate::views::doc;
+use crate::views::{doc, severity_color, severity_icon, single_line};
 use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
@@ -419,21 +419,15 @@ impl Workbench {
     fn problem_row(&self, index: usize) -> Option<Row> {
         let theme = &self.theme.core;
         let item = self.store.state().problems.items().get(index)?;
-        let (icon, color) = match item.severity {
-            ProblemSeverity::Error => ("✕ ", theme.error_fg),
-            ProblemSeverity::Warning => ("▲ ", theme.warning_fg),
-            ProblemSeverity::Information | ProblemSeverity::Hint => ("· ", theme.palette_muted_fg),
-        };
-        // 多行消息压成一行，否则换行后的内容会丢掉。
-        let message = item
-            .message
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let icon = format!("{} ", severity_icon(item.severity));
+        let color = severity_color(theme, item.severity);
         Some(
             Row::default()
                 .text(icon, UiStyle::default().fg(color))
-                .text(message, UiStyle::default().fg(theme.palette_fg))
+                .text(
+                    single_line(&item.message),
+                    UiStyle::default().fg(theme.palette_fg),
+                )
                 .at(self.location_label(&item.path, item.range.start_line, item.range.start_col)),
         )
     }
@@ -638,13 +632,6 @@ impl Workbench {
                 paint_match(painter, text, &line.text, start, end, tab_size, color);
             }
         }
-    }
-
-    fn relative_label(&self, path: &Path) -> String {
-        path.strip_prefix(&self.store.state().workspace_root)
-            .unwrap_or(path)
-            .display()
-            .to_string()
     }
 
     fn location_label(&self, path: &Path, line: u32, column: u32) -> String {

@@ -17,6 +17,8 @@ impl Mod {
     pub const UNDERLINE: Self = Self(1 << 2);
     pub const REVERSE: Self = Self(1 << 3);
     pub const ITALIC: Self = Self(1 << 4);
+    /// 波浪下划线；终端不支持时画成普通下划线。
+    pub const UNDERCURL: Self = Self(1 << 5);
 
     pub fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
@@ -45,6 +47,8 @@ impl BitOrAssign for Mod {
 pub struct Style {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
+    /// 下划线的颜色；不设则跟随文字颜色。
+    pub underline: Option<Color>,
     pub mods: Mod,
 }
 
@@ -56,6 +60,11 @@ impl Style {
 
     pub fn bg(mut self, color: Color) -> Self {
         self.bg = Some(color);
+        self
+    }
+
+    pub fn underline(mut self, color: Color) -> Self {
+        self.underline = Some(color);
         self
     }
 
@@ -71,6 +80,9 @@ impl Style {
         }
         if let Some(bg) = other.bg {
             self.bg = Some(bg);
+        }
+        if let Some(underline) = other.underline {
+            self.underline = Some(underline);
         }
         self.mods |= other.mods;
         self

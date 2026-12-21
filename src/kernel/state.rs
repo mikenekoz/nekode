@@ -300,6 +300,8 @@ pub struct SignatureHelpRequestContext {
 #[derive(Debug, Clone, Default)]
 pub struct HoverPopupState {
     pub session: i32,
+    /// 该位置的诊断全文；行尾放不下时在这里看。
+    pub problems: Option<String>,
     pub model: Option<HoverModel>,
     pub implementation_preview: Option<HoverSectionModel>,
     pub definition_preview: Option<HoverSectionModel>,
@@ -307,13 +309,15 @@ pub struct HoverPopupState {
 
 impl HoverPopupState {
     pub fn is_active(&self) -> bool {
-        self.model.is_some()
+        self.problems.is_some()
+            || self.model.is_some()
             || self.implementation_preview.is_some()
             || self.definition_preview.is_some()
     }
 
     pub fn clear(&mut self) {
         self.session = 0;
+        self.problems = None;
         self.model = None;
         self.implementation_preview = None;
         self.definition_preview = None;
@@ -336,7 +340,8 @@ impl HoverPopupState {
             .map(HoverSectionModel::to_display_text)
             .unwrap_or_default();
 
-        let mut sections = Vec::with_capacity(3);
+        let mut sections = Vec::with_capacity(4);
+        sections.extend(self.problems.clone());
         if !base.trim().is_empty() {
             sections.push(base);
         }

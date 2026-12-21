@@ -10,6 +10,8 @@ pub struct EditorConfig {
     pub click_slop: u16,
     pub scroll_lines: usize,
     pub show_line_numbers: bool,
+    /// 标签栏下显示文件路径和光标所在的函数。
+    pub breadcrumbs: bool,
     pub auto_indent: bool,
     #[serde(default = "default_show_indent_guides", alias = "showIndentGuides")]
     pub show_indent_guides: bool,
@@ -129,6 +131,7 @@ impl Default for EditorConfig {
             click_slop: 2,
             scroll_lines: 1,
             show_line_numbers: true,
+            breadcrumbs: true,
             auto_indent: true,
             show_indent_guides: default_show_indent_guides(),
             lsp_input_timing: LspInputTimingConfig::default(),

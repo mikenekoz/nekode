@@ -1659,6 +1659,7 @@ impl EditorTabState {
     fn commit_op(&mut self, op: EditOp, tab_size: u8) {
         self.snippet_apply_edit(&op);
         self.apply_syntax_edit(&op);
+        self.diagnostics.apply_edit(&op.kind);
         self.last_edit_op_id = Some(op.id);
         self.reset_cursor_goal_col();
         self.history.push(op);
@@ -2003,6 +2004,7 @@ impl EditorTabState {
         self.cancel_snippet_session();
         if let Some(result) = self.history.undo(self.buffer.rope()) {
             self.buffer.set_rope(result.rope);
+            self.diagnostics.apply_edit(&result.change);
             self.buffer.set_cursor(result.cursor.0, result.cursor.1);
             if let Some(secondary) = result.secondary_cursors {
                 self.secondary_cursors = secondary
@@ -2029,6 +2031,7 @@ impl EditorTabState {
         self.cancel_snippet_session();
         if let Some(result) = self.history.redo(self.buffer.rope()) {
             self.buffer.set_rope(result.rope);
+            self.diagnostics.apply_edit(&result.change);
             self.buffer.set_cursor(result.cursor.0, result.cursor.1);
             if let Some(secondary) = result.secondary_cursors {
                 self.secondary_cursors = secondary
