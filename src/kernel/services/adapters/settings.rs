@@ -113,9 +113,7 @@ pub fn load_completion_ranker() -> CompletionRanker {
         return CompletionRanker::default();
     };
 
-    serde_json::from_reader::<_, CompletionRanker>(BufReader::new(file))
-        .map(CompletionRanker::from_deserialized)
-        .unwrap_or_default()
+    serde_json::from_reader(BufReader::new(file)).unwrap_or_default()
 }
 
 pub fn save_completion_ranker(ranker: &CompletionRanker) -> bool {

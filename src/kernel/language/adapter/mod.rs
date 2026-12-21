@@ -460,11 +460,7 @@ pub trait LanguageInteractionPolicy: Send + Sync {
         default_signature_help_should_keep_open(ctx.tab, &ctx.syntax)
     }
 
-    fn should_close_on_command(
-        &self,
-        cmd: &Command,
-        _ctx: Option<&LanguageRuntimeContext<'_>>,
-    ) -> bool {
+    fn should_close_on_command(&self, cmd: &Command, _ctx: &LanguageRuntimeContext<'_>) -> bool {
         default_should_close_on_command(self, cmd)
     }
 
@@ -572,8 +568,8 @@ pub(crate) trait CompletionBehavior: Send + Sync {
     fn should_close_on_command(
         &self,
         cmd: &Command,
-        _syntax: Option<&SyntaxFacts>,
-        _tab: Option<&EditorTabState>,
+        _syntax: &SyntaxFacts,
+        _tab: &EditorTabState,
     ) -> bool {
         default_should_close_on_command(self, cmd)
     }
@@ -640,17 +636,8 @@ where
         CompletionBehavior::signature_help_should_keep_open(self, &ctx.syntax, ctx.tab)
     }
 
-    fn should_close_on_command(
-        &self,
-        cmd: &Command,
-        ctx: Option<&LanguageRuntimeContext<'_>>,
-    ) -> bool {
-        CompletionBehavior::should_close_on_command(
-            self,
-            cmd,
-            ctx.map(|runtime| &runtime.syntax),
-            ctx.map(|runtime| runtime.tab),
-        )
+    fn should_close_on_command(&self, cmd: &Command, ctx: &LanguageRuntimeContext<'_>) -> bool {
+        CompletionBehavior::should_close_on_command(self, cmd, &ctx.syntax, ctx.tab)
     }
 
     fn completion_should_keep_open(&self, ctx: &LanguageRuntimeContext<'_>) -> bool {

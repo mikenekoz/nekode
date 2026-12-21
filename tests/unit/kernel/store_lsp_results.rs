@@ -3,11 +3,10 @@ use crate::kernel::services::ports::{
     EditorConfig, LspFoldingRange, LspInlayHint, LspPosition, LspRange,
 };
 use crate::models::FileTree;
-use std::ffi::OsString;
 
 fn store_with_rust_file() -> (Store, PathBuf) {
     let root = std::env::temp_dir();
-    let tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let tree = FileTree::new(root.clone());
     let path = root.join("lsp_results.rs");
     let state = AppState::new(root, tree, EditorConfig::default());
     let mut store = Store::new(state);

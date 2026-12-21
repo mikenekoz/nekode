@@ -11,6 +11,7 @@ pub mod env;
 pub mod event;
 pub mod perf;
 pub mod service;
+pub mod text_input;
 pub mod text_window;
 pub mod wakeup;
 

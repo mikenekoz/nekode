@@ -1,103 +1,70 @@
 use super::super::Workbench;
-use crate::kernel::{ProblemItem, ProblemSeverity};
+use crate::kernel::{FocusTarget, ProblemItem, ProblemSeverity};
 use crate::models::{FileTreeRow, NodeId};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
 use crate::ui::core::geom::Rect as UiRect;
 use crate::ui::core::id::IdPath;
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::Style as UiStyle;
+use crate::ui::core::style::{Mod, Style as UiStyle};
 use crate::ui::core::tree::{Node, NodeKind, Sense, UiTree};
 use crate::views::RowProblems;
 
 impl Workbench {
-    /// 常驻文件列表：sidebar 只画 explorer，没有 activity bar / 标签栏。
+    /// 侧栏：上面是文件列表，下面是当前文件的大纲。
     pub(super) fn render_sidebar(&mut self, backend: &mut dyn Backend, area: UiRect) {
         if area.is_empty() {
             return;
         }
 
+        let theme = &self.theme.core;
+        let base = UiStyle::default().bg(theme.sidebar_bg);
         let mut painter = Painter::new();
-        let ui_full = area;
+        painter.fill_rect(area, base);
 
-        let inner = UiRect::new(area.x, area.y, area.w.saturating_sub(1), area.h);
-        let sep = UiRect::new(
-            area.x.saturating_add(area.w.saturating_sub(1)),
-            area.y,
-            1.min(area.w),
-            area.h,
-        );
-        if !sep.is_empty() {
-            let splitter_id = IdPath::root("workbench")
-                .push_str("sidebar_splitter")
-                .finish();
-            self.ui_tree.push(Node {
-                id: splitter_id,
-                rect: sep,
-                layer: 0,
-                z: 0,
-                sense: Sense::HOVER | Sense::DRAG_SOURCE,
-                kind: NodeKind::Splitter,
-            });
-
-            let hovered = self.ui_runtime.hovered() == Some(splitter_id)
-                || self.interaction.sidebar_split_dragging;
-            // 两侧底色不同就足以分界，竖线只在能拖动时出现。
-            let fg = if hovered {
-                self.theme.core.focus_border
-            } else if self.theme.core.is_layered() {
-                self.theme.core.sidebar_bg
-            } else {
-                self.theme.core.separator
-            };
-            let style = UiStyle::default().bg(self.theme.core.sidebar_bg).fg(fg);
-            for dx in 0..sep.w {
-                painter.vline(Pos::new(sep.x.saturating_add(dx), sep.y), sep.h, '│', style);
-            }
+        // 最右一列是可以拖动的分隔线。
+        let (inner, splitter) = area.split_left(area.w - 1);
+        let splitter_id = IdPath::root("workbench")
+            .push_str("sidebar_splitter")
+            .finish();
+        self.ui_tree.push(Node {
+            id: splitter_id,
+            rect: splitter,
+            layer: 0,
+            z: 0,
+            sense: Sense::HOVER | Sense::DRAG_SOURCE,
+            kind: NodeKind::Splitter,
+        });
+        let is_grabbed = self.interaction.sidebar_split_dragging
+            || self.ui_runtime.hovered() == Some(splitter_id);
+        // 两侧底色不同就足以分界，竖线只在能拖动时出现。
+        let line = if is_grabbed {
+            Some(theme.focus_border)
+        } else {
+            (!theme.is_layered()).then_some(theme.separator)
+        };
+        if let Some(fg) = line {
+            let pos = Pos::new(splitter.x, splitter.y);
+            painter.vline(pos, splitter.h, '│', base.fg(fg));
         }
-
-        if inner.is_empty() {
-            backend.draw(ui_full, painter.cmds());
-            return;
-        }
-
-        // Clear the sidebar background so old content doesn't leak through on partial redraws.
-        painter.fill_rect(inner, UiStyle::default().bg(self.theme.core.sidebar_bg));
 
         // 头部：工作区名，焦点在文件列表时点亮，下方留一空行。
-        let header_h = 2u16.min(inner.h);
-        if header_h >= 1 {
-            let state = self.store.state();
-            let name = state.workspace_root.file_name();
-            let header = format!(
-                " {}",
-                name.unwrap_or(state.workspace_root.as_os_str())
-                    .to_string_lossy()
-            );
-            let fg = if state.ui.focus == crate::kernel::FocusTarget::Explorer {
-                self.theme.core.header_fg
-            } else {
-                self.theme.core.palette_fg
-            };
-            let header_style = UiStyle::default()
-                .bg(self.theme.core.sidebar_bg)
-                .fg(fg)
-                .add_mod(crate::ui::core::style::Mod::BOLD);
-            let header_clip = UiRect::new(inner.x, inner.y, inner.w, 1);
-            painter.text_clipped(
-                Pos::new(inner.x, inner.y),
-                header,
-                header_style,
-                header_clip,
-            );
-        }
-
-        let below_header = UiRect::new(
-            inner.x,
-            inner.y.saturating_add(header_h),
-            inner.w,
-            inner.h.saturating_sub(header_h),
+        let (header, below_header) = inner.split_bottom(inner.h.saturating_sub(2));
+        let state = self.store.state();
+        let root = &state.workspace_root;
+        let name = root.file_name().unwrap_or(root.as_os_str());
+        let fg = if state.ui.focus == FocusTarget::Explorer {
+            theme.header_fg
+        } else {
+            theme.palette_fg
+        };
+        painter.text_clipped(
+            Pos::new(header.x, header.y),
+            format!(" {}", name.to_string_lossy()),
+            base.fg(fg).add_mod(Mod::BOLD),
+            header,
         );
+
         let outline_h = if self.outline_shown() {
             super::outline::outline_height(
                 below_header.h,
@@ -115,18 +82,10 @@ impl Workbench {
         if tree_area.h > 0 {
             self.render_cache.explorer_height.set(tree_area.h);
         }
-        let active_open_file_id = {
-            let state = self.store.state();
-            let active_pane = state.ui.editor_layout.active_pane;
-            state
-                .editor
-                .pane(active_pane)
-                .and_then(|pane| pane.active_tab())
-                .and_then(|tab| tab.path.as_deref())
-                .and_then(|path| state.explorer.node_id_for_path(path))
-        };
         let state = self.store.state();
         let explorer_state = &state.explorer;
+        let open_file = state.active_tab().and_then(|tab| tab.path.as_deref());
+        let active_open_file_id = open_file.and_then(|path| explorer_state.node_id_for_path(path));
         let problems = |id| {
             if state.problems.items().is_empty() {
                 return None;
@@ -158,7 +117,7 @@ impl Workbench {
             explorer_state.scroll_offset,
         );
 
-        backend.draw(ui_full, painter.cmds());
+        backend.draw(area, painter.cmds());
     }
 }
 
@@ -193,38 +152,31 @@ fn push_explorer_nodes(
         kind: NodeKind::Unknown,
     });
 
-    // Allow dropping into the workspace root by dropping onto empty space in the explorer tree.
-    // Row-level drop targets (folder/file rows) win due to higher z-order.
-    if !rows.is_empty() {
-        let visible_height = area.h as usize;
-        let visible_end = (scroll_offset + visible_height).min(rows.len());
-        let used_h = visible_end
-            .saturating_sub(scroll_offset)
-            .min(u16::MAX as usize) as u16;
-        let y = area.y.saturating_add(used_h);
-        let h = area.bottom().saturating_sub(y);
-        if h > 0 {
-            let id = IdPath::root("workbench")
-                .push_str("explorer_root_drop")
-                .finish();
-            ui_tree.push(Node {
-                id,
-                rect: UiRect::new(area.x, y, area.w, h),
-                layer: 0,
-                z: 0,
-                sense: Sense::DROP_TARGET,
-                kind: NodeKind::ExplorerFolderDrop {
-                    node_id: root_id.to_raw(),
-                },
-            });
-        }
-    } else {
-        let id = IdPath::root("workbench")
-            .push_str("explorer_root_drop")
-            .finish();
+    let mut y = area.y;
+    for row in rows.iter().skip(scroll_offset).take(area.h as usize) {
+        let node_id = row.id.to_raw();
         ui_tree.push(Node {
-            id,
-            rect: area,
+            id: IdPath::root("workbench")
+                .push_str("explorer_row")
+                .push_u64(node_id)
+                .finish(),
+            rect: UiRect::new(area.x, y, area.w, 1),
+            layer: 0,
+            z: 0,
+            sense: Sense::CLICK | Sense::DRAG_SOURCE | Sense::CONTEXT_MENU | Sense::DROP_TARGET,
+            kind: NodeKind::ExplorerRow { node_id },
+        });
+        y += 1;
+    }
+
+    // 拖到最后一行下面的空白处，就是移到工作区根目录。
+    let below = UiRect::new(area.x, y, area.w, area.bottom().saturating_sub(y));
+    if !below.is_empty() {
+        ui_tree.push(Node {
+            id: IdPath::root("workbench")
+                .push_str("explorer_root_drop")
+                .finish(),
+            rect: below,
             layer: 0,
             z: 0,
             sense: Sense::DROP_TARGET,
@@ -232,57 +184,5 @@ fn push_explorer_nodes(
                 node_id: root_id.to_raw(),
             },
         });
-        return;
-    }
-
-    let visible_height = area.h as usize;
-    let visible_end = (scroll_offset + visible_height).min(rows.len());
-    for (i, row) in rows
-        .iter()
-        .enumerate()
-        .take(visible_end)
-        .skip(scroll_offset)
-    {
-        let y = area
-            .y
-            .saturating_add((i - scroll_offset).min(u16::MAX as usize) as u16);
-        if y >= area.bottom() {
-            break;
-        }
-
-        let row_id = row.id.to_raw();
-        let rect = UiRect::new(area.x, y, area.w, 1);
-
-        let id = IdPath::root("workbench")
-            .push_str("explorer_row")
-            .push_u64(row_id)
-            .finish();
-        ui_tree.push(Node {
-            id,
-            rect,
-            layer: 0,
-            z: 0,
-            sense: Sense::CLICK | Sense::DRAG_SOURCE | Sense::CONTEXT_MENU | Sense::DROP_TARGET,
-            kind: NodeKind::ExplorerRow {
-                node_id: row.id.to_raw(),
-            },
-        });
-
-        if row.is_dir {
-            let id = IdPath::root("workbench")
-                .push_str("explorer_folder_drop")
-                .push_u64(row_id)
-                .finish();
-            ui_tree.push(Node {
-                id,
-                rect,
-                layer: 0,
-                z: 0,
-                sense: Sense::DROP_TARGET,
-                kind: NodeKind::ExplorerFolderDrop {
-                    node_id: row.id.to_raw(),
-                },
-            });
-        }
     }
 }

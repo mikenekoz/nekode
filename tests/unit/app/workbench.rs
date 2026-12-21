@@ -146,16 +146,16 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: open_path.clone(),
         content: "fn open() {}\n".to_string(),
-    }));
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    });
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: close_path.clone(),
         content: "fn close() {}\n".to_string(),
-    }));
+    });
 
     let watcher = workbench.file_watcher.as_ref().expect("file watcher");
     assert!(watcher.is_open(&open_path));
@@ -174,10 +174,10 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
         })
         .expect("close tab id");
 
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::CloseTabsById {
+    workbench.dispatch_editor(EditorAction::CloseTabsById {
         pane: 0,
         tab_ids: vec![close_tab_id],
-    }));
+    });
 
     let watcher = workbench.file_watcher.as_ref().expect("file watcher");
     assert!(watcher.is_open(&open_path));
@@ -260,28 +260,28 @@ fn test_problems_overlay_click_uses_problems_scroll_offset() {
             source: None,
         })
         .collect();
-    let _ = workbench.dispatch_kernel(KernelAction::LspDiagnostics {
+    workbench.dispatch_kernel(KernelAction::LspDiagnostics {
         path: path.clone(),
         items,
     });
     assert_eq!(workbench.store.state().problems.items().len(), 8);
 
     // 打开诊断浮层，焦点转到 Overlay。
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenDiagnostics));
+    workbench.run_command(Command::OpenDiagnostics);
     assert_eq!(workbench.state().ui.focus, FocusTarget::Overlay);
 
     // 渲染一次以填充 frame_layout.overlay_area。
     render_once(&mut workbench, 80, 24);
 
     // 定死视口高度让滚动确定（max_scroll = 8 - 3 = 5）。
-    let _ = workbench.dispatch_kernel(KernelAction::ListSetViewHeight {
+    workbench.dispatch_kernel(KernelAction::ListSetViewHeight {
         kind: OverlayKind::Problems,
         height: 3,
     });
 
     // 向下滚动 Problems 列表：scroll(3) → problems.scroll_offset == 3，
     // 而 search 浮层的滚动位置 始终保持 0。
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsScrollDown));
+    workbench.run_command(Command::SearchResultsScrollDown);
     assert_eq!(workbench.store.state().problems.list().scroll_offset(), 3);
     assert_eq!(workbench.store.state().search.list.scroll_offset(), 0);
 
@@ -374,11 +374,11 @@ fn test_drag_tab_renders_ghost_label_near_cursor() {
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
     let path = dir.path().join("ghost_drag.rs");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: path.clone(),
         content: "fn main() {}\n".to_string(),
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -498,7 +498,7 @@ fn test_command_line_active_mouse_down_does_not_steal_focus() {
 
     render_once(&mut workbench, 120, 40);
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenCommandLine));
+    workbench.run_command(Command::OpenCommandLine);
     assert!(workbench.store.state().ui.command_line.active);
     assert_eq!(workbench.store.state().ui.focus, FocusTarget::CommandLine);
 
@@ -547,10 +547,10 @@ fn test_splitter_capture_clears_when_sidebar_hidden_before_mouse_up() {
     ));
     assert!(workbench.ui_runtime.capture().is_some());
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ToggleSidebar));
+    workbench.run_command(Command::ToggleSidebar);
     assert!(!workbench.store.state().ui.sidebar_visible);
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenDiagnostics));
+    workbench.run_command(Command::OpenDiagnostics);
     assert_eq!(workbench.store.state().ui.focus, FocusTarget::Overlay);
 
     let _ = workbench.handle_input(&mouse(MouseEventKind::Up(MouseButton::Left), 0, 0));
@@ -558,755 +558,157 @@ fn test_splitter_capture_clears_when_sidebar_hidden_before_mouse_up() {
     assert_eq!(workbench.ui_runtime.capture(), None);
 }
 
-#[test]
-fn test_drag_explorer_file_into_folder_moves_path() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let src_dir = root.join("src");
-    let dst_dir = root.join("dst");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    std::fs::create_dir_all(&dst_dir).unwrap();
-    let from = src_dir.join("a.txt");
-    std::fs::write(&from, "hello\n").unwrap();
-    let to = dst_dir.join("a.txt");
+/// 从侧栏里的 `src/a.txt` 开始拖动；`files` 是工作区里的文件，以 `/` 结尾的是目录。
+struct ExplorerDrag {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    workbench: Workbench,
+    rx: mpsc::Receiver<AppMessage>,
+}
 
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
+impl ExplorerDrag {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (path, content) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let (runtime, rx) = create_test_runtime();
+        let workbench = Workbench::new(&root, runtime, None).unwrap();
+        let mut drag = Self {
+            _dir: dir,
+            root,
+            workbench,
+            rx,
+        };
+        drag.expand("src");
+        drag
+    }
 
-    // Expand `src` so its entries become visible and draggable.
-    let src_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("src"))
-        .expect("src row");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
+    /// 双击展开目录，等里面的内容读出来。
+    fn expand(&mut self, dir: &str) {
+        let rows = &self.workbench.store.state().explorer.rows;
+        let row = rows.iter().position(|row| row.name == dir).unwrap();
+        let depth = rows[row].depth;
+        let now = Instant::now();
+        for _ in 0..2 {
+            self.workbench
+                .dispatch_kernel(KernelAction::ExplorerClickRow { row, now });
+        }
+        self.wait(|w| {
+            let below = w.store.state().explorer.rows.get(row + 1);
+            below.is_some_and(|below| below.depth > depth)
+        });
+        render_once(&mut self.workbench, 120, 40);
+    }
 
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .any(|r| !r.is_dir && r.name.as_os_str() == OsStr::new("a.txt"))
-    });
+    fn wait(&mut self, done: impl FnMut(&Workbench) -> bool) {
+        drive_until(&mut self.workbench, &self.rx, Duration::from_secs(5), done);
+    }
 
-    render_once(&mut workbench, 120, 40);
+    fn row_of(&self, path: &str) -> (u16, u16) {
+        let path = self.root.join(path);
+        let explorer = &self.workbench.store.state().explorer;
+        let mut nodes = self.workbench.ui_tree.nodes().iter();
+        let node = nodes
+            .find(|node| {
+                let NodeKind::ExplorerRow { node_id } = node.kind else {
+                    return false;
+                };
+                let entry = explorer.path_and_kind_for(NodeId::from_raw(node_id));
+                entry.is_some_and(|(entry, _)| entry == path)
+            })
+            .expect("row on screen");
+        (node.rect.x + 1, node.rect.y)
+    }
 
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
+    fn mouse(&mut self, kind: MouseEventKind, (x, y): (u16, u16)) {
+        let _ = self.workbench.handle_input(&mouse(kind, x, y));
+    }
 
-    let dst_drop = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| match n.kind {
-            NodeKind::ExplorerFolderDrop { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .is_some_and(|(path, is_dir)| is_dir && path == dst_dir),
-            _ => false,
-        })
-        .expect("dst folder drop node");
+    fn drag_to(&mut self, to: (u16, u16)) {
+        let from = self.row_of("src/a.txt");
+        self.mouse(MouseEventKind::Down(MouseButton::Left), from);
+        // 移动超过两格才算拖动。
+        let started = (from.0 + 2, from.1);
+        self.mouse(MouseEventKind::Drag(MouseButton::Left), started);
+        self.mouse(MouseEventKind::Drag(MouseButton::Left), to);
+    }
 
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drop_x = dst_drop.rect.x.saturating_add(1);
-    let drop_y = dst_drop.rect.y;
+    fn drop_on(&mut self, to: (u16, u16)) {
+        self.drag_to(to);
+        self.mouse(MouseEventKind::Up(MouseButton::Left), to);
+    }
 
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
+    /// 等 `src/a.txt` 移到 `to`，磁盘和文件树都要对得上。
+    fn assert_moved(&mut self, to: &str) {
+        let (from, to) = (self.root.join("src/a.txt"), self.root.join(to));
+        self.wait(|w| {
+            let explorer = &w.store.state().explorer;
+            let in_tree = |path| explorer.node_id_for_path(path).is_some();
+            to.exists() && !from.exists() && in_tree(&to) && !in_tree(&from)
+        });
+    }
 
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        to.exists()
-            && !from.exists()
-            && w.store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(file_id))
-                .is_some_and(|(path, is_dir)| !is_dir && path == to)
-    });
-    assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .path_and_kind_for(NodeId::from_raw(file_id)),
-        Some((to, false))
-    );
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root.join(path)).unwrap()
+    }
 }
 
 #[test]
-fn test_drag_explorer_file_into_folder_conflict_cancel_keeps_original() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let src_dir = root.join("src");
-    let dst_dir = root.join("dst");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    std::fs::create_dir_all(&dst_dir).unwrap();
-    let from = src_dir.join("a.txt");
-    let to = dst_dir.join("a.txt");
-    std::fs::write(&from, "FROM").unwrap();
-    std::fs::write(&to, "TO").unwrap();
-
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
-
-    // Expand `src` so its entries become visible and draggable.
-    let src_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("src"))
-        .expect("src row");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .any(|r| !r.is_dir && r.name.as_os_str() == OsStr::new("a.txt"))
-    });
-
-    render_once(&mut workbench, 120, 40);
-
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
-
-    let dst_drop = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| match n.kind {
-            NodeKind::ExplorerFolderDrop { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .is_some_and(|(path, is_dir)| is_dir && path == dst_dir),
-            _ => false,
-        })
-        .expect("dst folder drop node");
-
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drop_x = dst_drop.rect.x.saturating_add(1);
-    let drop_y = dst_drop.rect.y;
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-
-    assert!(workbench.store.state().ui.confirm_dialog.visible);
-    assert!(from.exists());
-    assert_eq!(std::fs::read_to_string(&to).unwrap(), "TO");
-    assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .path_and_kind_for(NodeId::from_raw(file_id)),
-        Some((from.clone(), false))
-    );
-
-    let _ = workbench.dispatch_kernel(KernelAction::ConfirmDialogCancel);
-
-    assert!(!workbench.store.state().ui.confirm_dialog.visible);
-    assert!(from.exists());
-    assert_eq!(std::fs::read_to_string(&to).unwrap(), "TO");
-    assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .path_and_kind_for(NodeId::from_raw(file_id)),
-        Some((from, false))
-    );
+fn dragging_a_file_onto_a_folder_moves_it_there() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "a"), ("dst/b.txt", "b")]);
+    drag.expand("dst");
+    drag.drop_on(drag.row_of("dst"));
+    drag.assert_moved("dst/a.txt");
 }
 
 #[test]
-fn test_drag_explorer_file_into_folder_conflict_accept_overwrites() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let src_dir = root.join("src");
-    let dst_dir = root.join("dst");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    std::fs::create_dir_all(&dst_dir).unwrap();
-    let from = src_dir.join("a.txt");
-    let to = dst_dir.join("a.txt");
-    std::fs::write(&from, "FROM").unwrap();
-    std::fs::write(&to, "TO").unwrap();
-
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
-
-    // Expand `src` so its entries become visible and draggable.
-    let src_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("src"))
-        .expect("src row");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
-        row: src_row,
-        now: Instant::now(),
-    });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .any(|r| !r.is_dir && r.name.as_os_str() == OsStr::new("a.txt"))
-    });
-
-    render_once(&mut workbench, 120, 40);
-
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
-
-    let dst_drop = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| match n.kind {
-            NodeKind::ExplorerFolderDrop { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .is_some_and(|(path, is_dir)| is_dir && path == dst_dir),
-            _ => false,
-        })
-        .expect("dst folder drop node");
-
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drop_x = dst_drop.rect.x.saturating_add(1);
-    let drop_y = dst_drop.rect.y;
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-
-    assert!(workbench.store.state().ui.confirm_dialog.visible);
-    assert!(from.exists());
-    assert_eq!(std::fs::read_to_string(&to).unwrap(), "TO");
-
-    let _ = workbench.dispatch_kernel(KernelAction::ConfirmDialogAccept);
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(5), |_w| {
-        to.exists() && !from.exists()
-    });
-
-    assert_eq!(std::fs::read_to_string(&to).unwrap(), "FROM");
-
-    let dst_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("dst"))
-        .expect("dst row");
-    let now = Instant::now();
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: dst_row, now });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: dst_row, now });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store.state().explorer.rows.iter().any(|row| {
-            !row.is_dir
-                && w.store
-                    .state()
-                    .explorer
-                    .path_and_kind_for(row.id)
-                    .is_some_and(|(path, is_dir)| !is_dir && path == to)
-        })
-    });
-
-    assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .filter_map(|row| workbench.store.state().explorer.path_and_kind_for(row.id))
-            .find(|(path, is_dir)| !*is_dir && *path == to),
-        Some((to.clone(), false))
-    );
+fn dragging_a_file_onto_another_file_moves_it_next_to_it() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "a"), ("root.txt", "root")]);
+    drag.drop_on(drag.row_of("root.txt"));
+    drag.assert_moved("a.txt");
+    assert_eq!(drag.read("root.txt"), "root");
 }
 
 #[test]
-fn test_drag_explorer_file_onto_file_row_moves_into_that_files_parent_dir() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let src_dir = root.join("src");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    let from = src_dir.join("a.txt");
-    std::fs::write(&from, "hello\n").unwrap();
-    let root_target = root.join("root.txt");
-    std::fs::write(&root_target, "target\n").unwrap();
-    let to = root.join("a.txt");
-
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
-
-    // Expand `src` so its entries become visible and draggable.
-    let src_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("src"))
-        .expect("src row");
-    let now = Instant::now();
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: src_row, now });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: src_row, now });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .any(|r| !r.is_dir && r.name.as_os_str() == OsStr::new("a.txt"))
-    });
-
-    render_once(&mut workbench, 120, 40);
-
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
-
-    let root_target_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == root_target)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("root target node");
-    let root_target_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == root_target_id))
-        .expect("root target rect");
-
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drop_x = root_target_node.rect.x.saturating_add(1);
-    let drop_y = root_target_node.rect.y;
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        to.exists()
-            && !from.exists()
-            && w.store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(file_id))
-                .is_some_and(|(path, is_dir)| !is_dir && path == to)
-    });
-    assert!(root_target.exists(), "drop target file should not be moved");
-    assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .path_and_kind_for(NodeId::from_raw(file_id)),
-        Some((to, false))
-    );
+fn dragging_a_file_onto_empty_space_moves_it_to_the_root() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "a")]);
+    let below = drag.row_of("src/a.txt").1 + 3;
+    drag.drop_on((2, below));
+    drag.assert_moved("a.txt");
 }
 
 #[test]
-fn test_drag_explorer_file_into_root_empty_space_moves_into_root() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let src_dir = root.join("src");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    let from = src_dir.join("a.txt");
-    std::fs::write(&from, "hello\n").unwrap();
-    let to = root.join("a.txt");
+fn dragging_onto_an_existing_file_asks_before_overwriting() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "FROM"), ("dst/a.txt", "TO")]);
+    drag.expand("dst");
+    let asking = |drag: &ExplorerDrag| drag.workbench.store.state().ui.confirm_dialog.visible;
 
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
-
-    // Expand `src` so its entries become visible and draggable.
-    let src_row = workbench
-        .store
-        .state()
-        .explorer
-        .rows
-        .iter()
-        .position(|r| r.is_dir && r.name.as_os_str() == OsStr::new("src"))
-        .expect("src row");
-    let now = Instant::now();
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: src_row, now });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow { row: src_row, now });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .explorer
-            .rows
-            .iter()
-            .any(|r| !r.is_dir && r.name.as_os_str() == OsStr::new("a.txt"))
-    });
-
-    render_once(&mut workbench, 120, 40);
-
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
-
-    let root_drop_id = IdPath::root("workbench")
-        .push_str("explorer_root_drop")
-        .finish();
-    let root_drop = workbench
-        .ui_tree
-        .node(root_drop_id)
-        .expect("root drop node");
-    assert!(root_drop.rect.w > 0 && root_drop.rect.h > 0);
-
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drop_x = root_drop.rect.x.saturating_add(1);
-    let drop_y = root_drop.rect.y;
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        drop_x,
-        drop_y,
-    ));
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        to.exists()
-            && !from.exists()
-            && w.store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(file_id))
-                .is_some_and(|(path, is_dir)| !is_dir && path == to)
-    });
+    drag.drop_on(drag.row_of("dst"));
+    assert!(asking(&drag));
+    press(&mut drag.workbench, KeyCode::Esc);
+    assert!(!asking(&drag));
     assert_eq!(
-        workbench
-            .store
-            .state()
-            .explorer
-            .path_and_kind_for(NodeId::from_raw(file_id)),
-        Some((to, false))
+        (drag.read("src/a.txt"), drag.read("dst/a.txt")),
+        ("FROM".into(), "TO".into())
     );
+
+    drag.drop_on(drag.row_of("dst"));
+    assert!(asking(&drag));
+    press(&mut drag.workbench, KeyCode::Enter);
+    drag.assert_moved("dst/a.txt");
+    assert_eq!(drag.read("dst/a.txt"), "FROM");
 }
 
 #[test]
-fn test_drag_explorer_file_renders_ghost_label_near_cursor() {
-    let dir = tempdir().unwrap();
-    let root = dir
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| dir.path().to_path_buf());
-    let from = root.join("a.txt");
-    std::fs::write(&from, "hello\n").unwrap();
-
-    let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
-
-    render_once(&mut workbench, 120, 40);
-
-    let file_id = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find_map(|n| match n.kind {
-            NodeKind::ExplorerRow { node_id } => workbench
-                .store
-                .state()
-                .explorer
-                .path_and_kind_for(NodeId::from_raw(node_id))
-                .filter(|(path, is_dir)| !*is_dir && *path == from)
-                .map(|_| node_id),
-            _ => None,
-        })
-        .expect("explorer file node");
-    let file_node = workbench
-        .ui_tree
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind, NodeKind::ExplorerRow { node_id } if node_id == file_id))
-        .expect("file node rect");
-
-    let start_x = file_node.rect.x.saturating_add(1);
-    let start_y = file_node.rect.y;
-    let drag_x = 50u16;
-    let drag_y = 20u16;
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        start_x,
-        start_y,
-    ));
-    // Drag start threshold is 2.
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        start_x.saturating_add(2),
-        start_y,
-    ));
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        drag_x,
-        drag_y,
-    ));
-
-    let mut backend = TestBackend::new(120, 40);
-    workbench.render(&mut backend, Rect::new(0, 0, 120, 40));
-
-    let buf = backend.buffer();
-    let ghost_x = drag_x.saturating_add(1);
-    let ghost_y = drag_y.saturating_add(1);
-    assert_eq!(buf.cell(ghost_x, ghost_y).unwrap().symbol, "▏");
-    assert_eq!(
-        buf.cell(ghost_x.saturating_add(2), ghost_y).unwrap().symbol,
-        "a"
-    );
+fn a_dragged_file_shows_its_name_next_to_the_pointer() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "a")]);
+    drag.drag_to((50, 20));
+    let rows = screen(&mut drag.workbench, 120, 40);
+    assert!(rows[21].contains("▏ a.txt"), "{}", rows[21]);
 }
 
 #[test]
@@ -1324,11 +726,11 @@ fn test_explorer_highlights_active_open_file_when_another_row_is_selected() {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(&root, runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: active_path.clone(),
         content: "fn active() {}\n".to_string(),
-    }));
+    });
 
     let selected_row = workbench
         .store
@@ -1338,7 +740,7 @@ fn test_explorer_highlights_active_open_file_when_another_row_is_selected() {
         .iter()
         .position(|row| !row.is_dir && row.name.as_os_str() == OsStr::new("selected.rs"))
         .expect("selected file row");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
+    workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
         row: selected_row,
         now: Instant::now(),
     });
@@ -1397,7 +799,7 @@ fn test_open_file_and_save_runs_async_runtime() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
+    workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         w.store
             .state()
@@ -1441,7 +843,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
+    workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         w.store
             .state()
@@ -1553,7 +955,7 @@ fn test_global_search_runs_async_task_and_populates_results() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusSearch));
+    workbench.run_command(Command::FocusSearch);
     for ch in "needle".chars() {
         let ev = KeyEvent {
             code: KeyCode::Char(ch),
@@ -1586,9 +988,9 @@ fn test_explorer_create_file_runs_async_fs_and_updates_tree() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerNewFile));
-    let _ = workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
-    let _ = workbench.dispatch_kernel(KernelAction::InputDialogAccept);
+    workbench.run_command(Command::ExplorerNewFile);
+    workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
+    workbench.dispatch_kernel(KernelAction::InputDialogAccept);
 
     let path = dir.path().join("x");
     let file_name = OsString::from("x");
@@ -1611,9 +1013,9 @@ fn test_explorer_create_dir_then_expand_loads_entries() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerNewFolder));
-    let _ = workbench.dispatch_kernel(KernelAction::InputDialogAppend('d'));
-    let _ = workbench.dispatch_kernel(KernelAction::InputDialogAccept);
+    workbench.run_command(Command::ExplorerNewFolder);
+    workbench.dispatch_kernel(KernelAction::InputDialogAppend('d'));
+    workbench.dispatch_kernel(KernelAction::InputDialogAccept);
 
     let dir_path = dir.path().join("d");
     let dir_name = OsString::from("d");
@@ -1638,12 +1040,12 @@ fn test_explorer_create_dir_then_expand_loads_entries() {
         .iter()
         .position(|row| row.name.as_os_str() == OsStr::new("d"))
         .expect("directory row exists");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
+    workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
         row: dir_row,
         now: Instant::now(),
     });
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusExplorer));
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerActivate));
+    workbench.run_command(Command::FocusExplorer);
+    workbench.run_command(Command::ExplorerActivate);
 
     let child_name = OsString::from("child.txt");
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -1677,12 +1079,12 @@ fn test_explorer_expand_dir_load_error_collapses_node() {
         .iter()
         .position(|r| r.name.as_os_str() == OsStr::new("gone"))
         .expect("gone dir row exists");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
+    workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
         row,
         now: Instant::now(),
     });
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusExplorer));
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerActivate));
+    workbench.run_command(Command::FocusExplorer);
+    workbench.run_command(Command::ExplorerActivate);
     assert!(workbench.state().explorer.rows[row].is_expanded);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -1720,13 +1122,13 @@ fn test_explorer_delete_file_runs_async_fs_and_updates_tree() {
         .iter()
         .position(|r| r.name.as_os_str() == OsStr::new("to_delete.txt"))
         .expect("file row exists");
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
+    workbench.dispatch_kernel(KernelAction::ExplorerClickRow {
         row,
         now: Instant::now(),
     });
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerDelete));
-    let _ = workbench.dispatch_kernel(KernelAction::ConfirmDialogAccept);
+    workbench.run_command(Command::ExplorerDelete);
+    workbench.dispatch_kernel(KernelAction::ConfirmDialogAccept);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         !file_path.exists()
@@ -1753,9 +1155,9 @@ fn test_explorer_create_file_error_is_logged() {
 
     let log = CapturedLog::new();
     tracing::subscriber::with_default(log.subscriber(), || {
-        let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerNewFile));
-        let _ = workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
-        let _ = workbench.dispatch_kernel(KernelAction::InputDialogAccept);
+        workbench.run_command(Command::ExplorerNewFile);
+        workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
+        workbench.dispatch_kernel(KernelAction::InputDialogAccept);
 
         drive_until(&mut workbench, &rx, Duration::from_secs(2), |_w| {
             log.contains("create_file")
@@ -1784,7 +1186,7 @@ fn test_save_failure_is_logged_and_does_not_clear_dirty() {
     let (runtime, rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    let _ = workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
+    workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         w.store
             .state()
@@ -1835,11 +1237,11 @@ fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
     let path = dir.path().join("race.rs");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: path.clone(),
         content: "base".to_string(),
-    }));
+    });
 
     workbench.handle_message(AppMessage::FileReloaded {
         request: ReloadRequest {
@@ -1887,14 +1289,14 @@ fn test_context_menu_visible_mouse_events_do_not_steal_focus() {
 
     render_once(&mut workbench, 120, 40);
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenDiagnostics));
+    workbench.run_command(Command::OpenDiagnostics);
     assert_eq!(workbench.store.state().ui.focus, FocusTarget::Overlay);
 
     let editor_area = workbench.frame_layout.editor_area.expect("editor area");
     let menu_x = editor_area.x.saturating_add(1);
     let menu_y = editor_area.y.saturating_add(1);
 
-    let _ = workbench.dispatch_kernel(KernelAction::ContextMenuOpen {
+    workbench.dispatch_kernel(KernelAction::ContextMenuOpen {
         request: crate::kernel::state::ContextMenuRequest::EditorArea { pane: 0 },
         x: menu_x,
         y: menu_y,
@@ -1932,11 +1334,11 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
 
     let path = dir.path().join("main.rs");
     let line = "let content = content + 1;\n";
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: line.to_string(),
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -1993,11 +1395,11 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
 
     let path = dir.path().join("main.rs");
     let line = "fn to_ratatui_style(s: Style) -> RStyle {\n";
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: line.to_string(),
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2091,11 +1493,11 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
     let content = (0..80)
         .map(|_| format!("{long_line}\n"))
         .collect::<String>();
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content,
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2168,11 +1570,11 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
     let path = dir.path().join("todo.md");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: "intro\n- [ ] finish refactor\n".to_string(),
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2212,11 +1614,11 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
 
     let path = dir.path().join("wide.rs");
     let content = format!("{}\n", "x".repeat(240));
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content,
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2262,11 +1664,11 @@ fn test_editor_vertical_scrollbar_shows_only_on_right_edge_hover() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content,
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2332,11 +1734,11 @@ fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content,
-    }));
+    });
 
     render_once(&mut workbench, 120, 40);
 
@@ -2394,16 +1796,16 @@ fn test_lsp_definition_sets_transient_destination_highlight() {
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
     let path = dir.path().join("main.rs");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: path.clone(),
         content: "fn target() {}\nfn main() { target(); }\n".to_string(),
-    }));
+    });
 
     assert!(workbench.definition_jump_highlight.is_none());
     assert!(workbench.pending_definition_highlight.is_none());
 
-    let _ = workbench.dispatch_kernel(KernelAction::LspDefinition {
+    workbench.dispatch_kernel(KernelAction::LspDefinition {
         path: path.clone(),
         line: 0,
         column: 3,
@@ -2421,7 +1823,6 @@ fn test_lsp_definition_sets_transient_destination_highlight() {
     let highlight = workbench
         .definition_jump_highlight
         .expect("definition jump should arm transient highlight");
-    assert_eq!(highlight.pane, 0);
     assert_eq!(highlight.tab_id, tab.id);
     assert_eq!(highlight.row, row);
     assert_eq!(highlight.row, 0);
@@ -2436,13 +1837,13 @@ fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
 
     let current_path = dir.path().join("current.rs");
     let target_path = dir.path().join("target.rs");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: current_path,
         content: "fn main() { helper(); }\n".to_string(),
-    }));
+    });
 
-    let _ = workbench.dispatch_kernel(KernelAction::LspDefinition {
+    workbench.dispatch_kernel(KernelAction::LspDefinition {
         path: target_path.clone(),
         line: 1,
         column: 0,
@@ -2456,16 +1857,15 @@ fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
     assert_eq!(pending.path, target_path);
     assert_eq!(pending.row, 1);
 
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: target_path.clone(),
         content: "line0\nline1\n".to_string(),
-    }));
+    });
 
     let highlight = workbench
         .definition_jump_highlight
         .expect("highlight should activate once target file opens");
-    assert_eq!(highlight.pane, 0);
     assert_eq!(highlight.row, 1);
     assert!(workbench.pending_definition_highlight.is_none());
 
@@ -2491,12 +1891,12 @@ fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
     let path = dir.path().join("align.txt");
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: content.to_string(),
-    }));
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusEditor));
+    });
+    workbench.run_command(Command::FocusEditor);
 
     let (w, h) = (100u16, 24u16);
     render_once(&mut workbench, w, h);
@@ -2578,11 +1978,11 @@ fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
     std::fs::write(&path, content).unwrap();
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: content.to_string(),
-    }));
+    });
     (dir, workbench)
 }
 
@@ -2601,14 +2001,14 @@ fn paste_is_one_verbatim_edit_with_unix_newlines() {
         "不能触发自动缩进或括号、引号补全"
     );
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::Undo));
+    workbench.run_command(Command::Undo);
     assert_eq!(active_text(&workbench), "end", "一次撤销就回到粘贴前");
 }
 
 #[test]
 fn paste_goes_to_the_dialog_not_the_file_behind_it() {
     let (_dir, mut workbench) = workbench_with_file("untouched");
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerNewFile));
+    workbench.run_command(Command::ExplorerNewFile);
     assert!(workbench.store.state().ui.input_dialog.visible);
 
     paste(&mut workbench, "new_name.rs\r\nsecond line");
@@ -2621,7 +2021,7 @@ fn paste_goes_to_the_dialog_not_the_file_behind_it() {
 #[test]
 fn paste_into_command_line_keeps_first_line_and_does_not_run_it() {
     let (_dir, mut workbench) = workbench_with_file("");
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenCommandLine));
+    workbench.run_command(Command::OpenCommandLine);
     paste(&mut workbench, "\ndiagnostics\x1b\nquit\n");
     let line = &workbench.store.state().ui.command_line;
     assert!(line.active);
@@ -2731,11 +2131,11 @@ fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: dir.path().join("a.rs"),
         content: content.to_string(),
-    }));
+    });
     (dir, workbench)
 }
 
@@ -2752,7 +2152,7 @@ fn outline_click_jumps_to_the_symbol_and_focuses_the_editor() {
     );
     assert_eq!(workbench.state().ui.focus, FocusTarget::Editor);
 
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ToggleOutline));
+    workbench.run_command(Command::ToggleOutline);
     let rows = screen(&mut workbench, 120, 30);
     assert_eq!(find_on_screen(&rows, "OUTLINE"), None);
     assert_eq!(workbench.frame_layout.outline_list_area, None);
@@ -2779,7 +2179,7 @@ fn references_overlay_shows_code_around_the_selected_location() {
     let (dir, mut workbench) = workbench_with_rust_file("fn main() {}\n");
     let other = dir.path().join("other.rs");
     std::fs::write(&other, "// top\nfn target() { body(); }\n").unwrap();
-    let _ = workbench.dispatch_kernel(KernelAction::LspReferences {
+    workbench.dispatch_kernel(KernelAction::LspReferences {
         items: vec![LocationItem {
             path: other,
             line: 1,
@@ -2800,7 +2200,7 @@ fn references_overlay_shows_code_around_the_selected_location() {
 fn reload_settings_command_asks_for_the_terminal_colors_once() {
     let (_dir, mut workbench) = workbench_with_file("");
     assert!(!workbench.take_palette_refresh_request());
-    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ReloadSettings));
+    workbench.run_command(Command::ReloadSettings);
     assert!(workbench.take_palette_refresh_request());
     assert!(!workbench.take_palette_refresh_request());
 }
@@ -2811,7 +2211,7 @@ fn diagnostics_show_in_the_editor_the_file_list_and_the_popup() {
 
     let (dir, mut workbench) = workbench_with_file("let good = 1;\nlet broken = nope;\n");
     let path = dir.path().join("a.txt");
-    let _ = workbench.dispatch_kernel(KernelAction::LspDiagnostics {
+    workbench.dispatch_kernel(KernelAction::LspDiagnostics {
         path: path.clone(),
         items: vec![ProblemItem {
             path,
@@ -2838,7 +2238,7 @@ fn diagnostics_show_in_the_editor_the_file_list_and_the_popup() {
 
     // F8 跳到问题处，F2 在悬浮窗里显示全文。
     let _ = press(&mut workbench, KeyCode::F(8));
-    let cursor = active_tab(&workbench.store).unwrap().buffer.cursor();
+    let cursor = workbench.active_editor_tab().unwrap().buffer.cursor();
     assert_eq!(cursor, (1, 13));
     let _ = press(&mut workbench, KeyCode::F(2));
     let rows = screen(&mut workbench, 100, 20);
@@ -2859,7 +2259,7 @@ fn opening_a_file_shows_problems_reported_earlier() {
 
     let (dir, mut workbench) = workbench_with_file("one\n");
     let path = dir.path().join("b.txt");
-    let _ = workbench.dispatch_kernel(KernelAction::LspDiagnostics {
+    workbench.dispatch_kernel(KernelAction::LspDiagnostics {
         path: path.clone(),
         items: vec![ProblemItem {
             path: path.clone(),
@@ -2874,11 +2274,11 @@ fn opening_a_file_shows_problems_reported_earlier() {
             source: None,
         }],
     });
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+    workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
         content: "two\n".to_string(),
-    }));
+    });
     let rows = screen(&mut workbench, 100, 20);
     assert!(find_on_screen(&rows, "two   ▲ stale").is_some());
 }
@@ -2888,16 +2288,16 @@ fn breadcrumbs_show_the_enclosing_symbols_and_jump_on_click() {
     let (_dir, mut workbench) = workbench_with_rust_file(
         "struct A;\nimpl A {\n    fn one() {}\n    fn two() {\n    }\n}\n",
     );
-    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::GotoByteOffset {
+    workbench.dispatch_editor(EditorAction::GotoByteOffset {
         pane: 0,
         byte_offset: "struct A;\nimpl A {\n    fn one() {}\n    fn two() {".len(),
-    }));
+    });
     let rows = screen(&mut workbench, 100, 20);
     assert!(rows[1].contains("a.rs › ◇ A › ƒ two"), "{}", rows[1]);
 
     let (x, y) = find_on_screen(&rows[..2], "◇ A").unwrap();
     click(&mut workbench, (x + 2, y));
-    let cursor = active_tab(&workbench.store).unwrap().buffer.cursor();
+    let cursor = workbench.active_editor_tab().unwrap().buffer.cursor();
     assert_eq!(cursor.0, 1);
 
     // 窗口很矮时把这一行让给正文。

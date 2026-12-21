@@ -102,7 +102,7 @@ impl Workbench {
         } else {
             return false;
         };
-        self.dispatch_kernel(KernelAction::RunCommand(command))
+        self.run_command(command)
     }
 
     fn handle_context_menu_mouse(&mut self, ui_out: &UiRuntimeOutput) -> EventResult {
@@ -185,6 +185,6 @@ impl Workbench {
         // 分隔线是侧栏的最后一列。
         let desired = column.saturating_sub(area.x).saturating_add(1);
         let width = clamp_sidebar_width(area.w, desired);
-        let _ = self.dispatch_kernel(KernelAction::SidebarSetWidth { width });
+        self.dispatch_kernel(KernelAction::SidebarSetWidth { width });
     }
 }

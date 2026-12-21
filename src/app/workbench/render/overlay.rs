@@ -403,7 +403,10 @@ impl Workbench {
         // 文件名和行号最要紧，放在前面；目录靠右，放不下时先截它。
         let name = item.path.file_name().unwrap_or_default().to_string_lossy();
         let position = format!("{name}:{}:{}", item.line + 1, item.column + 1);
-        let folder = item.path.parent().map(|dir| self.relative_label(dir));
+        let folder = item
+            .path
+            .parent()
+            .map(|dir| self.store.state().relative_label(dir));
         Some(
             Row::default()
                 .text(position, UiStyle::default().fg(self.theme.core.accent_fg))
@@ -448,7 +451,7 @@ impl Workbench {
                     Row::default()
                         .text(icon, muted)
                         .text(
-                            self.relative_label(&file.path),
+                            self.store.state().relative_label(&file.path),
                             UiStyle::default().fg(theme.accent_fg),
                         )
                         .at(file.matches.len().to_string()),
@@ -531,7 +534,7 @@ impl Workbench {
         };
         painter.text_clipped(
             Pos::new(area.x, area.y),
-            self.relative_label(&target.path),
+            self.store.state().relative_label(&target.path),
             UiStyle::default().fg(theme.header_fg).add_mod(Mod::BOLD),
             area,
         );
@@ -601,7 +604,12 @@ impl Workbench {
     }
 
     fn location_label(&self, path: &Path, line: u32, column: u32) -> String {
-        format!("{}:{}:{}", self.relative_label(path), line + 1, column + 1)
+        format!(
+            "{}:{}:{}",
+            self.store.state().relative_label(path),
+            line + 1,
+            column + 1
+        )
     }
 }
 

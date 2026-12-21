@@ -19,7 +19,7 @@ impl Workbench {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if !util::rect_contains(popup, event.column, event.row) {
-                    let _ = self.dispatch_kernel(KernelAction::RunCommand(Command::CloseOverlay));
+                    self.run_command(Command::CloseOverlay);
                     return EventResult::Consumed;
                 }
 
@@ -36,13 +36,11 @@ impl Workbench {
                 EventResult::Consumed
             }
             MouseEventKind::ScrollUp => {
-                let _ =
-                    self.dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsScrollUp));
+                self.run_command(Command::SearchResultsScrollUp);
                 EventResult::Consumed
             }
             MouseEventKind::ScrollDown => {
-                let _ = self
-                    .dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsScrollDown));
+                self.run_command(Command::SearchResultsScrollDown);
                 EventResult::Consumed
             }
             _ => EventResult::Ignored,
@@ -67,7 +65,7 @@ impl Workbench {
         } else {
             Command::SearchResultsOpenSelected
         };
-        let _ = self.dispatch_kernel(KernelAction::ListClickRow { kind, row });
-        let _ = self.dispatch_kernel(KernelAction::RunCommand(command));
+        self.dispatch_kernel(KernelAction::ListClickRow { kind, row });
+        self.run_command(command);
     }
 }

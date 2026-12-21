@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// 三类按需 LSP 请求的去抖截止时间。到点后由 tick 触发一次请求。
+/// 等手停下来再发的请求各在什么时候到点。
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct LspDebounceState {
     pub(in crate::app::workbench) inlay_hints: Option<Instant>,

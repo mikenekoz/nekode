@@ -65,7 +65,7 @@ impl Workbench {
         let muted = UiStyle::default().fg(theme.palette_muted_fg);
         let plain = UiStyle::default().fg(theme.palette_fg);
         let path = match tab.path.as_deref() {
-            Some(path) => self.relative_label(path),
+            Some(path) => self.store.state().relative_label(path),
             None => tab.title.clone(),
         };
         let mut crumbs: Vec<Crumb> = path

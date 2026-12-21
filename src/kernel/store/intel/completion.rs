@@ -1,15 +1,17 @@
 use crate::kernel::editor::EditorTabState;
 use crate::kernel::editor::SnippetTabstop;
 use crate::kernel::language::adapter::{
-    CompletionContext, CompletionProtocolAdapter, CompletionRecord, CompletionReplacePolicy,
-    LanguageInteractionPolicy, LanguageRuntimeContext, SyntaxFacts, TextEditPlan,
+    adapter_for_tab, CompletionContext, CompletionProtocolAdapter, CompletionRecord,
+    CompletionReplacePolicy, LanguageInteractionPolicy, LanguageRuntimeContext, SyntaxFacts,
+    TextEditPlan,
 };
 use crate::kernel::language::{CompletionEntry, LanguageId};
+use crate::kernel::services::ports::lsp::{char_at_position, position_at_char};
 use crate::kernel::services::ports::{LspCompletionItem, LspPositionEncoding, LspRange};
 use crate::kernel::state::CompletionPopupState;
-use crate::kernel::{AppState, EditorAction};
+use crate::kernel::{AppState, EditorAction, Effect};
 use crate::models::{Granularity, Selection};
-use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 
 use super::completion_rank::CompletionRanker;
 
@@ -25,42 +27,25 @@ pub(in crate::kernel::store) fn should_close_completion_on_editor_action(
     )
 }
 
-/// Builds a full runtime context from an already-computed `SyntaxFacts`, skipping
-/// the syntax-tree descent. Lets a hot path (e.g. the per-keystroke completion
-/// decision) compute `SyntaxFacts` once and reuse it across every context it needs.
-pub(in crate::kernel::store) fn language_runtime_context_with_syntax<'a>(
-    state: &'a AppState,
-    tab: &'a EditorTabState,
-    adapter: &dyn crate::kernel::language::LanguageAdapter,
-    syntax: SyntaxFacts,
-) -> LanguageRuntimeContext<'a> {
-    let server_caps = tab
-        .path
-        .as_deref()
-        .and_then(|path| super::lsp::lsp_server_capabilities_for_path(state, path));
-    let server = tab
-        .path
-        .as_deref()
-        .and_then(|path| super::lsp::lsp_client_key_for_path(state, path).map(|key| key.server))
-        .or(adapter.features().lsp_server);
-
-    LanguageRuntimeContext::new(tab.language(), tab, syntax).with_server(server, server_caps)
-}
-
+/// 带上服务器信息的语言上下文；只有解读服务器返回的内容时才需要。
+/// 按键时的判断用 `LanguageRuntimeContext::new`，省去沿目录查找工程根。
 pub(in crate::kernel::store) fn language_runtime_context<'a>(
     state: &'a AppState,
     tab: &'a EditorTabState,
-    adapter: &dyn crate::kernel::language::LanguageAdapter,
+    syntax: SyntaxFacts,
 ) -> LanguageRuntimeContext<'a> {
-    language_runtime_context_with_syntax(state, tab, adapter, adapter.syntax().syntax_facts(tab))
-}
+    let key = tab
+        .path
+        .as_deref()
+        .and_then(|path| state.lsp_client_key(path));
+    let server_caps = key
+        .as_ref()
+        .and_then(|key| state.lsp.server_capabilities.get(key));
+    let server = key
+        .map(|key| key.server)
+        .or(adapter_for_tab(tab).features().lsp_server);
 
-pub(in crate::kernel::store) fn completion_runtime_context<'a>(
-    state: &'a AppState,
-    tab: &'a EditorTabState,
-    adapter: &dyn crate::kernel::language::LanguageAdapter,
-) -> LanguageRuntimeContext<'a> {
-    language_runtime_context(state, tab, adapter)
+    LanguageRuntimeContext::new(tab.language(), tab, syntax).with_server(server, server_caps)
 }
 
 pub(in crate::kernel::store) fn normalize_completion_record(
@@ -72,198 +57,81 @@ pub(in crate::kernel::store) fn normalize_completion_record(
     CompletionRecord { entry, raw }
 }
 
+/// 最近用过的排在前面，其余按服务器给的顺序。
 pub(in crate::kernel::store) fn sort_completion_items(
     items: &mut [CompletionRecord],
     ranker: &CompletionRanker,
     language: Option<LanguageId>,
 ) {
-    let mut score_by_id = FxHashMap::default();
-    for item in items.iter() {
-        score_by_id.insert(
-            item.entry.id,
-            ranker.score(language, &item.entry.label, item.entry.kind),
-        );
+    fn server_order(item: &CompletionRecord) -> (&str, &str, Option<&str>) {
+        let entry = &item.entry;
+        let label = entry.label.as_str();
+        let sort_text = entry.sort_text.as_deref().unwrap_or(label);
+        (sort_text, label, entry.detail.as_deref())
     }
+    items.sort_by(|a, b| server_order(a).cmp(&server_order(b)));
 
-    items.sort_by(|a, b| {
-        let a_score = score_by_id.get(&a.entry.id).copied().unwrap_or(0.0);
-        let b_score = score_by_id.get(&b.entry.id).copied().unwrap_or(0.0);
-        b_score
-            .partial_cmp(&a_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                let a_key = a
-                    .entry
-                    .sort_text
-                    .as_deref()
-                    .unwrap_or(a.entry.label.as_str());
-                let b_key = b
-                    .entry
-                    .sort_text
-                    .as_deref()
-                    .unwrap_or(b.entry.label.as_str());
-                a_key
-                    .cmp(b_key)
-                    .then_with(|| a.entry.label.cmp(&b.entry.label))
-                    .then_with(|| a.entry.detail.cmp(&b.entry.detail))
-            })
-    });
-}
-
-pub(in crate::kernel::store) fn filtered_completion_indices(
-    runtime: &LanguageRuntimeContext<'_>,
-    items: &[CompletionRecord],
-    interaction: &dyn LanguageInteractionPolicy,
-) -> Vec<usize> {
-    if items.is_empty() {
-        return Vec::new();
-    }
-
-    let prefix = completion_prefix_at_cursor(runtime, interaction);
-    if prefix.is_empty() {
-        return (0..items.len()).collect();
-    }
-
-    let mut filtered = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        if completion_item_matches_prefix(&item.entry, &prefix) {
-            filtered.push(idx);
-        }
-    }
-
-    filtered
-}
-
-fn collect_matching_indices(
-    all_items: &[CompletionRecord],
-    prefix: &str,
-    base_indices: impl Iterator<Item = usize>,
-) -> Vec<usize> {
-    let mut matched = Vec::new();
-    for idx in base_indices {
-        if completion_item_matches_prefix(&all_items[idx].entry, prefix) {
-            matched.push(idx);
-        }
-    }
-    matched
-}
-
-fn selected_visible_index(
-    completion: &CompletionPopupState,
-    visible_indices: &[usize],
-    selected_id: Option<u64>,
-) -> usize {
-    let Some(id) = selected_id else {
-        return 0;
-    };
-
-    let Some(item_idx) = completion.index_by_id.get(&id).copied() else {
-        return 0;
-    };
-
-    if completion
-        .all_items
-        .get(item_idx)
-        .is_none_or(|item| item.entry.id != id)
-    {
-        return 0;
-    }
-
-    match visible_indices.binary_search(&item_idx) {
-        Ok(visible_idx) => visible_idx,
-        Err(_) => visible_indices
-            .iter()
-            .position(|idx| *idx == item_idx)
-            .unwrap_or(0),
+    if let Some(last_used) = language.map(|language| ranker.last_used(language)) {
+        items.sort_by_cached_key(|item| {
+            let key = (item.entry.label.as_str(), item.entry.kind);
+            Reverse(last_used.get(&key).copied())
+        });
     }
 }
 
-fn debug_assert_monotonic_indices(indices: &[usize]) {
-    debug_assert!(
-        indices.windows(2).all(|pair| pair[0] <= pair[1]),
-        "completion visible indices must be monotonic"
-    );
-}
-
-pub(in crate::kernel::store) fn sync_completion_items_from_cache(
+/// 按光标前的内容重新筛选候选，并尽量停在 `selected_id` 上。
+pub(in crate::kernel::store) fn filter_completion_items(
     completion: &mut CompletionPopupState,
     runtime: &LanguageRuntimeContext<'_>,
     interaction: &dyn LanguageInteractionPolicy,
+    selected_id: Option<u64>,
+) -> bool {
+    let prefix = completion_prefix_at_cursor(runtime, interaction);
+    let items = &completion.all_items;
+    let matches = |idx: &usize| completion_item_matches_prefix(&items[*idx].entry, &prefix);
+    let visible: Vec<usize> = match completion.filtered_prefix.as_deref() {
+        // 前缀只是变长了，在上次的结果里接着筛就够了。
+        Some(previous) if prefix.starts_with(previous) => completion
+            .visible_indices
+            .iter()
+            .copied()
+            .filter(matches)
+            .collect(),
+        _ => (0..items.len()).filter(matches).collect(),
+    };
+    let selected = selected_id
+        .and_then(|id| visible.iter().position(|idx| items[*idx].entry.id == id))
+        .unwrap_or(0);
+
+    let changed = visible != completion.visible_indices
+        || selected != completion.selected
+        || visible.is_empty() == completion.visible;
+    completion.visible = !visible.is_empty();
+    completion.visible_indices = visible;
+    completion.selected = selected;
+    completion.filtered_prefix = Some(prefix);
+    changed
+}
+
+/// 已有的候选跟着光标走：重新筛选，再给新选中的那项补取详情。
+pub(in crate::kernel::store) fn refresh_completion_items(
+    completion: &mut CompletionPopupState,
+    runtime: &LanguageRuntimeContext<'_>,
+    interaction: &dyn LanguageInteractionPolicy,
+    effects: &mut Vec<Effect>,
 ) -> bool {
     if completion.all_items.is_empty() {
         return false;
     }
-
-    completion.reset_filter_cache_if_source_changed();
-    let source_len = completion.all_items.len();
-    let source_changed = !completion.filter_cache_valid;
-    if source_changed || completion.index_by_id.len() != source_len {
-        completion.rebuild_index_by_id();
-    }
-
-    let selected_id = if completion.selection_locked {
-        completion.selected_item().map(|item| item.id)
-    } else {
-        None
-    };
-
-    let prefix = completion_prefix_at_cursor(runtime, interaction);
-    if completion.filter_cache_valid
-        && completion.filter_cache_source_len == source_len
-        && prefix == completion.filter_cache_prefix
-    {
-        let cached_indices = completion.filter_cache_indices.as_slice();
-        let mut items_changed = source_changed;
-        if source_changed || completion.visible_indices.len() != cached_indices.len() {
-            completion.visible_indices = cached_indices.to_vec();
-            items_changed = true;
-        } else {
-            debug_assert_eq!(
-                completion.visible_indices, cached_indices,
-                "cached completion indices diverged from visible indices"
-            );
-        }
-
-        completion.selected = selected_visible_index(completion, cached_indices, selected_id)
-            .min(cached_indices.len().saturating_sub(1));
-        completion.visible = !cached_indices.is_empty();
-        return items_changed;
-    }
-
-    let can_use_cached_base = completion.filter_cache_valid
-        && completion.filter_cache_source_len == source_len
-        && prefix.starts_with(&completion.filter_cache_prefix);
-
-    let new_indices = if prefix.is_empty() {
-        (0..source_len).collect()
-    } else if can_use_cached_base {
-        collect_matching_indices(
-            &completion.all_items,
-            &prefix,
-            completion.filter_cache_indices.iter().copied(),
-        )
-    } else {
-        collect_matching_indices(&completion.all_items, &prefix, 0..source_len)
-    };
-
-    debug_assert_monotonic_indices(&new_indices);
-
-    let items_changed = source_changed || completion.visible_indices != new_indices;
-
-    if items_changed {
-        completion.visible_indices = new_indices.clone();
-        debug_assert_monotonic_indices(&completion.visible_indices);
-    }
-
-    completion.selected = selected_visible_index(completion, &new_indices, selected_id)
-        .min(new_indices.len().saturating_sub(1));
-
-    completion.filter_cache_prefix = prefix;
-    completion.filter_cache_indices = new_indices;
-    completion.filter_cache_source_len = source_len;
-    completion.filter_cache_valid = true;
-    completion.visible = completion.visible_len() > 0;
-    items_changed
+    let selected_id = completion
+        .selected_item()
+        .filter(|_| completion.selection_locked)
+        .map(|item| item.id);
+    let filtered = filter_completion_items(completion, runtime, interaction, selected_id);
+    let resolve = completion.resolve_selected();
+    let changed = filtered || resolve.is_some();
+    effects.extend(resolve);
+    changed
 }
 
 fn completion_item_matches_prefix(item: &CompletionEntry, prefix: &str) -> bool {
@@ -311,79 +179,43 @@ impl CompletionInsertion {
                 .collect(),
         }
     }
-
-    pub(in crate::kernel::store) fn has_cursor_or_selection(&self) -> bool {
-        self.cursor.is_some() || self.selection.is_some()
-    }
 }
 
+/// 选用补全时替换掉哪一段。一般听服务器的；请求之后内容又变了，或者服务器给的范围盖不住
+/// 已经输入的部分，就只替换光标前的那个词。
 pub(in crate::kernel::store) fn completion_replace_range(
     tab: &EditorTabState,
     requested_version: u64,
     replace: &CompletionReplacePolicy,
     encoding: LspPositionEncoding,
 ) -> LspRange {
-    let compute_range = || {
-        let (row, col) = tab.buffer.cursor();
-        let cursor_char_offset = tab.buffer.pos_to_char((row, col));
-        let rope = tab.buffer.rope();
-        let end_char = cursor_char_offset.min(rope.len_chars());
+    let rope = tab.buffer.rope();
+    let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word_len = rope
+        .chars_at(cursor)
+        .reversed()
+        .take_while(|ch| is_word(*ch));
+    let word_start = cursor - word_len.count();
 
-        let mut start_char = end_char;
-        while start_char > 0 {
-            let ch = rope.char(start_char - 1);
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                start_char = start_char.saturating_sub(1);
-            } else {
-                break;
-            }
-        }
-
-        LspRange {
-            start: super::lsp::lsp_position_from_char_offset(tab, start_char, encoding),
-            end: super::lsp::lsp_position_from_char_offset(tab, end_char, encoding),
-        }
+    let server_range = match replace {
+        CompletionReplacePolicy::ServerRange {
+            insert_range,
+            replace_range,
+        } if tab.edit_version == requested_version => replace_range.or(*insert_range),
+        _ => None,
     };
-
-    let fallback_range = compute_range();
-    if tab.edit_version != requested_version {
-        return fallback_range;
+    let char_at = |position| char_at_position(rope, position, encoding);
+    let (start, end) = server_range
+        .map(|range| (char_at(range.start), char_at(range.end)))
+        .filter(|(start, end)| start <= end && *end >= cursor)
+        // 有的服务器把词前面的符号也算进来（`&s`），那部分要留着。
+        .map(|(start, end)| (start.max(word_start), end))
+        .unwrap_or((word_start, cursor));
+    LspRange {
+        start: position_at_char(rope, start, encoding),
+        end: position_at_char(rope, end, encoding),
     }
-
-    let CompletionReplacePolicy::ServerRange {
-        insert_range,
-        replace_range,
-    } = replace
-    else {
-        return fallback_range;
-    };
-
-    let Some(mut item_range) = replace_range.or(*insert_range) else {
-        return fallback_range;
-    };
-
-    let to_char_offset = |line: u32, character: u32| {
-        let byte = super::lsp::lsp_position_to_byte_offset(tab, line, character, encoding);
-        tab.buffer
-            .rope()
-            .byte_to_char(byte.min(tab.buffer.rope().len_bytes()))
-    };
-
-    let fallback_start_char =
-        to_char_offset(fallback_range.start.line, fallback_range.start.character);
-    let fallback_end_char = to_char_offset(fallback_range.end.line, fallback_range.end.character);
-    let item_start_char = to_char_offset(item_range.start.line, item_range.start.character);
-    let item_end_char = to_char_offset(item_range.end.line, item_range.end.character);
-
-    if item_start_char > item_end_char || item_end_char < fallback_end_char {
-        return fallback_range;
-    }
-
-    if item_start_char < fallback_start_char {
-        item_range.start = fallback_range.start;
-    }
-
-    item_range
 }
 
 pub(in crate::kernel::store) fn adjust_completion_multiline_indentation(
@@ -395,88 +227,45 @@ pub(in crate::kernel::store) fn adjust_completion_multiline_indentation(
         return insertion;
     }
 
-    let base_indent = indentation_prefix_before_char(tab, insertion_start_char);
-    if base_indent.is_empty() {
+    let base_indent = indent_before(tab, insertion_start_char);
+    let is_aligned = |line: &str| line.trim().is_empty() || line.starts_with(&base_indent);
+    if insertion.text.split('\n').skip(1).all(is_aligned) {
         return insertion;
     }
 
-    if !multiline_text_needs_indent_adjustment(&insertion.text, &base_indent) {
-        return insertion;
-    }
-
-    let base_indent_chars = base_indent.chars().count();
-    let old_char_len = insertion.text.chars().count();
-    let mut index_map = Vec::with_capacity(old_char_len.saturating_add(1));
-    index_map.push(0usize);
-
-    let mut adjusted = String::with_capacity(insertion.text.len() + base_indent.len() * 2);
-    let mut adjusted_chars = 0usize;
-    for ch in insertion.text.chars() {
-        adjusted.push(ch);
-        adjusted_chars = adjusted_chars.saturating_add(1);
-        if ch == '\n' {
-            adjusted.push_str(&base_indent);
-            adjusted_chars = adjusted_chars.saturating_add(base_indent_chars);
-        }
-        index_map.push(adjusted_chars);
-    }
-
-    let remap = |idx: usize| {
-        let bounded = idx.min(old_char_len);
-        index_map
-            .get(bounded)
-            .copied()
-            .unwrap_or(*index_map.last().unwrap_or(&0))
+    let text = insertion.text.replace('\n', &format!("\n{base_indent}"));
+    let indent_chars = base_indent.chars().count();
+    // 原来的第 `index` 个字符，前面有几个换行就往后移几份缩进。
+    let shift = |index: usize| {
+        let before = insertion.text.chars().take(index);
+        index + before.filter(|ch| *ch == '\n').count() * indent_chars
     };
-
     CompletionInsertion {
-        text: adjusted,
-        cursor: insertion.cursor.map(remap),
+        cursor: insertion.cursor.map(shift),
         selection: insertion
             .selection
-            .map(|(start, end)| (remap(start), remap(end))),
+            .map(|(start, end)| (shift(start), shift(end))),
         tabstops: insertion
             .tabstops
-            .into_iter()
+            .iter()
             .map(|tabstop| SnippetTabstop {
                 index: tabstop.index,
-                start: remap(tabstop.start),
-                end: remap(tabstop.end),
+                start: shift(tabstop.start),
+                end: shift(tabstop.end),
             })
             .collect(),
+        text,
     }
 }
 
-fn indentation_prefix_before_char(tab: &EditorTabState, char_offset: usize) -> String {
+/// `char_offset` 所在行的缩进。
+fn indent_before(tab: &EditorTabState, char_offset: usize) -> String {
     let rope = tab.buffer.rope();
-    let char_offset = char_offset.min(rope.len_chars());
-    let line = rope.char_to_line(char_offset);
-    let line_start = rope.line_to_char(line);
-
-    let mut ws_end = line_start;
-    while ws_end < char_offset {
-        let ch = rope.char(ws_end);
-        if ch == ' ' || ch == '\t' {
-            ws_end = ws_end.saturating_add(1);
-        } else {
-            break;
-        }
-    }
-
-    rope.slice(line_start..ws_end).to_string()
-}
-
-fn multiline_text_needs_indent_adjustment(text: &str, base_indent: &str) -> bool {
-    for line in text.split('\n').skip(1) {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.trim().is_empty() {
-            continue;
-        }
-        if !line.starts_with(base_indent) {
-            return true;
-        }
-    }
-    false
+    let line_start = rope.line_to_char(rope.char_to_line(char_offset));
+    rope.slice(line_start..char_offset)
+        .chars()
+        .take_while(|ch| matches!(ch, ' ' | '\t'))
+        .collect()
 }
 
 pub(in crate::kernel::store) fn apply_completion_insertion_cursor(
@@ -484,27 +273,18 @@ pub(in crate::kernel::store) fn apply_completion_insertion_cursor(
     insertion: &CompletionInsertion,
     tab_size: u8,
 ) {
-    if !insertion.has_cursor_or_selection() {
+    if insertion.cursor.is_none() && insertion.selection.is_none() {
         return;
     }
 
     tab.cancel_snippet_session();
 
-    let inserted_chars = insertion.text.chars().count();
-    if inserted_chars == 0 {
+    // 刚插入的文字应该就在光标前面；对不上说明中间又被改过，不去动光标。
+    let end = tab.buffer.cursor_char_offset();
+    let Some(start_char) = end.checked_sub(insertion.text.chars().count()) else {
         return;
-    }
-
-    let cursor_end = tab.buffer.cursor_char_offset();
-    if cursor_end < inserted_chars {
-        return;
-    }
-
-    let start_char = cursor_end.saturating_sub(inserted_chars);
-    let rope = tab.buffer.rope();
-    let end_char = cursor_end.min(rope.len_chars());
-    let start_char = start_char.min(end_char);
-    if rope.slice(start_char..end_char) != insertion.text.as_str() {
+    };
+    if start_char == end || tab.buffer.rope().slice(start_char..end) != insertion.text.as_str() {
         return;
     }
 
@@ -514,14 +294,13 @@ pub(in crate::kernel::store) fn apply_completion_insertion_cursor(
         tab.begin_snippet_session(start_char, insertion.tabstops.clone());
     }
 
-    if let Some((mut sel_start_rel, mut sel_end_rel)) = insertion.selection {
-        if sel_start_rel > sel_end_rel {
-            std::mem::swap(&mut sel_start_rel, &mut sel_end_rel);
-        }
-        let sel_start_char = start_char.saturating_add(sel_start_rel);
-        let sel_end_char = start_char.saturating_add(sel_end_rel);
-        let sel_start = tab.buffer.cursor_pos_from_char_offset(sel_start_char);
-        let sel_end = tab.buffer.cursor_pos_from_char_offset(sel_end_char);
+    if let Some((start, end)) = insertion.selection {
+        let sel_start = tab
+            .buffer
+            .cursor_pos_from_char_offset(start_char + start.min(end));
+        let sel_end = tab
+            .buffer
+            .cursor_pos_from_char_offset(start_char + start.max(end));
 
         tab.buffer
             .set_selection(Some(Selection::new(sel_start, Granularity::Char)));
@@ -529,8 +308,9 @@ pub(in crate::kernel::store) fn apply_completion_insertion_cursor(
         tab.buffer.set_cursor(sel_end.0, sel_end.1);
         tab.reset_cursor_goal_col();
     } else if let Some(cursor_rel) = insertion.cursor {
-        let cursor_char = start_char.saturating_add(cursor_rel);
-        let cursor = tab.buffer.cursor_pos_from_char_offset(cursor_char);
+        let cursor = tab
+            .buffer
+            .cursor_pos_from_char_offset(start_char + cursor_rel);
         tab.buffer.clear_selection();
         tab.buffer.set_cursor(cursor.0, cursor.1);
         tab.reset_cursor_goal_col();
@@ -540,587 +320,5 @@ pub(in crate::kernel::store) fn apply_completion_insertion_cursor(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kernel::editor::TabId;
-    use crate::kernel::language::adapter::adapter_for_tab;
-    use crate::kernel::language::LanguageId;
-    use crate::kernel::services::ports::{
-        EditorConfig, LspInsertTextFormat, LspPosition, LspRange,
-    };
-    use crate::kernel::state::CompletionPopupState;
-    use std::path::PathBuf;
-
-    /// 测试辅助：复刻生产 confirm 路径里 normalize → from_plan 的两步，方便按语言对比插入结果。
-    fn resolve_completion_insertion(
-        tab: &EditorTabState,
-        adapter: &dyn crate::kernel::language::LanguageAdapter,
-        item: &LspCompletionItem,
-    ) -> CompletionInsertion {
-        let runtime =
-            LanguageRuntimeContext::new(tab.language(), tab, adapter.syntax().syntax_facts(tab));
-        let plan = adapter
-            .completion_protocol()
-            .normalize_completion_text(&CompletionContext::live(runtime, item));
-        CompletionInsertion::from_plan(plan)
-    }
-
-    fn completion_item(id: u64, label: &str) -> LspCompletionItem {
-        LspCompletionItem {
-            id,
-            label: label.to_string(),
-            detail: None,
-            kind: Some(3),
-            documentation: None,
-            insert_text: label.to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: None,
-            replace_range: None,
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        }
-    }
-
-    fn completion_record(id: u64, label: &str) -> crate::kernel::language::CompletionRecord {
-        completion_item(id, label).into()
-    }
-
-    fn runtime_for<'a>(
-        tab: &'a crate::kernel::editor::EditorTabState,
-    ) -> crate::kernel::language::LanguageRuntimeContext<'a> {
-        let adapter = adapter_for_tab(tab);
-        crate::kernel::language::LanguageRuntimeContext::new(
-            tab.language(),
-            tab,
-            adapter.syntax().syntax_facts(tab),
-        )
-    }
-
-    fn tab_with_cursor(content: &str, col: usize) -> crate::kernel::editor::EditorTabState {
-        tab_with_cursor_at_path("test.rs", content, col)
-    }
-
-    fn tab_with_cursor_at_path(
-        path: &str,
-        content: &str,
-        col: usize,
-    ) -> crate::kernel::editor::EditorTabState {
-        let config = EditorConfig::default();
-        let mut tab = crate::kernel::editor::EditorTabState::from_file(
-            TabId::new(1),
-            PathBuf::from(path),
-            content,
-            &config,
-        );
-        tab.buffer.set_cursor(0, col);
-        tab
-    }
-
-    fn completion_labels(completion: &CompletionPopupState) -> Vec<String> {
-        (0..completion.visible_len())
-            .filter_map(|i| completion.visible_item(i))
-            .map(|item| item.label.clone())
-            .collect()
-    }
-
-    #[test]
-    fn sync_completion_items_incremental_prefix_matches_expected_items() {
-        let mut tab = tab_with_cursor("pri", 1);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "piano"),
-                completion_record(2, "print"),
-                completion_record(3, "private"),
-                completion_record(4, "probe"),
-            ],
-            visible: true,
-            ..Default::default()
-        };
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion_labels(&completion),
-            ["piano", "print", "private", "probe"]
-        );
-        assert_eq!(completion.filter_cache_prefix, "p");
-
-        tab.buffer.set_cursor(0, 2);
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion_labels(&completion),
-            ["print", "private", "probe"]
-        );
-        assert_eq!(completion.filter_cache_prefix, "pr");
-
-        tab.buffer.set_cursor(0, 3);
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(completion_labels(&completion), ["print", "private"]);
-        assert_eq!(completion.filter_cache_prefix, "pri");
-    }
-
-    #[test]
-    fn sync_completion_items_prefix_shrink_recomputes_correct_result() {
-        let mut tab = tab_with_cursor("pri", 3);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "piano"),
-                completion_record(2, "print"),
-                completion_record(3, "private"),
-                completion_record(4, "probe"),
-            ],
-            visible: true,
-            ..Default::default()
-        };
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(completion_labels(&completion), ["print", "private"]);
-
-        tab.buffer.set_cursor(0, 2);
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion_labels(&completion),
-            ["print", "private", "probe"]
-        );
-        assert_eq!(completion.filter_cache_prefix, "pr");
-    }
-
-    #[test]
-    fn sync_completion_items_no_match_hides_popup() {
-        let tab = tab_with_cursor("zzz", 3);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "piano"),
-                completion_record(2, "print"),
-                completion_record(3, "private"),
-            ],
-            visible: true,
-            ..Default::default()
-        };
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(completion_labels(&completion), Vec::<String>::new());
-        assert_eq!(completion.filter_cache_indices, Vec::<usize>::new());
-        assert!(!completion.visible);
-    }
-
-    #[test]
-    fn sync_completion_items_keeps_selected_id_stable() {
-        let mut tab = tab_with_cursor("pri", 1);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "piano"),
-                completion_record(2, "print"),
-                completion_record(3, "private"),
-                completion_record(4, "probe"),
-            ],
-            visible: true,
-            ..Default::default()
-        };
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        completion.selected = 2;
-        completion.selection_locked = true;
-        let selected_id = completion
-            .selected_item()
-            .map(|item| item.id)
-            .expect("selected item");
-
-        tab.buffer.set_cursor(0, 2);
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion.selected_item().map(|item| item.id),
-            Some(selected_id)
-        );
-
-        tab.buffer.set_cursor(0, 3);
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion.selected_item().map(|item| item.id),
-            Some(selected_id)
-        );
-    }
-
-    #[test]
-    fn sync_completion_items_selected_lookup_fallback_handles_unsorted_visible_indices() {
-        let tab = tab_with_cursor("", 0);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "alpha"),
-                completion_record(2, "beta"),
-                completion_record(3, "gamma"),
-            ],
-            visible: true,
-            visible_indices: vec![2, 0, 1],
-            selected: 1,
-            selection_locked: true,
-            filter_cache_prefix: String::new(),
-            filter_cache_indices: vec![2, 0, 1],
-            filter_cache_source_len: 3,
-            filter_cache_valid: true,
-            ..Default::default()
-        };
-        completion.rebuild_index_by_id();
-
-        let selected_id = completion.selected_item().map(|item| item.id);
-        let changed = sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction(),
-        );
-
-        assert!(!changed);
-        assert_eq!(completion.selected, 1);
-        assert_eq!(completion.selected_item().map(|item| item.id), selected_id);
-    }
-
-    #[test]
-    fn sync_completion_items_respects_cache_invalidation_after_source_replace() {
-        let tab = tab_with_cursor("pr", 2);
-        let mut completion = CompletionPopupState {
-            all_items: vec![
-                completion_record(1, "print"),
-                completion_record(2, "private"),
-                completion_record(3, "probe"),
-            ],
-            visible: true,
-            ..Default::default()
-        };
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(
-            completion_labels(&completion),
-            ["print", "private", "probe"]
-        );
-
-        completion.all_items = vec![
-            completion_record(100, "prism"),
-            completion_record(101, "proto"),
-        ];
-        completion.invalidate_filter_cache();
-
-        assert!(sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction()
-        ));
-        assert_eq!(completion_labels(&completion), ["prism", "proto"]);
-        assert_eq!(completion.filter_cache_source_len, 2);
-        assert!(completion.filter_cache_valid);
-    }
-
-    #[test]
-    fn experiment_sort_scores_each_item_once() {
-        let mut ranker = CompletionRanker::default();
-        for i in 0..128 {
-            ranker.record(Some(LanguageId::Rust), &format!("item_{i:03}"), Some(3));
-        }
-
-        CompletionRanker::reset_perf_counters();
-
-        let items: Vec<LspCompletionItem> = (0..128)
-            .map(|i| {
-                let key = (i * 73) % 128;
-                LspCompletionItem {
-                    id: key as u64,
-                    label: format!("item_{key:03}"),
-                    detail: None,
-                    kind: Some(3),
-                    documentation: None,
-                    insert_text: format!("item_{key:03}"),
-                    insert_text_format: LspInsertTextFormat::PlainText,
-                    insert_range: None,
-                    replace_range: None,
-                    sort_text: Some(format!("{key:03}")),
-                    filter_text: None,
-                    additional_text_edits: Vec::new(),
-                    command: None,
-                    data: None,
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut items: Vec<crate::kernel::language::CompletionRecord> =
-            items.into_iter().map(Into::into).collect();
-
-        sort_completion_items(&mut items, &ranker, Some(LanguageId::Rust));
-
-        let counters = CompletionRanker::perf_counters();
-        eprintln!(
-            "[experiment] sort score_calls={} items={}",
-            counters.score_calls,
-            items.len()
-        );
-        assert!(
-            counters.score_calls <= items.len().saturating_add(2),
-            "score_calls={} items={}",
-            counters.score_calls,
-            items.len()
-        );
-    }
-
-    #[test]
-    fn adjust_multiline_completion_indentation_aligns_closing_brace() {
-        let config = EditorConfig::default();
-        let tab = crate::kernel::editor::EditorTabState::from_file(
-            TabId::new(1),
-            PathBuf::from("Main.java"),
-            "	pub",
-            &config,
-        );
-
-        let insertion = CompletionInsertion {
-            text: "public static void main(String[] args) {
-	
-}"
-            .to_string(),
-            cursor: Some(
-                "public static void main(String[] args) {
-	"
-                .chars()
-                .count(),
-            ),
-            selection: None,
-            tabstops: Vec::new(),
-        };
-
-        let adjusted = adjust_completion_multiline_indentation(&tab, 1, insertion);
-        assert_eq!(
-            adjusted.text,
-            "public static void main(String[] args) {
-		
-	}"
-            .to_string()
-        );
-        assert_eq!(
-            adjusted.cursor,
-            Some(
-                "public static void main(String[] args) {
-		"
-                .chars()
-                .count()
-            )
-        );
-    }
-
-    #[test]
-    fn adjust_multiline_completion_indentation_skips_already_aligned_text() {
-        let config = EditorConfig::default();
-        let tab = crate::kernel::editor::EditorTabState::from_file(
-            TabId::new(1),
-            PathBuf::from("Main.java"),
-            "	pub",
-            &config,
-        );
-
-        let insertion = CompletionInsertion {
-            text: "foo
-	bar
-	baz"
-            .to_string(),
-            cursor: Some(
-                "foo
-	bar"
-                .chars()
-                .count(),
-            ),
-            selection: None,
-            tabstops: Vec::new(),
-        };
-
-        let adjusted = adjust_completion_multiline_indentation(&tab, 1, insertion.clone());
-        assert_eq!(adjusted.text, insertion.text);
-        assert_eq!(adjusted.cursor, insertion.cursor);
-        assert_eq!(adjusted.selection, insertion.selection);
-    }
-
-    #[test]
-    fn completion_replace_range_prefers_item_range_when_version_matches() {
-        let config = EditorConfig::default();
-        let mut tab = crate::kernel::editor::EditorTabState::from_file(
-            TabId::new(1),
-            PathBuf::from("test.py"),
-            "print",
-            &config,
-        );
-        tab.buffer.set_cursor(0, 5);
-
-        let item = LspCompletionItem {
-            id: 1,
-            label: "print".to_string(),
-            detail: None,
-            kind: Some(3),
-            documentation: None,
-            insert_text: "print".to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: Some(LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 1,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 5,
-                },
-            }),
-            replace_range: Some(LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 2,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 5,
-                },
-            }),
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        };
-
-        let replace = crate::kernel::language::CompletionRecord::from(item.clone())
-            .entry
-            .commit
-            .replace;
-        let range =
-            completion_replace_range(&tab, tab.edit_version, &replace, LspPositionEncoding::Utf16);
-        assert_eq!(range.start.line, 0);
-        assert_eq!(range.start.character, 2);
-        assert_eq!(range.end.line, 0);
-        assert_eq!(range.end.character, 5);
-    }
-
-    #[test]
-    fn completion_replace_range_keeps_boundary_characters_before_prefix() {
-        let config = EditorConfig::default();
-        let mut tab = crate::kernel::editor::EditorTabState::from_file(
-            TabId::new(1),
-            PathBuf::from("test.rs"),
-            "&s",
-            &config,
-        );
-        tab.buffer.set_cursor(0, 2);
-
-        let item = LspCompletionItem {
-            id: 1,
-            label: "self".to_string(),
-            detail: None,
-            kind: Some(5),
-            documentation: None,
-            insert_text: "self".to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: Some(LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 1,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 2,
-                },
-            }),
-            replace_range: Some(LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 0,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 2,
-                },
-            }),
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        };
-
-        let replace = crate::kernel::language::CompletionRecord::from(item.clone())
-            .entry
-            .commit
-            .replace;
-        let range =
-            completion_replace_range(&tab, tab.edit_version, &replace, LspPositionEncoding::Utf16);
-        assert_eq!(range.start.line, 0);
-        assert_eq!(range.start.character, 1);
-        assert_eq!(range.end.line, 0);
-        assert_eq!(range.end.character, 2);
-    }
-
-    #[test]
-    fn resolve_completion_insertion_uses_adapter_behavior_per_language() {
-        let item = LspCompletionItem {
-            id: 1,
-            label: "push_back".to_string(),
-            detail: None,
-            kind: Some(3),
-            documentation: None,
-            insert_text: "push_back".to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: None,
-            replace_range: None,
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        };
-
-        let rust_tab = tab_with_cursor_at_path("main.rs", "", 0);
-        let cpp_tab = tab_with_cursor_at_path("main.cpp", "", 0);
-
-        let rust_insertion =
-            resolve_completion_insertion(&rust_tab, adapter_for_tab(&rust_tab), &item);
-        let cpp_insertion =
-            resolve_completion_insertion(&cpp_tab, adapter_for_tab(&cpp_tab), &item);
-
-        assert_eq!(rust_insertion.text, "push_back");
-        assert_eq!(rust_insertion.cursor, None);
-        assert_eq!(cpp_insertion.text, "push_back()");
-        assert_eq!(cpp_insertion.cursor, Some("push_back(".chars().count()));
-    }
-}
+#[path = "../../../../tests/unit/kernel/store/completion.rs"]
+mod tests;

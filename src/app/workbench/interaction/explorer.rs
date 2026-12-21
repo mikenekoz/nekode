@@ -4,13 +4,17 @@ use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
+use crate::kernel::state::ContextMenuRequest;
 use crate::kernel::Action as KernelAction;
 use crate::models::NodeId;
+use crate::ui::core::id::Id;
 use crate::ui::core::input::{DragPayload, UiEvent};
 use crate::ui::core::runtime::UiRuntimeOutput;
 use crate::ui::core::tree::NodeKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+const SCROLL_STEP: isize = 3;
 
 impl Workbench {
     pub(in super::super) fn handle_explorer_mouse(
@@ -19,239 +23,117 @@ impl Workbench {
         ui_out: &UiRuntimeOutput,
     ) -> EventResult {
         let _scope = perf::scope("input.mouse.explorer");
-        let in_tree = self.explorer.contains(event.column, event.row);
-
-        let is_armed = self.ui_runtime.is_pressed() || self.ui_runtime.capture().is_some();
-        let captured_is_explorer_row = self
-            .ui_runtime
-            .capture()
-            .and_then(|id| self.ui_tree.node(id))
-            .is_some_and(|n| matches!(n.kind, NodeKind::ExplorerRow { .. }));
-
-        if !in_tree && !is_armed {
+        let is_dragging = self.ui_runtime.is_pressed() || self.ui_runtime.capture().is_some();
+        if !is_dragging && !self.explorer.contains(event.column, event.row) {
             return EventResult::Ignored;
         }
 
-        let rows_len = self.store.state().explorer.rows.len();
-
-        match event.kind {
-            MouseEventKind::Down(MouseButton::Left) => EventResult::Consumed,
-            MouseEventKind::Drag(MouseButton::Left) => {
-                let captured_is_explorer_row = self
-                    .ui_runtime
-                    .capture()
-                    .and_then(|id| self.ui_tree.node(id))
-                    .is_some_and(|n| matches!(n.kind, NodeKind::ExplorerRow { .. }));
-
-                if ui_out.needs_redraw || captured_is_explorer_row {
-                    return EventResult::Consumed;
-                }
-
-                EventResult::Ignored
+        let handled = match event.kind {
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right) => true,
+            MouseEventKind::Drag(MouseButton::Left) => is_dragging,
+            MouseEventKind::Up(MouseButton::Left) => self.finish_explorer_click(ui_out),
+            MouseEventKind::Up(MouseButton::Right) => self.open_explorer_menu(ui_out),
+            MouseEventKind::ScrollUp => self.dispatch_kernel(KernelAction::ExplorerScroll {
+                delta: -SCROLL_STEP,
+            }),
+            MouseEventKind::ScrollDown => {
+                self.dispatch_kernel(KernelAction::ExplorerScroll { delta: SCROLL_STEP })
             }
-            MouseEventKind::Up(MouseButton::Left) => {
-                let mut handled = false;
-                for ev in &ui_out.events {
-                    match ev {
-                        UiEvent::Click { id, .. } => {
-                            let Some(node) = self.ui_tree.node(*id) else {
-                                continue;
-                            };
-                            let NodeKind::ExplorerRow { node_id } = node.kind else {
-                                continue;
-                            };
-                            let node_id = NodeId::from_raw(node_id);
+            _ => false,
+        };
+        if handled {
+            EventResult::Consumed
+        } else {
+            EventResult::Ignored
+        }
+    }
 
-                            let Some(row) = self
-                                .store
-                                .state()
-                                .explorer
-                                .rows
-                                .iter()
-                                .position(|r| r.id == node_id)
-                            else {
-                                continue;
-                            };
-                            let _ = self.dispatch_kernel(KernelAction::ExplorerClickRow {
-                                row,
-                                now: Instant::now(),
-                            });
-                            handled = true;
-                        }
-                        UiEvent::Drop {
-                            payload, target, ..
-                        } => {
-                            let Some(target_node) = self.ui_tree.node(*target) else {
-                                continue;
-                            };
-                            let Some(intent) = drop_intent(payload, target_node.kind) else {
-                                continue;
-                            };
+    /// 界面节点 `id` 对应文件树的第几行。
+    fn explorer_row(&self, id: Id) -> Option<usize> {
+        let NodeKind::ExplorerRow { node_id } = self.ui_tree.node(id)?.kind else {
+            return None;
+        };
+        let node_id = NodeId::from_raw(node_id);
+        let mut rows = self.store.state().explorer.rows.iter();
+        rows.position(|row| row.id == node_id)
+    }
 
-                            let DragPayload::ExplorerNode { node_id } = *payload else {
-                                continue;
-                            };
-                            let node_id = NodeId::from_raw(node_id);
-
-                            match intent {
-                                DropIntent::ExplorerToEditorArea { .. } => {
-                                    let Some((path, is_dir)) =
-                                        self.store.state().explorer.path_and_kind_for(node_id)
-                                    else {
-                                        continue;
-                                    };
-                                    if is_dir {
-                                        continue;
-                                    }
-
-                                    let _ = self.dispatch_kernel(KernelAction::RunCommand(
-                                        Command::FocusEditor,
-                                    ));
-                                    let _ = self.dispatch_kernel(KernelAction::OpenPath(path));
-                                    handled = true;
-                                }
-                                DropIntent::ExplorerToExplorerFolder { to_dir_id } => {
-                                    let to_dir_id = NodeId::from_raw(to_dir_id);
-                                    let Some((from_path, from_is_dir)) =
-                                        self.store.state().explorer.path_and_kind_for(node_id)
-                                    else {
-                                        continue;
-                                    };
-
-                                    let Some((to_dir_path, to_is_dir)) =
-                                        self.store.state().explorer.path_and_kind_for(to_dir_id)
-                                    else {
-                                        continue;
-                                    };
-                                    if !to_is_dir {
-                                        continue;
-                                    }
-
-                                    let Some(to) = compute_explorer_move_target(
-                                        from_path.as_path(),
-                                        from_is_dir,
-                                        to_dir_path.as_path(),
-                                    ) else {
-                                        continue;
-                                    };
-
-                                    let _ = self.dispatch_kernel(KernelAction::ExplorerMovePath {
-                                        from: from_path,
-                                        to,
-                                    });
-                                    handled = true;
-                                }
-                                DropIntent::ExplorerToExplorerRow { to_row_id } => {
-                                    let to_row_id = NodeId::from_raw(to_row_id);
-                                    let state = self.store.state();
-                                    let explorer = &state.explorer;
-
-                                    let Some((from_path, from_is_dir)) =
-                                        explorer.path_and_kind_for(node_id)
-                                    else {
-                                        continue;
-                                    };
-
-                                    let Some((to_path, to_is_dir)) =
-                                        explorer.path_and_kind_for(to_row_id)
-                                    else {
-                                        continue;
-                                    };
-
-                                    let to_dir = if to_is_dir {
-                                        to_path.as_path()
-                                    } else {
-                                        to_path.parent().unwrap_or(state.workspace_root.as_path())
-                                    };
-
-                                    let Some(to) = compute_explorer_move_target(
-                                        from_path.as_path(),
-                                        from_is_dir,
-                                        to_dir,
-                                    ) else {
-                                        continue;
-                                    };
-
-                                    let _ = self.dispatch_kernel(KernelAction::ExplorerMovePath {
-                                        from: from_path,
-                                        to,
-                                    });
-                                    handled = true;
-                                }
-                                _ => {}
-                            }
-                        }
-                        UiEvent::DragEnd { .. } => handled = true,
-                        _ => {}
+    fn finish_explorer_click(&mut self, ui_out: &UiRuntimeOutput) -> bool {
+        let mut handled = false;
+        for event in &ui_out.events {
+            match *event {
+                UiEvent::Click { id, .. } => {
+                    if let Some(row) = self.explorer_row(id) {
+                        let now = Instant::now();
+                        self.dispatch_kernel(KernelAction::ExplorerClickRow { row, now });
+                        handled = true;
                     }
                 }
-
-                if handled || ui_out.needs_redraw || captured_is_explorer_row {
-                    return EventResult::Consumed;
-                }
-
-                EventResult::Ignored
+                UiEvent::Drop {
+                    payload, target, ..
+                } => self.drop_explorer_node(payload, target),
+                UiEvent::DragEnd { .. } => handled = true,
+                _ => {}
             }
-            MouseEventKind::Down(MouseButton::Right) => EventResult::Consumed,
-            MouseEventKind::Up(MouseButton::Right) => {
-                let mut handled = false;
-                for ev in &ui_out.events {
-                    let UiEvent::ContextMenu { id, pos } = *ev else {
-                        continue;
-                    };
-
-                    let tree_row = match self.ui_tree.node(id).map(|n| n.kind) {
-                        Some(NodeKind::ExplorerRow { node_id }) => {
-                            let node_id = NodeId::from_raw(node_id);
-                            self.store
-                                .state()
-                                .explorer
-                                .rows
-                                .iter()
-                                .position(|r| r.id == node_id)
-                        }
-                        _ => None,
-                    };
-
-                    let tree_row = tree_row.filter(|row| *row < rows_len);
-                    let _ = self.dispatch_kernel(KernelAction::ContextMenuOpen {
-                        request: crate::kernel::state::ContextMenuRequest::Explorer { tree_row },
-                        x: pos.x,
-                        y: pos.y,
-                    });
-                    handled = true;
-                }
-
-                if handled {
-                    EventResult::Consumed
-                } else {
-                    EventResult::Ignored
-                }
-            }
-            MouseEventKind::ScrollUp => {
-                let _ = self.dispatch_kernel(KernelAction::ExplorerScroll { delta: -3 });
-                EventResult::Consumed
-            }
-            MouseEventKind::ScrollDown => {
-                let _ = self.dispatch_kernel(KernelAction::ExplorerScroll { delta: 3 });
-                EventResult::Consumed
-            }
-            _ => EventResult::Ignored,
         }
+        handled
+    }
+
+    fn drop_explorer_node(&mut self, payload: DragPayload, target: Id) {
+        let explorer = &self.store.state().explorer;
+        let path_of = |node_id| explorer.path_and_kind_for(NodeId::from_raw(node_id));
+        let DragPayload::ExplorerNode { node_id } = payload else {
+            return;
+        };
+        let Some((from, from_is_dir)) = path_of(node_id) else {
+            return;
+        };
+        let target = self.ui_tree.node(target);
+        match target.and_then(|node| drop_intent(payload, node.kind)) {
+            Some(DropIntent::OpenFile { .. }) if !from_is_dir => {
+                self.run_command(Command::FocusEditor);
+                self.dispatch_kernel(KernelAction::OpenPath(from));
+            }
+            Some(DropIntent::MoveFile { node_id }) => {
+                let Some((onto, onto_is_dir)) = path_of(node_id) else {
+                    return;
+                };
+                let to_dir = if onto_is_dir {
+                    Some(onto.as_path())
+                } else {
+                    onto.parent()
+                };
+                if let Some(to) = to_dir.and_then(|dir| move_target(&from, from_is_dir, dir)) {
+                    self.dispatch_kernel(KernelAction::ExplorerMovePath { from, to });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_explorer_menu(&mut self, ui_out: &UiRuntimeOutput) -> bool {
+        let clicked = ui_out.events.iter().find_map(|event| match *event {
+            UiEvent::ContextMenu { id, pos } => Some((id, pos)),
+            _ => None,
+        });
+        let Some((id, pos)) = clicked else {
+            return false;
+        };
+        let tree_row = self.explorer_row(id);
+        self.dispatch_kernel(KernelAction::ContextMenuOpen {
+            request: ContextMenuRequest::Explorer { tree_row },
+            x: pos.x,
+            y: pos.y,
+        })
     }
 }
 
-fn compute_explorer_move_target(
-    from: &Path,
-    from_is_dir: bool,
-    to_dir: &Path,
-) -> Option<std::path::PathBuf> {
-    if from_is_dir && (to_dir == from || to_dir.starts_with(from)) {
+/// 把 `from` 移进 `to_dir` 之后的路径；原地不动，或者要把目录移进它自己里面时没有。
+fn move_target(from: &Path, from_is_dir: bool, to_dir: &Path) -> Option<PathBuf> {
+    if from_is_dir && to_dir.starts_with(from) {
         return None;
     }
-
-    let name = from.file_name()?;
-    let to = to_dir.join(name);
+    let to = to_dir.join(from.file_name()?);
     (to != from).then_some(to)
 }
 

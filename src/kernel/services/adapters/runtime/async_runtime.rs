@@ -2,7 +2,7 @@ use super::message::AppMessage;
 use crate::kernel::editor::ReloadRequest;
 use crate::kernel::editor::TabId;
 use crate::kernel::language::LanguageId;
-use crate::kernel::services::ports::lsp::{line_len_chars, lsp_col_to_char_offset_in_line};
+use crate::kernel::services::ports::lsp::{char_at_position, edits_back_to_front};
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::kernel::services::ports::{
     LspPositionEncoding, LspResourceOp, LspTextEdit, LspWorkspaceFileEdit,
@@ -789,69 +789,12 @@ fn apply_text_edits_to_path(
 }
 
 fn apply_text_edits_to_rope(rope: &mut Rope, edits: &[LspTextEdit], encoding: LspPositionEncoding) {
-    let mut ordered: Vec<&LspTextEdit> = edits.iter().collect();
-    ordered.sort_by(|a, b| {
-        b.range
-            .start
-            .line
-            .cmp(&a.range.start.line)
-            .then_with(|| b.range.start.character.cmp(&a.range.start.character))
-            .then_with(|| b.range.end.line.cmp(&a.range.end.line))
-            .then_with(|| b.range.end.character.cmp(&a.range.end.character))
-    });
-
-    for edit in ordered {
-        let start_byte = lsp_position_to_byte_offset(
-            rope,
-            edit.range.start.line,
-            edit.range.start.character,
-            encoding,
-        );
-        let end_byte = lsp_position_to_byte_offset(
-            rope,
-            edit.range.end.line,
-            edit.range.end.character,
-            encoding,
-        );
-
-        if start_byte == end_byte && edit.new_text.is_empty() {
-            continue;
-        }
-
-        let len_bytes = rope.len_bytes();
-        let start_byte = start_byte.min(len_bytes);
-        let end_byte = end_byte.min(len_bytes);
-
-        let mut start_char = rope.byte_to_char(start_byte);
-        let mut end_char = rope.byte_to_char(end_byte);
-        if start_char > end_char {
-            std::mem::swap(&mut start_char, &mut end_char);
-        }
-
-        rope.remove(start_char..end_char);
-        if !edit.new_text.is_empty() {
-            rope.insert(start_char, &edit.new_text);
-        }
+    for edit in edits_back_to_front(edits) {
+        let start = char_at_position(rope, edit.range.start, encoding);
+        let end = char_at_position(rope, edit.range.end, encoding).max(start);
+        rope.remove(start..end);
+        rope.insert(start, &edit.new_text);
     }
-}
-
-fn lsp_position_to_byte_offset(
-    rope: &Rope,
-    line: u32,
-    column: u32,
-    encoding: LspPositionEncoding,
-) -> usize {
-    if rope.len_chars() == 0 {
-        return 0;
-    }
-
-    let line_index = (line as usize).min(rope.len_lines().saturating_sub(1));
-    let line_slice = rope.line(line_index);
-    let col_chars = lsp_col_to_char_offset_in_line(line_slice, column, encoding);
-    let line_start = rope.line_to_char(line_index);
-    let line_len = line_len_chars(line_slice);
-    let char_offset = (line_start + col_chars.min(line_len)).min(rope.len_chars());
-    rope.char_to_byte(char_offset)
 }
 
 #[cfg(test)]

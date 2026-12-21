@@ -20,10 +20,6 @@ pub(super) fn resolve_renamed_path(
     path
 }
 
-pub(super) fn is_lsp_source_path(path: &Path) -> bool {
-    crate::kernel::lsp_registry::is_lsp_source_path(path)
-}
-
 pub(super) fn find_open_tab(
     editor: &EditorState,
     pane: usize,

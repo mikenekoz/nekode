@@ -1,7 +1,7 @@
-use super::dnd_rules::WORKBENCH_DND_RULES;
+use super::dnd_rules::WorkbenchDragDropRules;
 use super::Workbench;
 use crate::app::EventResult;
-use crate::core::event::{InputEvent, KeyEventKind, MouseEventKind};
+use crate::core::event::{InputEvent, KeyEventKind, MouseEvent, MouseEventKind};
 
 pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
     // 所有按键处理都只关心按下；放行松开事件会让每个键生效两次。
@@ -30,36 +30,45 @@ pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> Eve
 }
 
 fn dispatch_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
-    if matches!(
-        event,
-        InputEvent::Key(_) | InputEvent::Mouse(_) | InputEvent::Paste(_)
-    ) {
-        workbench.record_user_input();
-    }
+    let popup_closed = match event {
+        InputEvent::Key(_) | InputEvent::Mouse(_) | InputEvent::Paste(_) => {
+            workbench.record_user_input()
+        }
+        InputEvent::Resize => return EventResult::Consumed,
+        _ => return EventResult::Ignored,
+    };
 
-    match event {
+    let result = match event {
         InputEvent::Key(key_event) => workbench.handle_key_event(key_event),
         InputEvent::Paste(text) => workbench.handle_paste(text),
-        InputEvent::Mouse(mouse_event) => {
-            let target = workbench.mouse_target(mouse_event);
-            if !workbench.store.state().ui.sidebar_visible {
-                // 拖到一半侧栏被隐藏了，拖拽的来源已经不在。
-                workbench.interaction.sidebar_split_dragging = false;
-                if workbench.ui_runtime.capture().is_some() {
-                    workbench.ui_runtime.reset_pointer_state();
-                }
-            }
-
-            let ui_out =
-                workbench
-                    .ui_runtime
-                    .on_input(event, &workbench.ui_tree, &WORKBENCH_DND_RULES);
-            match workbench.dispatch_mouse(target, mouse_event, &ui_out) {
-                EventResult::Ignored if ui_out.needs_redraw => EventResult::Consumed,
-                result => result,
-            }
-        }
-        InputEvent::Resize => EventResult::Consumed,
+        InputEvent::Mouse(mouse_event) => handle_mouse(workbench, event, mouse_event),
         _ => EventResult::Ignored,
+    };
+    match result {
+        EventResult::Ignored if popup_closed => EventResult::Consumed,
+        result => result,
+    }
+}
+
+fn handle_mouse(
+    workbench: &mut Workbench,
+    event: &InputEvent,
+    mouse_event: &MouseEvent,
+) -> EventResult {
+    let target = workbench.mouse_target(mouse_event);
+    if !workbench.store.state().ui.sidebar_visible {
+        // 拖到一半侧栏被隐藏了，拖拽的来源已经不在。
+        workbench.interaction.sidebar_split_dragging = false;
+        if workbench.ui_runtime.capture().is_some() {
+            workbench.ui_runtime.reset_pointer_state();
+        }
+    }
+
+    let ui_out = workbench
+        .ui_runtime
+        .on_input(event, &workbench.ui_tree, &WorkbenchDragDropRules);
+    match workbench.dispatch_mouse(target, mouse_event, &ui_out) {
+        EventResult::Ignored if ui_out.needs_redraw => EventResult::Consumed,
+        result => result,
     }
 }

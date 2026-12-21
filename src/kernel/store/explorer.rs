@@ -19,14 +19,11 @@ impl super::Store {
                 }
             }
             Action::ExplorerMovePath { from, to } => {
-                let root = self.state.workspace_root.as_path();
                 if self.state.ui.input_dialog.visible
                     || self.state.ui.confirm_dialog.visible
                     || from == to
-                    || from.as_path() == root
-                    || to.as_path() == root
-                    || !from.starts_with(root)
-                    || !to.starts_with(root)
+                    || !self.state.is_workspace_entry(&from)
+                    || !self.state.is_workspace_entry(&to)
                 {
                     return DispatchResult::changed(false);
                 }
@@ -70,20 +67,18 @@ impl super::Store {
 
                 for pane in &mut self.state.editor.panes {
                     for tab in &mut pane.tabs {
-                        let Some(path) = tab.path.as_ref() else {
+                        let path = tab.path.as_deref();
+                        let Some(rest) = path.and_then(|path| path.strip_prefix(&from).ok()) else {
                             continue;
                         };
-                        if path == &from {
-                            tab.set_path(to.clone());
-                            open_paths_changed = true;
-                            continue;
-                        }
-                        if path.starts_with(&from) {
-                            if let Ok(rel) = path.strip_prefix(&from) {
-                                tab.set_path(to.join(rel));
-                                open_paths_changed = true;
-                            }
-                        }
+                        // `join("")` 会多出一个结尾的斜杠。
+                        let renamed = if rest.as_os_str().is_empty() {
+                            to.clone()
+                        } else {
+                            to.join(rest)
+                        };
+                        tab.set_path(renamed);
+                        open_paths_changed = true;
                     }
                 }
 

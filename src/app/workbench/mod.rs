@@ -33,6 +33,7 @@ mod bridge;
 mod dnd_rules;
 mod input;
 mod interaction;
+mod lsp;
 mod mouse;
 mod mouse_tracker;
 mod render;
@@ -82,19 +83,9 @@ struct PendingDefinitionHighlight {
 
 #[derive(Debug, Clone, Copy)]
 struct DefinitionJumpHighlight {
-    pane: usize,
     tab_id: TabId,
     row: usize,
     started_at: Instant,
-}
-
-/// 当前活动标签页。只借用 `store`，调用方可以同时改 `Workbench` 的其他字段。
-fn active_tab(store: &Store) -> Option<&EditorTabState> {
-    let state = store.state();
-    state
-        .editor
-        .pane(state.ui.editor_layout.active_pane)?
-        .active_tab()
 }
 
 fn settings_enabled() -> bool {
@@ -381,11 +372,11 @@ impl Workbench {
     pub fn handle_message(&mut self, msg: AppMessage) {
         match msg {
             AppMessage::DirLoaded { path, entries } => {
-                let _ = self.dispatch_kernel(KernelAction::DirLoaded { path, entries });
+                self.dispatch_kernel(KernelAction::DirLoaded { path, entries });
             }
             AppMessage::DirLoadError { path, error } => {
                 tracing::warn!(path = %path.display(), error = %error, "load_dir failed");
-                let _ = self.dispatch_kernel(KernelAction::DirLoadError { path });
+                self.dispatch_kernel(KernelAction::DirLoadError { path });
             }
             AppMessage::FileLoaded { path, content } => {
                 let pane = self
@@ -397,12 +388,12 @@ impl Workbench {
                     .filter(|p| p.path.as_path() == path.as_path())
                     .map(|p| p.pane)
                     .unwrap_or_else(|| self.active_editor_pane());
-                let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+                self.dispatch_editor(EditorAction::OpenFile {
                     pane,
                     path,
                     content,
-                }));
-                let _ = self.dispatch_kernel(KernelAction::RunCommand(Command::FocusEditor));
+                });
+                self.run_command(Command::FocusEditor);
             }
             AppMessage::FileSaved {
                 pane,
@@ -440,24 +431,24 @@ impl Workbench {
                     }
                 }
 
-                let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::Saved {
+                self.dispatch_editor(EditorAction::Saved {
                     pane,
                     path,
                     success,
                     head,
-                }));
+                });
             }
             AppMessage::FileError { path, error } => {
                 tracing::error!(path = %path.display(), error = %error, "load_file failed");
             }
             AppMessage::PathCreated { path, is_dir } => {
-                let _ = self.dispatch_kernel(KernelAction::ExplorerPathCreated { path, is_dir });
+                self.dispatch_kernel(KernelAction::ExplorerPathCreated { path, is_dir });
             }
             AppMessage::PathDeleted { path } => {
-                let _ = self.dispatch_kernel(KernelAction::ExplorerPathDeleted { path });
+                self.dispatch_kernel(KernelAction::ExplorerPathDeleted { path });
             }
             AppMessage::PathRenamed { from, to } => {
-                let _ = self.dispatch_kernel(KernelAction::ExplorerPathRenamed { from, to });
+                self.dispatch_kernel(KernelAction::ExplorerPathRenamed { from, to });
             }
             AppMessage::FsOpError {
                 op,
@@ -480,39 +471,34 @@ impl Workbench {
                 ),
             },
             AppMessage::FileReloaded { request, content } => {
-                let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::FileReloaded {
-                    content,
-                    request,
-                }));
+                self.dispatch_editor(EditorAction::FileReloaded { content, request });
             }
             AppMessage::SyntaxHighlightsComputed {
                 tab_id,
                 version,
                 patches,
             } => {
-                let _ = self.dispatch_kernel(KernelAction::Editor(
-                    EditorAction::ApplySyntaxHighlightPatches {
-                        tab_id,
-                        version,
-                        patches,
-                    },
-                ));
+                self.dispatch_editor(EditorAction::ApplySyntaxHighlightPatches {
+                    tab_id,
+                    version,
+                    patches,
+                });
             }
         }
     }
 
     #[cfg(feature = "perf")]
     pub fn bench_run_command(&mut self, command: Command) {
-        let _ = self.dispatch_kernel(KernelAction::RunCommand(command));
+        self.run_command(command);
     }
 
     #[cfg(feature = "perf")]
     pub fn bench_open_file(&mut self, pane: usize, path: PathBuf, content: String) {
-        let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+        self.dispatch_editor(EditorAction::OpenFile {
             pane,
             path,
             content,
-        }));
+        });
     }
 
     /// 按终端的实际色彩能力与背景色重新派生配色；`new` 只能根据环境变量猜。
@@ -521,7 +507,7 @@ impl Workbench {
     }
 
     fn active_editor_tab(&self) -> Option<&EditorTabState> {
-        active_tab(&self.store)
+        self.store.state().active_tab()
     }
 
     /// 终端窗口的标题：当前文件与工作区名。
@@ -548,17 +534,9 @@ impl Workbench {
         })
     }
 
-    /// 相对工作区根目录的路径，用于显示。
-    fn relative_label(&self, path: &Path) -> String {
-        path.strip_prefix(&self.store.state().workspace_root)
-            .unwrap_or(path)
-            .display()
-            .to_string()
-    }
-
     /// 换标签页时立刻换大纲；同一文件的编辑由 tick 在停止输入后更新。
     fn sync_outline_tab(&mut self) {
-        let tab = active_tab(&self.store);
+        let tab = self.store.state().active_tab();
         if self.outline.is_other_tab(tab) {
             self.outline.refresh(tab);
         }
@@ -593,15 +571,22 @@ impl Workbench {
         self.store.state().ui.editor_layout.active_pane
     }
 
-    /// 活动标签页是 Markdown 时，保证解析结果是最新的，返回标签页编号。
-    fn refresh_active_markdown(&mut self) -> Option<TabId> {
-        let tab = active_tab(&self.store).filter(|tab| tab.is_markdown())?;
+    /// 活动标签页是 Markdown 时，保证解析结果是最新的。
+    fn refresh_active_markdown(&mut self) {
+        let Some(tab) = self.store.state().active_tab().filter(|t| t.is_markdown()) else {
+            return;
+        };
         let docs = &mut self.render_cache.markdown_docs;
         if docs.get(&tab.id).map(MarkdownDocument::version) != Some(tab.edit_version) {
             let doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version);
             docs.insert(tab.id, doc);
         }
-        Some(tab.id)
+    }
+
+    /// 活动标签页的 Markdown 解析结果；不是 Markdown 时没有。
+    fn active_markdown(&self) -> Option<&MarkdownDocument> {
+        let tab = self.active_editor_tab().filter(|tab| tab.is_markdown())?;
+        self.render_cache.markdown_docs.get(&tab.id)
     }
 
     /// 丢掉已关闭标签页的 Markdown 解析结果。
@@ -610,12 +595,8 @@ impl Workbench {
             return;
         }
 
-        let mut open = FxHashSet::default();
-        for pane in &self.store.state().editor.panes {
-            for tab in &pane.tabs {
-                open.insert(tab.id);
-            }
-        }
+        let panes = &self.store.state().editor.panes;
+        let open: FxHashSet<TabId> = panes.iter().flat_map(|p| &p.tabs).map(|t| t.id).collect();
         self.render_cache
             .markdown_docs
             .retain(|tab_id, _| open.contains(tab_id));

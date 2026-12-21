@@ -3,7 +3,7 @@ use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
-use crate::kernel::{Action as KernelAction, EditorAction};
+use crate::kernel::EditorAction;
 
 const SCROLL_STEP: isize = 3;
 
@@ -62,11 +62,8 @@ impl Workbench {
             .count();
         let byte_offset = rope.line_to_byte(line) + indent;
         let pane = self.active_editor_pane();
-        let _ = self.dispatch_kernel(KernelAction::RunCommand(Command::FocusEditor));
-        let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::GotoByteOffset {
-            pane,
-            byte_offset,
-        }));
+        self.run_command(Command::FocusEditor);
+        self.dispatch_editor(EditorAction::GotoByteOffset { pane, byte_offset });
         true
     }
 }

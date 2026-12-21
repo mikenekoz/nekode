@@ -1,29 +1,18 @@
 use super::*;
-use std::path::PathBuf;
 
-#[test]
-fn compute_explorer_move_target_moves_file_into_dir() {
-    let from = PathBuf::from("/ws/src/main.rs");
-    let to_dir = PathBuf::from("/ws/tests");
-    let to = compute_explorer_move_target(&from, false, &to_dir).unwrap();
-    assert_eq!(to, PathBuf::from("/ws/tests/main.rs"));
+fn target(from: &str, from_is_dir: bool, to_dir: &str) -> Option<PathBuf> {
+    move_target(Path::new(from), from_is_dir, Path::new(to_dir))
 }
 
 #[test]
-fn compute_explorer_move_target_noops_when_dropping_into_same_parent() {
-    let from = PathBuf::from("/ws/tests/main.rs");
-    let to_dir = PathBuf::from("/ws/tests");
-    assert!(compute_explorer_move_target(&from, false, &to_dir).is_none());
+fn moving_keeps_the_file_name() {
+    let moved = target("/ws/src/main.rs", false, "/ws/tests");
+    assert_eq!(moved, Some(PathBuf::from("/ws/tests/main.rs")));
 }
 
 #[test]
-fn compute_explorer_move_target_rejects_moving_dir_into_itself_or_descendant() {
-    let from = PathBuf::from("/ws/foo");
-
-    // Into itself.
-    assert!(compute_explorer_move_target(&from, true, &from).is_none());
-
-    // Into descendant.
-    let to_dir = PathBuf::from("/ws/foo/bar");
-    assert!(compute_explorer_move_target(&from, true, &to_dir).is_none());
+fn moving_nowhere_or_into_itself_does_nothing() {
+    assert_eq!(target("/ws/tests/main.rs", false, "/ws/tests"), None);
+    assert_eq!(target("/ws/foo", true, "/ws/foo"), None);
+    assert_eq!(target("/ws/foo", true, "/ws/foo/bar"), None);
 }

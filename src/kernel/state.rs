@@ -1,4 +1,5 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -7,14 +8,17 @@ use crate::kernel::language::{
     CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord, CompletionResolveState,
     HoverModel, HoverSectionModel, SignatureHelpModel,
 };
+use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{
-    DirEntryInfo, EditorConfig, LspClientKey, LspCodeAction, LspServerCapabilities, LspServerKind,
+    DirEntryInfo, EditorConfig, LspClientKey, LspCodeAction, LspPosition, LspPositionEncoding,
+    LspServerCapabilities, LspServerKind,
 };
 use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
 use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
 
-use super::editor::EditorState;
+use super::editor::{EditorState, EditorTabState};
 use super::effect::Effect;
+use super::lsp_registry::{client_key_for_path, is_lsp_source_path};
 use super::lsp_status::LspServerStatus;
 use super::search::SearchState;
 
@@ -71,8 +75,7 @@ pub enum InputDialogKind {
     },
     LspRename {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspWorkspaceSymbols,
 }
@@ -180,14 +183,12 @@ pub struct CompletionRequestContext {
 pub struct CompletionPopupState {
     pub visible: bool,
     pub all_items: Vec<CompletionRecord>,
-    pub index_by_id: FxHashMap<u64, usize>,
+    /// 匹配当前前缀的候选，指向 `all_items`。
     pub visible_indices: Vec<usize>,
     pub selected: usize,
     pub selection_locked: bool,
-    pub filter_cache_prefix: String,
-    pub filter_cache_indices: Vec<usize>,
-    pub filter_cache_source_len: usize,
-    pub filter_cache_valid: bool,
+    /// `visible_indices` 是按哪个前缀筛出来的；候选换了一批后为空。
+    pub filtered_prefix: Option<String>,
     pub request: Option<CompletionRequestContext>,
     pub pending_request: Option<CompletionRequestContext>,
     pub is_incomplete: bool,
@@ -200,27 +201,8 @@ impl CompletionPopupState {
         self.visible_indices.len()
     }
 
-    pub fn rebuild_index_by_id(&mut self) {
-        self.index_by_id.clear();
-        for (idx, item) in self.all_items.iter().enumerate() {
-            self.index_by_id.insert(item.entry.id, idx);
-        }
-    }
-
-    pub fn index_of_id(&mut self, id: u64) -> Option<usize> {
-        if let Some(idx) = self.index_by_id.get(&id).copied() {
-            if self
-                .all_items
-                .get(idx)
-                .is_some_and(|item| item.entry.id == id)
-            {
-                return Some(idx);
-            }
-        }
-
-        let found = self.all_items.iter().position(|item| item.entry.id == id)?;
-        self.rebuild_index_by_id();
-        Some(found)
+    pub fn index_of_id(&self, id: u64) -> Option<usize> {
+        self.all_items.iter().position(|item| item.entry.id == id)
     }
 
     pub fn visible_record(&self, visible_idx: usize) -> Option<&CompletionRecord> {
@@ -240,29 +222,21 @@ impl CompletionPopupState {
         self.selected_record().map(|record| &record.entry)
     }
 
-    pub fn set_resolve_state(&mut self, id: u64, state: CompletionResolveState) -> bool {
-        let Some(idx) = self.index_of_id(id) else {
-            return false;
-        };
-        let entry = &mut self.all_items[idx].entry;
-        if entry.resolve_state == state {
-            return false;
+    /// 选中项的说明和附带编辑（例如自动 import）还没取过时，去取。
+    pub(in crate::kernel) fn resolve_selected(&mut self) -> Option<Effect> {
+        let visible_idx = self.selected.min(self.visible_len().saturating_sub(1));
+        let item_idx = *self.visible_indices.get(visible_idx)?;
+        let record = self.all_items.get_mut(item_idx)?;
+        if record.entry.resolve_state != CompletionResolveState::Unresolved
+            || self.resolve_inflight == Some(record.entry.id)
+        {
+            return None;
         }
-        entry.resolve_state = state;
-        true
-    }
-
-    pub fn invalidate_filter_cache(&mut self) {
-        self.filter_cache_prefix.clear();
-        self.filter_cache_indices.clear();
-        self.filter_cache_source_len = self.all_items.len();
-        self.filter_cache_valid = false;
-    }
-
-    pub fn reset_filter_cache_if_source_changed(&mut self) {
-        if self.filter_cache_source_len != self.all_items.len() {
-            self.invalidate_filter_cache();
-        }
+        record.entry.resolve_state = CompletionResolveState::Resolving;
+        self.resolve_inflight = Some(record.entry.id);
+        Some(Effect::LspCompletionResolveRequest {
+            item: Box::new(record.raw.clone()),
+        })
     }
 
     pub fn is_active(&self) -> bool {
@@ -290,7 +264,7 @@ pub struct SignatureHelpRequestContext {
     pub version: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HoverPopupState {
     pub session: i32,
     /// 该位置的诊断全文；行尾放不下时在这里看。
@@ -308,12 +282,10 @@ impl HoverPopupState {
             || self.definition_preview.is_some()
     }
 
-    pub fn clear(&mut self) {
-        self.session = 0;
-        self.problems = None;
-        self.model = None;
-        self.implementation_preview = None;
-        self.definition_preview = None;
+    pub fn clear(&mut self) -> bool {
+        let was_active = self.is_active();
+        *self = Self::default();
+        was_active
     }
 
     pub fn display_text(&self) -> Option<String> {
@@ -363,6 +335,12 @@ pub struct SignatureHelpPopupState {
 impl SignatureHelpPopupState {
     pub fn is_active(&self) -> bool {
         self.visible || self.model.is_some() || self.request.is_some()
+    }
+
+    pub fn close(&mut self) -> bool {
+        let was_active = self.is_active();
+        *self = Self::default();
+        was_active
     }
 
     pub fn display_text(&self) -> Option<String> {
@@ -551,6 +529,61 @@ impl AppState {
             locations: ListSelectionState::default(),
             symbols: ListSelectionState::default(),
         }
+    }
+
+    /// 当前标签页；没打开文件时没有。
+    pub fn active_tab(&self) -> Option<&EditorTabState> {
+        self.editor
+            .pane(self.ui.editor_layout.active_pane)?
+            .active_tab()
+    }
+
+    /// `path` 在工作区里面；根目录本身不算。
+    pub fn is_workspace_entry(&self, path: &Path) -> bool {
+        path != self.workspace_root && path.starts_with(&self.workspace_root)
+    }
+
+    /// 给人看的路径：工作区里的省去根目录。
+    pub fn relative_label(&self, path: &Path) -> String {
+        path.strip_prefix(&self.workspace_root)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// `path` 归哪个语言服务器管。
+    pub fn lsp_client_key(&self, path: &Path) -> Option<LspClientKey> {
+        client_key_for_path(&self.workspace_root, path).map(|(_, key)| key)
+    }
+
+    /// 语言服务器还没就绪时没有。
+    pub fn lsp_capabilities(&self, path: &Path) -> Option<&LspServerCapabilities> {
+        self.lsp
+            .server_capabilities
+            .get(&self.lsp_client_key(path)?)
+    }
+
+    pub fn lsp_position_encoding(&self, path: &Path) -> LspPositionEncoding {
+        self.lsp_capabilities(path)
+            .map(|capabilities| capabilities.position_encoding)
+            .unwrap_or_default()
+    }
+
+    /// 在 `pos` 处问悬停说明时要发的位置；服务器不支持，或那里是字符串、注释时没有。
+    pub fn hover_position(&self, tab: &EditorTabState, pos: (usize, usize)) -> Option<LspPosition> {
+        let path = tab
+            .path
+            .as_deref()
+            .filter(|path| is_lsp_source_path(path))?;
+        let char_offset = tab.buffer.pos_to_char(pos);
+        let supported = self.lsp_capabilities(path).is_none_or(|c| c.hover);
+        if !supported || tab.is_in_string_or_comment_at_char(char_offset) {
+            return None;
+        }
+        let encoding = self.lsp_position_encoding(path);
+        Some(position_at_char(tab.buffer.rope(), char_offset, encoding))
     }
 
     pub fn overlay_list(&self, kind: OverlayKind) -> &dyn ListPanel {
@@ -770,8 +803,8 @@ impl ExplorerState {
             return self.toggle_dir(id);
         }
 
-        let path = self.tree.full_path(id);
-        (false, vec![Effect::LoadFile(path)])
+        let open = self.tree.full_path(id).map(Effect::LoadFile);
+        (false, open.into_iter().collect())
     }
 
     pub fn collapse_selected(&mut self) -> bool {
@@ -806,8 +839,8 @@ impl ExplorerState {
             if self.tree.is_dir(node_id) {
                 return self.toggle_dir(node_id);
             }
-            let path = self.tree.full_path(node_id);
-            return (false, vec![Effect::LoadFile(path)]);
+            let open = self.tree.full_path(node_id).map(Effect::LoadFile);
+            return (false, open.into_iter().collect());
         }
 
         self.last_click = Some((now, node_id));
@@ -836,12 +869,12 @@ impl ExplorerState {
     }
 
     pub fn path_and_kind_for(&self, id: NodeId) -> Option<(PathBuf, bool)> {
-        let path = self.tree.full_path_ro(id)?;
+        let path = self.tree.full_path(id)?;
         Some((path, self.tree.is_dir(id)))
     }
 
     pub fn node_id_for_path(&self, path: &Path) -> Option<NodeId> {
-        self.tree.find_node_by_path_ro(path)
+        self.tree.find_node_by_path(path)
     }
 
     pub fn selected_create_parent_dir(&self) -> PathBuf {
@@ -878,36 +911,30 @@ impl ExplorerState {
         let Some(parent_id) = self.tree.find_node_by_path(parent) else {
             return false;
         };
-        if !self.tree.is_dir(parent_id) {
-            return false;
-        }
-
         let kind = if is_dir {
             NodeKind::Dir
         } else {
             NodeKind::File
         };
-        if self
+        let added = self
             .tree
             .insert_child(parent_id, name.to_os_string(), kind)
-            .is_ok()
-        {
+            .is_some();
+        if added {
             self.refresh_rows();
-            return true;
         }
-
-        false
+        added
     }
 
     pub fn apply_path_deleted(&mut self, path: PathBuf) -> bool {
         let Some(id) = self.tree.find_node_by_path(&path) else {
             return false;
         };
-        if self.tree.delete(id).is_ok() {
+        let deleted = self.tree.delete(id);
+        if deleted {
             self.refresh_rows();
-            return true;
         }
-        false
+        deleted
     }
 
     pub fn apply_path_renamed(&mut self, from: PathBuf, to: PathBuf) -> bool {
@@ -920,38 +947,16 @@ impl ExplorerState {
         };
         let is_dir = self.tree.is_dir(id);
 
-        let same_parent = from
-            .parent()
-            .and_then(|a| to.parent().map(|b| a == b))
-            .unwrap_or(false);
-        if same_parent {
-            let Some(name) = to.file_name() else {
-                return false;
-            };
-            if self.tree.rename(id, name.to_os_string()).is_ok() {
+        // 目标原来就在，说明它被覆盖了。
+        if let Some(overwritten) = self.tree.find_node_by_path(&to) {
+            self.tree.delete(overwritten);
+        }
+        let new_parent = to.parent().and_then(|dir| self.tree.find_node_by_path(dir));
+        if let (Some(new_parent), Some(name)) = (new_parent, to.file_name()) {
+            if self.tree.move_to(id, new_parent, name.to_os_string()) {
                 self.refresh_rows();
                 return true;
             }
-            return false;
-        }
-
-        let mut changed = false;
-        if let Some(parent) = to.parent().and_then(|p| self.tree.find_node_by_path(p)) {
-            if self.tree.is_dir(parent) {
-                if self.tree.move_to(id, parent).is_ok() {
-                    changed = true;
-                }
-                if let Some(name) = to.file_name() {
-                    if self.tree.rename(id, name.to_os_string()).is_ok() {
-                        changed = true;
-                    }
-                }
-            }
-        }
-
-        if changed {
-            self.refresh_rows();
-            return true;
         }
 
         let deleted = self.apply_path_deleted(from);
@@ -964,13 +969,16 @@ impl ExplorerState {
             return false;
         };
 
+        let names: FxHashSet<&OsStr> = entries.iter().map(|e| OsStr::new(&e.name)).collect();
+        self.tree
+            .retain_children(node_id, |name| names.contains(name.as_os_str()));
         for entry in entries {
             let kind = if entry.is_dir {
                 NodeKind::Dir
             } else {
                 NodeKind::File
             };
-            let _ = self.tree.insert_child(node_id, entry.name.into(), kind);
+            self.tree.insert_child(node_id, entry.name.into(), kind);
         }
 
         self.tree.set_load_state(node_id, LoadState::Loaded);
@@ -1019,8 +1027,8 @@ impl ExplorerState {
                 self.tree.set_load_state(id, LoadState::Loading);
                 self.tree.expand(id);
                 self.refresh_rows();
-                let path = self.tree.full_path(id);
-                (true, vec![Effect::LoadDir(path)])
+                let load = self.tree.full_path(id).map(Effect::LoadDir);
+                (true, load.into_iter().collect())
             }
             Some(LoadState::Loading) => (false, Vec::new()),
             Some(LoadState::Loaded) | None => {

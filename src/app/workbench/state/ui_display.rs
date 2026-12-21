@@ -1,5 +1,6 @@
 //! 悬浮窗与补全文档的显示状态。纯展示，不含业务决策。
 
+use crate::kernel::services::ports::LspPosition;
 use crate::ui::core::geom::Rect;
 use crate::views::doc::RenderCache as DocRenderCache;
 use std::path::PathBuf;
@@ -12,7 +13,8 @@ pub(in crate::app::workbench) struct UiDisplayState {
 
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct HoverPopupRenderState {
-    pub(in crate::app::workbench) last_request: Option<(PathBuf, u32, u32, u64)>,
+    /// 上次问的是哪里：文件、位置、当时的内容版本。
+    pub(in crate::app::workbench) last_request: Option<(PathBuf, LspPosition, u64)>,
     pub(in crate::app::workbench) last_anchor: Option<(u16, u16)>,
     pub(in crate::app::workbench) target: Option<IdleHoverTarget>,
     pub(in crate::app::workbench) viewport: PopupViewport,

@@ -18,7 +18,7 @@ pub use editor::{
     hit_test_editor_vertical_scrollbar, hit_test_search_bar, hit_test_tab_hover, paint_editor_pane,
     tab_insertion_index, tab_insertion_x, vertical_scrollbar_metrics, EditorPaneLayout,
     EditorPaneRenderOptions, EditorVerticalScrollbarHitResult, SearchBarHitResult, TabHitResult,
-    TransientRowHighlight,
+    TransientRowHighlight, VerticalScrollbarMetrics,
 };
 pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
 pub use severity::{severity_color, severity_icon, single_line};

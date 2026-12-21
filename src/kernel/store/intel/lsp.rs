@@ -1,295 +1,137 @@
-use crate::kernel::editor::TabDiagnostics;
-use crate::kernel::language::HoverSectionModel;
+use crate::kernel::editor::{EditorTabState, TabDiagnostics};
+use crate::kernel::language::adapter::adapter_for_tab;
+use crate::kernel::language::{
+    adapter_for, CompletionContext, CompletionNormalizationSnapshot, HoverSectionModel,
+    LanguageRuntimeContext,
+};
 use crate::kernel::services::ports::lsp::{
-    column_for_chars, line_len_chars, lsp_col_to_char_offset_in_line,
+    char_at_position, edits_back_to_front, position_at_char,
 };
 use crate::kernel::services::ports::{
-    LspClientKey, LspHoverPayload, LspHoverPreviewPayload, LspPosition, LspPositionEncoding,
-    LspRange, LspResourceOp, LspServerCapabilities, LspTextEdit, LspWorkspaceEdit,
-    LspWorkspaceFileEdit,
+    LspClientKey, LspCommand, LspCompletionItem, LspFoldingRange, LspHoverPayload,
+    LspHoverPreviewPayload, LspInlayHint, LspInsertTextFormat, LspPosition, LspPositionEncoding,
+    LspRange, LspResourceOp, LspServerCapabilities, LspServerKind, LspSignatureHelpPayload,
+    LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
-use crate::kernel::state::{CompletionPopupState, EditorTarget, SignatureHelpPopupState};
-use crate::kernel::{Action, EditorAction, Effect, FocusTarget, OverlayKind};
+use crate::kernel::state::{EditorTarget, HoverPopupState};
+use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, OverlayKind};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::util::{
-    find_open_tab, is_lsp_source_path, open_tabs_for_path, resolve_renamed_path,
-};
+use super::super::util::{find_open_tab, open_tabs_for_path, resolve_renamed_path};
 use super::super::DispatchResult;
 use super::completion::{
-    completion_runtime_context, filtered_completion_indices, language_runtime_context,
-    normalize_completion_record, sort_completion_items,
+    filter_completion_items, language_runtime_context, normalize_completion_record,
+    sort_completion_items,
 };
 
-// Test-only counter of `lsp_server_capabilities_for_path` calls (each resolves an
-// `LspClientKey` via a filesystem marker-root walk). Thread-local — like the
-// `SyntaxFacts` descent counter — so the parallel test runner's other tests can't
-// pollute a measured per-keystroke delta. Compiles out entirely in non-test builds.
-#[cfg(test)]
-thread_local! {
-    static LSP_CAPABILITY_LOOKUP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+fn runtime_context<'a>(state: &'a AppState, tab: &'a EditorTabState) -> LanguageRuntimeContext<'a> {
+    language_runtime_context(state, tab, adapter_for_tab(tab).syntax().syntax_facts(tab))
 }
 
-fn normalize_hover_preview_for_active_tab(
-    state: &crate::kernel::AppState,
-    payload: &LspHoverPreviewPayload,
-) -> Option<HoverSectionModel> {
-    if payload.title.trim().is_empty() && payload.blocks.is_empty() {
-        return None;
-    }
-
-    let pane = state.ui.editor_layout.active_pane;
-    let tab = state.editor.pane(pane).and_then(|pane| pane.active_tab())?;
-    let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
-    let runtime = language_runtime_context(state, tab, adapter);
-    let body = adapter.hover_protocol().normalize_hover(
-        &runtime,
+fn hover_preview(state: &AppState, payload: LspHoverPreviewPayload) -> Option<HoverSectionModel> {
+    let tab = state.active_tab()?;
+    let body = adapter_for_tab(tab).hover_protocol().normalize_hover(
+        &runtime_context(state, tab),
         &LspHoverPayload {
-            blocks: payload.blocks.clone(),
+            blocks: payload.blocks,
             range: None,
         },
     )?;
-
     Some(HoverSectionModel {
         title: payload.title.trim().to_string(),
         body,
     })
 }
 
-#[cfg(test)]
-pub(in crate::kernel::store) fn reset_lsp_capability_lookup_perf_counter() {
-    LSP_CAPABILITY_LOOKUP_CALLS.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-pub(in crate::kernel::store) fn lsp_capability_lookup_perf_counter() -> usize {
-    LSP_CAPABILITY_LOOKUP_CALLS.with(|count| count.get())
-}
-
-pub(in crate::kernel::store) fn lsp_position_to_byte_offset(
-    tab: &crate::kernel::editor::EditorTabState,
-    line: u32,
-    column: u32,
-    encoding: LspPositionEncoding,
-) -> usize {
-    let rope = tab.buffer.rope();
-    if rope.len_chars() == 0 {
-        return 0;
-    }
-
-    let line_index = (line as usize).min(rope.len_lines().saturating_sub(1));
-    let line_slice = rope.line(line_index);
-    let col_chars = lsp_col_to_char_offset_in_line(line_slice, column, encoding);
-    let line_start = rope.line_to_char(line_index);
-    let line_len = line_len_chars(line_slice);
-    let char_offset = (line_start + col_chars.min(line_len)).min(rope.len_chars());
-    rope.char_to_byte(char_offset)
-}
-
-pub(in crate::kernel::store) fn lsp_request_target(
-    state: &crate::kernel::AppState,
-) -> Option<(usize, std::path::PathBuf, u32, u32, u64)> {
-    let pane = state.ui.editor_layout.active_pane;
-    let tab = state.editor.pane(pane)?.active_tab()?;
-    let path = tab.path.as_ref()?.clone();
-    if !is_lsp_source_path(&path) {
-        return None;
-    }
-    let encoding = lsp_position_encoding_for_path(state, &path);
-    let (line, column) = lsp_position_from_cursor(tab, encoding);
-    Some((pane, path, line, column, tab.edit_version))
-}
-
-pub(in crate::kernel::store) fn lsp_server_capabilities_for_path<'a>(
-    state: &'a crate::kernel::AppState,
-    path: &Path,
-) -> Option<&'a LspServerCapabilities> {
-    #[cfg(test)]
-    LSP_CAPABILITY_LOOKUP_CALLS.with(|count| count.set(count.get() + 1));
-
-    let key = lsp_client_key_for_path(state, path)?;
-    state.lsp.server_capabilities.get(&key)
-}
-
-pub(in crate::kernel::store) fn lsp_client_key_for_path(
-    state: &crate::kernel::AppState,
-    path: &Path,
-) -> Option<LspClientKey> {
-    crate::kernel::lsp_registry::client_key_for_path(&state.workspace_root, path)
-        .map(|(_, key)| key)
-}
-
-pub(in crate::kernel::store) fn lsp_position_encoding_for_path(
-    state: &crate::kernel::AppState,
-    path: &Path,
-) -> LspPositionEncoding {
-    lsp_server_capabilities_for_path(state, path)
-        .map(|c| c.position_encoding)
-        .unwrap_or(LspPositionEncoding::Utf16)
-}
-
-fn build_inlay_hint_lines_snapshot(
-    hints: &[crate::kernel::services::ports::LspInlayHint],
-    start_line: usize,
-    end_line_exclusive: usize,
-) -> Vec<Vec<String>> {
-    let line_count = end_line_exclusive.saturating_sub(start_line);
-    if line_count == 0 {
-        return Vec::new();
-    }
-
-    let mut counts = vec![0usize; line_count];
-    for hint in hints {
-        let line = hint.position.line as usize;
-        if line < start_line || line >= end_line_exclusive {
-            continue;
-        }
-        counts[line - start_line] = counts[line - start_line].saturating_add(1);
-    }
-
-    let mut per_line = counts
-        .into_iter()
-        .map(Vec::<(u32, String)>::with_capacity)
-        .collect::<Vec<_>>();
-    let mut needs_sort = vec![false; line_count];
-
-    for hint in hints {
-        let line = hint.position.line as usize;
-        if line < start_line || line >= end_line_exclusive {
-            continue;
-        }
-
-        let mut text = String::new();
-        if hint.padding_left {
-            text.push(' ');
-        }
-        text.push_str(hint.label.as_str());
-        if hint.padding_right {
-            text.push(' ');
-        }
-
-        let line_idx = line - start_line;
-        let row = &mut per_line[line_idx];
-        if let Some((prev_col, prev_text)) = row.last() {
-            let out_of_order = *prev_col > hint.position.character
-                || (*prev_col == hint.position.character && prev_text.as_str() > text.as_str());
-            if out_of_order {
-                needs_sort[line_idx] = true;
-            }
-        }
-        row.push((hint.position.character, text));
-    }
-
-    let mut lines = Vec::with_capacity(line_count);
-    for (line_idx, mut row) in per_line.into_iter().enumerate() {
-        if needs_sort[line_idx] && row.len() > 1 {
-            row.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        }
-        lines.push(row.into_iter().map(|(_, text)| text).collect());
-    }
-    lines
-}
-
-pub(in crate::kernel::store) fn lsp_position_encoding(
-    state: &crate::kernel::AppState,
-) -> LspPositionEncoding {
-    let pane = state.ui.editor_layout.active_pane;
-    let Some(tab) = state.editor.pane(pane).and_then(|pane| pane.active_tab()) else {
-        return LspPositionEncoding::Utf16;
-    };
-    let Some(path) = tab.path.as_ref() else {
-        return LspPositionEncoding::Utf16;
-    };
-    lsp_position_encoding_for_path(state, path)
-}
-
-pub(in crate::kernel::store) fn lsp_position_from_cursor(
-    tab: &crate::kernel::editor::EditorTabState,
-    encoding: LspPositionEncoding,
-) -> (u32, u32) {
-    lsp_position_from_buffer_pos(tab, tab.buffer.cursor(), encoding)
-}
-
-pub(in crate::kernel::store) fn lsp_position_from_buffer_pos(
-    tab: &crate::kernel::editor::EditorTabState,
+/// 缓冲区里 `(行, 列)` 处的 LSP 位置。
+pub(in crate::kernel::store) fn tab_position(
+    tab: &EditorTabState,
     pos: (usize, usize),
     encoding: LspPositionEncoding,
-) -> (u32, u32) {
-    let (row, col) = pos;
-    let char_offset = tab.buffer.pos_to_char((row, col));
-    let rope = tab.buffer.rope();
-    let line_start = rope.line_to_char(row);
-    let col_chars = char_offset.saturating_sub(line_start);
-    let line_slice = rope.line(row);
-    let character = column_for_chars(line_slice, col_chars, encoding);
-    (row as u32, character)
-}
-
-pub(in crate::kernel::store) fn lsp_position_from_char_offset(
-    tab: &crate::kernel::editor::EditorTabState,
-    char_offset: usize,
-    encoding: LspPositionEncoding,
 ) -> LspPosition {
-    let rope = tab.buffer.rope();
-    let char_offset = char_offset.min(rope.len_chars());
-    let row = rope.char_to_line(char_offset);
-    let line_start = rope.line_to_char(row);
-    let col_chars = char_offset.saturating_sub(line_start);
-    let line_slice = rope.line(row);
-    let character = column_for_chars(line_slice, col_chars, encoding);
-
-    LspPosition {
-        line: row as u32,
-        character,
-    }
+    position_at_char(tab.buffer.rope(), tab.buffer.pos_to_char(pos), encoding)
 }
 
-pub(in crate::kernel::store) fn lsp_range_for_full_lines(
-    tab: &crate::kernel::editor::EditorTabState,
-    start_line: usize,
-    end_line_exclusive: usize,
+/// 只要屏幕上这几行的 inlay hint。
+pub(in crate::kernel::store) fn inlay_hints_request(
+    tab: &EditorTabState,
+    path: &Path,
     encoding: LspPositionEncoding,
-) -> Option<LspRange> {
-    if start_line >= end_line_exclusive {
-        return None;
-    }
-
-    let total_lines = tab.buffer.len_lines().max(1);
-    let start_line = start_line.min(total_lines.saturating_sub(1));
-    let end_line_exclusive = end_line_exclusive
-        .max(start_line.saturating_add(1))
-        .min(total_lines);
-
-    let start = LspPosition {
-        line: start_line as u32,
-        character: 0,
-    };
-
-    let end = if end_line_exclusive < total_lines {
+) -> Effect {
+    let rope = tab.buffer.rope();
+    let start_line = tab.viewport.line_offset.min(rope.len_lines() - 1);
+    let end_line = start_line + tab.viewport.height.max(1);
+    let end = if end_line < rope.len_lines() {
         LspPosition {
-            line: end_line_exclusive as u32,
+            line: end_line as u32,
             character: 0,
         }
     } else {
-        let rope = tab.buffer.rope();
-        let last_line = total_lines.saturating_sub(1);
-        let line_start = rope.line_to_char(last_line);
-        let slice = rope.line(last_line);
-        let mut len = slice.len_chars();
-        if len > 0 && slice.char(len.saturating_sub(1)) == '\n' {
-            len = len.saturating_sub(1);
-            if len > 0 && slice.char(len.saturating_sub(1)) == '\r' {
-                len = len.saturating_sub(1);
-            }
-        }
-
-        let end_char = (line_start + len).min(rope.len_chars());
-        lsp_position_from_char_offset(tab, end_char, encoding)
+        position_at_char(rope, rope.len_chars(), encoding)
     };
+    Effect::LspInlayHintsRequest {
+        path: path.to_path_buf(),
+        version: tab.edit_version,
+        range: LspRange {
+            start: LspPosition {
+                line: start_line as u32,
+                character: 0,
+            },
+            end,
+        },
+    }
+}
 
-    Some(LspRange { start, end })
+pub(in crate::kernel::store) fn folding_range_request(tab: &EditorTabState, path: &Path) -> Effect {
+    Effect::LspFoldingRangeRequest {
+        path: path.to_path_buf(),
+        version: tab.edit_version,
+    }
+}
+
+/// 标签页刚显示出来时要向服务器要的东西；服务器不支持的不发。
+fn requests_on_show(
+    tab: &EditorTabState,
+    path: &Path,
+    capabilities: &LspServerCapabilities,
+) -> impl Iterator<Item = Effect> {
+    let inlay_hints = capabilities
+        .inlay_hints
+        .then(|| inlay_hints_request(tab, path, capabilities.position_encoding));
+    let folding = capabilities
+        .folding_range
+        .then(|| folding_range_request(tab, path));
+    inlay_hints.into_iter().chain(folding)
+}
+
+/// 按行分组，行内按列排好。
+fn inlay_hint_lines(
+    hints: &[LspInlayHint],
+    start_line: usize,
+    line_count: usize,
+) -> Vec<Vec<String>> {
+    let mut lines = vec![Vec::new(); line_count];
+    for hint in hints {
+        let line = (hint.position.line as usize).checked_sub(start_line);
+        let Some(line) = line.and_then(|line| lines.get_mut(line)) else {
+            continue;
+        };
+        let left = if hint.padding_left { " " } else { "" };
+        let right = if hint.padding_right { " " } else { "" };
+        line.push((
+            hint.position.character,
+            format!("{left}{}{right}", hint.label),
+        ));
+    }
+    lines
+        .into_iter()
+        .map(|mut line| {
+            line.sort();
+            line.into_iter().map(|(_, text)| text).collect()
+        })
+        .collect()
 }
 
 fn end_line_exclusive_from_range(range: &LspRange) -> usize {
@@ -301,57 +143,32 @@ fn end_line_exclusive_from_range(range: &LspRange) -> usize {
     }
 }
 
+/// 值不同才写入，返回是否写了。
+fn update<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    let changed = *slot != value;
+    if changed {
+        *slot = value;
+    }
+    changed
+}
+
 impl super::super::Store {
-    // 文件打开后，按服务器能力排期可选 LSP 请求（inlay / folding）。
     pub(in crate::kernel::store) fn schedule_lsp_requests_for_opened_file(
         &self,
         pane: usize,
         path: &Path,
-        effects: &mut Vec<crate::kernel::Effect>,
+        effects: &mut Vec<Effect>,
     ) {
-        let caps = lsp_server_capabilities_for_path(&self.state, path);
-        let supports_inlay_hints = caps.is_some_and(|c| c.inlay_hints);
-        let supports_folding_range = caps.is_some_and(|c| c.folding_range);
-        if (supports_inlay_hints || supports_folding_range) && is_lsp_source_path(path) {
-            let Some(tab) = self
-                .state
-                .editor
-                .pane(pane)
-                .and_then(|pane_state| pane_state.active_tab())
-            else {
-                return;
-            };
-            let version = tab.edit_version;
-            let encoding = lsp_position_encoding_for_path(&self.state, path);
-
-            if supports_inlay_hints {
-                let total_lines = tab.buffer.len_lines().max(1);
-                let start_line = tab.viewport.line_offset.min(total_lines.saturating_sub(1));
-                let end_line_exclusive = (start_line + tab.viewport.height.max(1)).min(total_lines);
-                if let Some(range) =
-                    lsp_range_for_full_lines(tab, start_line, end_line_exclusive, encoding)
-                {
-                    effects.push(Effect::LspInlayHintsRequest {
-                        path: path.to_path_buf(),
-                        version,
-                        range,
-                    });
-                }
-            }
-
-            if supports_folding_range {
-                effects.push(Effect::LspFoldingRangeRequest {
-                    path: path.to_path_buf(),
-                    version,
-                });
-            }
+        let tab = self.state.editor.pane(pane).and_then(|p| p.active_tab());
+        if let Some((tab, capabilities)) = tab.zip(self.state.lsp_capabilities(path)) {
+            effects.extend(requests_on_show(tab, path, capabilities));
         }
     }
 
     pub(in crate::kernel::store) fn apply_workspace_edit(
         &mut self,
         edit: LspWorkspaceEdit,
-        effects: &mut Vec<crate::kernel::Effect>,
+        effects: &mut Vec<Effect>,
     ) -> bool {
         let LspWorkspaceEdit {
             changes,
@@ -360,10 +177,13 @@ impl super::super::Store {
         let mut pending_file_edits: Vec<LspWorkspaceFileEdit> = Vec::new();
         let mut any_changed = false;
         let mut open_paths_changed = false;
-        let encoding = lsp_position_encoding(&self.state);
+        let encoding = self
+            .active_editor_file_path()
+            .map(|path| self.state.lsp_position_encoding(&path))
+            .unwrap_or_default();
 
-        let mut rename_forward: HashMap<std::path::PathBuf, std::path::PathBuf> = HashMap::new();
-        let mut rename_backward: HashMap<std::path::PathBuf, std::path::PathBuf> = HashMap::new();
+        let mut rename_forward: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut rename_backward: HashMap<PathBuf, PathBuf> = HashMap::new();
         for op in &resource_ops {
             if let LspResourceOp::RenameFile {
                 old_path, new_path, ..
@@ -394,58 +214,32 @@ impl super::super::Store {
                 continue;
             }
 
-            let mut edits: Vec<&LspTextEdit> = file_edit.edits.iter().collect();
-            edits.sort_by(|a, b| {
-                b.range
-                    .start
-                    .line
-                    .cmp(&a.range.start.line)
-                    .then_with(|| b.range.start.character.cmp(&a.range.start.character))
-                    .then_with(|| b.range.end.line.cmp(&a.range.end.line))
-                    .then_with(|| b.range.end.character.cmp(&a.range.end.character))
-            });
-
+            let edits = edits_back_to_front(&file_edit.edits);
             for (pane, tab_index) in targets {
                 for edit in &edits {
-                    let (start_byte, end_byte) = {
-                        let Some(tab) = self
-                            .state
-                            .editor
-                            .pane(pane)
-                            .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                        else {
-                            continue;
-                        };
-
-                        let start = lsp_position_to_byte_offset(
-                            tab,
-                            edit.range.start.line,
-                            edit.range.start.character,
-                            encoding,
-                        );
-                        let end = lsp_position_to_byte_offset(
-                            tab,
-                            edit.range.end.line,
-                            edit.range.end.character,
-                            encoding,
-                        );
-                        (start, end)
+                    let tab = self
+                        .state
+                        .editor
+                        .pane(pane)
+                        .and_then(|pane_state| pane_state.tabs.get(tab_index));
+                    let Some(tab) = tab else {
+                        continue;
                     };
-
+                    let rope = tab.buffer.rope();
+                    let byte_at =
+                        |position| rope.char_to_byte(char_at_position(rope, position, encoding));
                     let (changed, editor_effects) =
                         self.state
                             .editor
                             .dispatch_action(EditorAction::ApplyTextEditToTab {
                                 pane,
                                 tab_index,
-                                start_byte,
-                                end_byte,
+                                start_byte: byte_at(edit.range.start),
+                                end_byte: byte_at(edit.range.end),
                                 text: edit.new_text.clone(),
                             });
                     effects.extend(editor_effects);
-                    if changed {
-                        any_changed = true;
-                    }
+                    any_changed |= changed;
                 }
             }
         }
@@ -474,7 +268,7 @@ impl super::super::Store {
         }
 
         if !resource_ops.is_empty() || !pending_file_edits.is_empty() {
-            effects.push(crate::kernel::Effect::ApplyFileEdits {
+            effects.push(Effect::ApplyFileEdits {
                 position_encoding: encoding,
                 resource_ops,
                 edits: pending_file_edits,
@@ -484,174 +278,68 @@ impl super::super::Store {
         any_changed || open_paths_changed
     }
 
-    fn handle_hover_response(&mut self, session: i32, payload: LspHoverPayload) -> DispatchResult {
-        if session < self.state.ui.hover.session {
-            return DispatchResult::changed(false);
-        }
-
-        let previous_text = self.state.ui.hover.display_text();
-        let next_model = {
-            let pane = self.state.ui.editor_layout.active_pane;
-            self.state
-                .editor
-                .pane(pane)
-                .and_then(|pane| pane.active_tab())
-                .and_then(|tab| {
-                    let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
-                    let runtime = language_runtime_context(&self.state, tab, adapter);
-                    adapter.hover_protocol().normalize_hover(&runtime, &payload)
-                })
-        };
-        let session_changed = session != self.state.ui.hover.session;
-        let model_changed = self.state.ui.hover.model.as_ref() != next_model.as_ref();
-
-        if session_changed {
-            self.state.ui.hover.session = session;
-            self.state.ui.hover.implementation_preview = None;
-            self.state.ui.hover.definition_preview = None;
-        }
-        self.state.ui.hover.model = next_model;
-
-        let updated =
-            session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        DispatchResult::changed(updated)
-    }
-
-    fn handle_hover_implementation_preview(
+    /// 更新悬停浮层。`session` 比当前的旧就丢掉；是新一次悬停则先清掉上一次的内容。
+    fn update_hover(
         &mut self,
         session: i32,
-        payload: LspHoverPreviewPayload,
+        update: impl FnOnce(&mut HoverPopupState),
     ) -> DispatchResult {
-        if session < self.state.ui.hover.session {
+        let hover = &mut self.state.ui.hover;
+        if session < hover.session {
             return DispatchResult::changed(false);
         }
-
-        let previous_text = self.state.ui.hover.display_text();
-        let session_changed = session != self.state.ui.hover.session;
-        let model_changed = session_changed && self.state.ui.hover.model.is_some();
-        if session_changed {
-            self.state.ui.hover.session = session;
-            self.state.ui.hover.model = None;
-            self.state.ui.hover.definition_preview = None;
+        let before = hover.clone();
+        if session != hover.session {
+            *hover = HoverPopupState {
+                session,
+                problems: hover.problems.take(),
+                ..Default::default()
+            };
         }
-        self.state.ui.hover.implementation_preview =
-            normalize_hover_preview_for_active_tab(&self.state, &payload);
-
-        let updated =
-            session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        DispatchResult::changed(updated)
-    }
-
-    fn handle_hover_definition_preview(
-        &mut self,
-        session: i32,
-        payload: LspHoverPreviewPayload,
-    ) -> DispatchResult {
-        if session < self.state.ui.hover.session {
-            return DispatchResult::changed(false);
-        }
-
-        let previous_text = self.state.ui.hover.display_text();
-        let session_changed = session != self.state.ui.hover.session;
-        let model_changed = session_changed && self.state.ui.hover.model.is_some();
-        if session_changed {
-            self.state.ui.hover.session = session;
-            self.state.ui.hover.model = None;
-            self.state.ui.hover.implementation_preview = None;
-        }
-        self.state.ui.hover.definition_preview =
-            normalize_hover_preview_for_active_tab(&self.state, &payload);
-
-        let updated =
-            session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        DispatchResult::changed(updated)
+        update(hover);
+        DispatchResult::changed(*hover != before)
     }
 
     fn handle_server_capabilities(
         &mut self,
-        server: crate::kernel::services::ports::LspServerKind,
-        root: std::path::PathBuf,
+        server: LspServerKind,
+        root: PathBuf,
         capabilities: LspServerCapabilities,
     ) -> DispatchResult {
         let key = LspClientKey { server, root };
-        let changed = match self.state.lsp.server_capabilities.get(&key) {
-            Some(existing) if existing == &capabilities => false,
-            _ => {
-                self.state
-                    .lsp
-                    .server_capabilities
-                    .insert(key.clone(), capabilities);
-                true
-            }
-        };
+        if self.state.lsp.server_capabilities.get(&key) == Some(&capabilities) {
+            return DispatchResult::changed(false);
+        }
+
+        // 等到知道服务器会什么再要，免得初始化期间排进一堆它不支持的请求（pyright 常见）。
         let mut effects = Vec::new();
-        if changed {
-            let Some(caps) = self.state.lsp.server_capabilities.get(&key) else {
-                return DispatchResult {
-                    effects,
-                    state_changed: changed,
-                };
+        for tab in self
+            .state
+            .editor
+            .panes
+            .iter()
+            .filter_map(|pane| pane.active_tab())
+        {
+            let Some(path) = tab.path.as_deref() else {
+                continue;
             };
-
-            // Request optional features once we know server capabilities; this avoids
-            // queuing unsupported requests during initialization (common for pyright).
-            for pane in &self.state.editor.panes {
-                let Some(tab) = pane.active_tab() else {
-                    continue;
-                };
-                let Some(path) = tab.path.as_ref() else {
-                    continue;
-                };
-                if !is_lsp_source_path(path) {
-                    continue;
-                }
-
-                let Some(tab_key) = lsp_client_key_for_path(&self.state, path) else {
-                    continue;
-                };
-                if tab_key != key {
-                    continue;
-                }
-
-                let version = tab.edit_version;
-                let encoding = caps.position_encoding;
-
-                if caps.inlay_hints {
-                    let total_lines = tab.buffer.len_lines().max(1);
-                    let start_line = tab.viewport.line_offset.min(total_lines.saturating_sub(1));
-                    let end_line_exclusive =
-                        (start_line + tab.viewport.height.max(1)).min(total_lines);
-                    if let Some(range) =
-                        lsp_range_for_full_lines(tab, start_line, end_line_exclusive, encoding)
-                    {
-                        effects.push(Effect::LspInlayHintsRequest {
-                            path: path.clone(),
-                            version,
-                            range,
-                        });
-                    }
-                }
-
-                if caps.folding_range {
-                    effects.push(Effect::LspFoldingRangeRequest {
-                        path: path.clone(),
-                        version,
-                    });
-                }
+            if self.state.lsp_client_key(path).as_ref() == Some(&key) {
+                effects.extend(requests_on_show(tab, path, &capabilities));
             }
         }
+        self.state.lsp.server_capabilities.insert(key, capabilities);
         DispatchResult {
             effects,
-            state_changed: changed,
+            state_changed: true,
         }
     }
 
     fn handle_inlay_hints(
         &mut self,
-        path: std::path::PathBuf,
+        path: PathBuf,
         version: u64,
         range: LspRange,
-        hints: Vec<crate::kernel::services::ports::LspInlayHint>,
+        hints: Vec<LspInlayHint>,
     ) -> DispatchResult {
         let start_line = range.start.line as usize;
         let end_line_exclusive = end_line_exclusive_from_range(&range);
@@ -663,7 +351,7 @@ impl super::super::Store {
         let mut changed = false;
         for tab in self.state.editor.tabs_at_mut(&path, version) {
             let lines = snapshot.get_or_insert_with(|| {
-                build_inlay_hint_lines_snapshot(&hints, start_line, end_line_exclusive)
+                inlay_hint_lines(&hints, start_line, end_line_exclusive - start_line)
             });
             changed |=
                 tab.set_inlay_hints_from_slice(version, start_line, end_line_exclusive, lines);
@@ -674,9 +362,9 @@ impl super::super::Store {
 
     fn handle_folding_ranges(
         &mut self,
-        path: std::path::PathBuf,
+        path: PathBuf,
         version: u64,
-        ranges: Vec<crate::kernel::services::ports::LspFoldingRange>,
+        ranges: Vec<LspFoldingRange>,
     ) -> DispatchResult {
         let mut changed = false;
         for tab in self.state.editor.tabs_at_mut(&path, version) {
@@ -688,101 +376,60 @@ impl super::super::Store {
 
     fn handle_completion(
         &mut self,
-        items: Vec<crate::kernel::services::ports::LspCompletionItem>,
+        items: Vec<LspCompletionItem>,
         is_incomplete: bool,
     ) -> DispatchResult {
         let Some(req) = self.state.ui.completion.pending_request.clone() else {
             return DispatchResult::changed(false);
         };
 
-        let Some(tab) = self
+        let tab = self
             .state
             .editor
             .pane(req.pane)
             .and_then(|pane| pane.active_tab())
-        else {
-            let had = self.state.ui.completion.is_active();
-            self.state.ui.completion = CompletionPopupState::default();
-            return DispatchResult::changed(had);
+            .filter(|tab| tab.path.as_ref() == Some(&req.path) && tab.edit_version >= req.version);
+        let Some(tab) = tab else {
+            return DispatchResult::changed(self.state.ui.completion.close());
         };
 
-        let valid = tab.path.as_ref() == Some(&req.path) && tab.edit_version >= req.version;
-
-        if !valid {
-            let had = self.state.ui.completion.is_active();
-            self.state.ui.completion = CompletionPopupState::default();
-            return DispatchResult::changed(had);
-        }
-
-        let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
+        let adapter = adapter_for_tab(tab);
+        let protocol = adapter.completion_protocol();
+        let runtime = runtime_context(&self.state, tab);
         let items = if items.is_empty() {
-            let runtime = completion_runtime_context(&self.state, tab, adapter);
-            adapter
-                .completion_protocol()
-                .fallback_completion_items(&runtime)
+            protocol.fallback_completion_items(&runtime)
         } else {
             items
         };
-
         if items.is_empty() {
-            let had = self.state.ui.completion.is_active();
-            self.state.ui.completion = CompletionPopupState::default();
-            return DispatchResult::changed(had);
+            return DispatchResult::changed(self.state.ui.completion.close());
         }
 
+        let mut all_items = items
+            .into_iter()
+            .map(|raw| normalize_completion_record(&runtime, protocol, raw))
+            .collect::<Vec<_>>();
+        sort_completion_items(&mut all_items, &self.completion_ranker, tab.language());
+
+        // 筛选只看语法，不用再借着整个 `state`。
+        let runtime = LanguageRuntimeContext::new(tab.language(), tab, runtime.syntax);
         self.state.ui.hover.clear();
-        let prev_selected = if self.state.ui.completion.selection_locked {
-            self.state.ui.completion.selected_item().map(|item| item.id)
-        } else {
-            None
-        };
+        let completion = &mut self.state.ui.completion;
+        let selected_id = completion
+            .selected_item()
+            .filter(|_| completion.selection_locked)
+            .map(|item| item.id);
+        completion.all_items = all_items;
+        completion.filtered_prefix = None;
+        filter_completion_items(completion, &runtime, adapter.interaction(), selected_id);
+        completion.request = Some(req);
+        completion.pending_request = None;
+        completion.is_incomplete = is_incomplete;
+        completion.resolve_inflight = None;
+        completion.session_started_at = Some(Instant::now());
 
-        let mut all_items = {
-            let runtime = completion_runtime_context(&self.state, tab, adapter);
-            items
-                .into_iter()
-                .map(|raw| {
-                    normalize_completion_record(&runtime, adapter.completion_protocol(), raw)
-                })
-                .collect::<Vec<_>>()
-        };
-        let language = tab.language();
-        sort_completion_items(&mut all_items, &self.completion_ranker, language);
-        self.state.ui.completion.all_items = all_items;
-        self.state.ui.completion.rebuild_index_by_id();
-        self.state.ui.completion.invalidate_filter_cache();
-        self.state.ui.completion.visible_indices = {
-            let runtime = completion_runtime_context(&self.state, tab, adapter);
-            filtered_completion_indices(
-                &runtime,
-                &self.state.ui.completion.all_items,
-                adapter.interaction(),
-            )
-        };
-        self.state.ui.completion.visible = self.state.ui.completion.visible_len() > 0;
-        self.state.ui.completion.selected = prev_selected
-            .and_then(|id| {
-                self.state
-                    .ui
-                    .completion
-                    .visible_indices
-                    .iter()
-                    .position(|idx| self.state.ui.completion.all_items[*idx].entry.id == id)
-            })
-            .unwrap_or(0)
-            .min(self.state.ui.completion.visible_len().saturating_sub(1));
-        self.state.ui.completion.request = Some(req.clone());
-        self.state.ui.completion.pending_request = None;
-        self.state.ui.completion.is_incomplete = is_incomplete;
-        self.state.ui.completion.resolve_inflight = None;
-        self.state.ui.completion.session_started_at = Some(Instant::now());
-
-        let mut effects = Vec::new();
-        if let Some(record) = self.state.ui.completion.selected_record().cloned() {
-            let _ = self.maybe_request_completion_resolve_for_record(&record, &mut effects);
-        }
         DispatchResult {
-            effects,
+            effects: Vec::from_iter(completion.resolve_selected()),
             state_changed: true,
         }
     }
@@ -794,147 +441,79 @@ impl super::super::Store {
         detail: Option<String>,
         documentation: Option<String>,
         insert_text: Option<String>,
-        insert_text_format: Option<crate::kernel::services::ports::LspInsertTextFormat>,
+        insert_text_format: Option<LspInsertTextFormat>,
         insert_range: Option<LspRange>,
         replace_range: Option<LspRange>,
         additional_text_edits: Vec<LspTextEdit>,
-        command: Option<crate::kernel::services::ports::LspCommand>,
+        command: Option<LspCommand>,
     ) -> DispatchResult {
-        let mut changed = false;
+        let completion = &mut self.state.ui.completion;
+        let was_inflight = completion
+            .resolve_inflight
+            .take_if(|inflight| *inflight == id);
+        let mut changed = was_inflight.is_some();
 
-        if self.state.ui.completion.resolve_inflight == Some(id) {
-            self.state.ui.completion.resolve_inflight = None;
-            changed = true;
+        let Some(idx) = completion.index_of_id(id) else {
+            return DispatchResult::changed(changed);
+        };
+        let item = &mut completion.all_items[idx].raw;
+        let mut item_changed = item.data.take().is_some();
+        if detail.is_some() {
+            item_changed |= update(&mut item.detail, detail);
+        }
+        if documentation.is_some() {
+            item_changed |= update(&mut item.documentation, documentation);
+        }
+        if let Some(text) = insert_text {
+            item_changed |= update(&mut item.insert_text, text);
+        }
+        if let Some(format) = insert_text_format {
+            item_changed |= update(&mut item.insert_text_format, format);
+        }
+        if insert_range.is_some() {
+            item_changed |= update(&mut item.insert_range, insert_range);
+        }
+        if replace_range.is_some() {
+            item_changed |= update(&mut item.replace_range, replace_range);
+        }
+        if item.additional_text_edits.is_empty() {
+            item_changed |= update(&mut item.additional_text_edits, additional_text_edits);
+        }
+        if item.command.is_none() {
+            item_changed |= update(&mut item.command, command);
+        }
+        if !item_changed {
+            return DispatchResult::changed(changed);
         }
 
-        let resolved_index = self.state.ui.completion.index_of_id(id);
-        if let Some(idx) = resolved_index {
-            let mut item_changed = false;
-            {
-                let record = &mut self.state.ui.completion.all_items[idx];
-                let item = &mut record.raw;
-
-                if let Some(detail) = detail.as_ref() {
-                    if item.detail.as_deref() != Some(detail) {
-                        item.detail = Some(detail.clone());
-                        item_changed = true;
-                    }
-                }
-                if let Some(doc) = documentation.as_ref() {
-                    if item.documentation.as_deref() != Some(doc) {
-                        item.documentation = Some(doc.clone());
-                        item_changed = true;
-                    }
-                }
-                if let Some(text) = insert_text.as_ref() {
-                    if item.insert_text != *text {
-                        item.insert_text = text.clone();
-                        item_changed = true;
-                    }
-                }
-                if let Some(format) = insert_text_format {
-                    if item.insert_text_format != format {
-                        item.insert_text_format = format;
-                        item_changed = true;
-                    }
-                }
-                if let Some(range) = insert_range {
-                    let needs_update = item.insert_range.is_none_or(|current| {
-                        current.start.line != range.start.line
-                            || current.start.character != range.start.character
-                            || current.end.line != range.end.line
-                            || current.end.character != range.end.character
-                    });
-                    if needs_update {
-                        item.insert_range = Some(range);
-                        item_changed = true;
-                    }
-                }
-                if let Some(range) = replace_range {
-                    let needs_update = item.replace_range.is_none_or(|current| {
-                        current.start.line != range.start.line
-                            || current.start.character != range.start.character
-                            || current.end.line != range.end.line
-                            || current.end.character != range.end.character
-                    });
-                    if needs_update {
-                        item.replace_range = Some(range);
-                        item_changed = true;
-                    }
-                }
-                if !additional_text_edits.is_empty() && item.additional_text_edits.is_empty() {
-                    item.additional_text_edits = additional_text_edits.clone();
-                    item_changed = true;
-                }
-                if command.is_some() && item.command.is_none() {
-                    item.command = command.clone();
-                    item_changed = true;
-                }
-                if item.data.is_some() {
-                    item.data = None;
-                    item_changed = true;
-                }
+        let raw = item.clone();
+        let request = self.state.ui.completion.request.as_ref();
+        let open_tab = request
+            .and_then(|req| find_open_tab(&self.state.editor, req.pane, &req.path))
+            .and_then(|(pane, index)| self.state.editor.pane(pane)?.tabs.get(index));
+        let entry = match open_tab {
+            Some(tab) => adapter_for_tab(tab)
+                .completion_protocol()
+                .normalize_completion(&CompletionContext::live(
+                    runtime_context(&self.state, tab),
+                    &raw,
+                )),
+            None => {
+                let snapshot = request
+                    .map(|req| req.normalization.clone())
+                    .unwrap_or_else(|| CompletionNormalizationSnapshot::detached(None));
+                adapter_for(snapshot.language)
+                    .completion_protocol()
+                    .normalize_completion(&CompletionContext::snapshot(snapshot, &raw))
             }
-
-            if item_changed {
-                let request = self.state.ui.completion.request.clone();
-                let raw = self.state.ui.completion.all_items[idx].raw.clone();
-                let next_entry = self
-                    .state
-                    .ui
-                    .completion
-                    .request
-                    .as_ref()
-                    .and_then(|req| find_open_tab(&self.state.editor, req.pane, &req.path))
-                    .and_then(|(pane, tab_index)| {
-                        self.state
-                            .editor
-                            .panes
-                            .get(pane)
-                            .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                    })
-                    .map(|tab| {
-                        let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
-                        let runtime = completion_runtime_context(&self.state, tab, adapter);
-                        adapter.completion_protocol().normalize_completion(
-                            &crate::kernel::language::CompletionContext::live(runtime, &raw),
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        let snapshot = request
-                            .as_ref()
-                            .map(|req| req.normalization.clone())
-                            .unwrap_or_else(|| {
-                                crate::kernel::language::CompletionNormalizationSnapshot::detached(
-                                    None,
-                                )
-                            });
-                        let adapter = crate::kernel::language::adapter_for(snapshot.language);
-                        adapter.completion_protocol().normalize_completion(
-                            &crate::kernel::language::CompletionContext::snapshot(snapshot, &raw),
-                        )
-                    });
-                self.state.ui.completion.all_items[idx].entry = next_entry;
-                if self
-                    .state
-                    .ui
-                    .completion
-                    .visible_indices
-                    .binary_search(&idx)
-                    .is_ok()
-                {
-                    changed = true;
-                }
-            }
-        }
-
+        };
+        let completion = &mut self.state.ui.completion;
+        completion.all_items[idx].entry = entry;
+        changed |= completion.visible_indices.contains(&idx);
         DispatchResult::changed(changed)
     }
 
-    fn handle_signature_help(
-        &mut self,
-        payload: crate::kernel::services::ports::LspSignatureHelpPayload,
-    ) -> DispatchResult {
+    fn handle_signature_help(&mut self, payload: LspSignatureHelpPayload) -> DispatchResult {
         let Some(req) = self.state.ui.signature_help.request.clone() else {
             return DispatchResult::changed(false);
         };
@@ -946,25 +525,18 @@ impl super::super::Store {
             .and_then(|pane| pane.active_tab())
             .filter(|tab| tab.path.as_ref() == Some(&req.path) && tab.edit_version >= req.version)
             .and_then(|tab| {
-                let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
-                let runtime = language_runtime_context(&self.state, tab, adapter);
-                adapter
+                adapter_for_tab(tab)
                     .signature_help_protocol()
-                    .normalize_signature_help(&runtime, &payload)
+                    .normalize_signature_help(&runtime_context(&self.state, tab), &payload)
             });
 
         let Some(next_model) = next_model else {
-            let had = self.state.ui.signature_help.is_active();
-            self.state.ui.signature_help = SignatureHelpPopupState::default();
-            return DispatchResult::changed(had);
+            return DispatchResult::changed(self.state.ui.signature_help.close());
         };
 
-        let previous_text = self.state.ui.signature_help.display_text();
-        let changed = !self.state.ui.signature_help.visible
-            || self.state.ui.signature_help.model.as_ref() != Some(&next_model);
-        self.state.ui.signature_help.visible = true;
-        self.state.ui.signature_help.model = Some(next_model);
-        let changed = changed || previous_text != self.state.ui.signature_help.display_text();
+        let popup = &mut self.state.ui.signature_help;
+        let mut changed = update(&mut popup.visible, true);
+        changed |= update(&mut popup.model, Some(next_model));
         DispatchResult::changed(changed)
     }
 
@@ -994,7 +566,7 @@ impl super::super::Store {
         if !is_open {
             return false;
         }
-        let encoding = lsp_position_encoding_for_path(&self.state, path);
+        let encoding = self.state.lsp_position_encoding(path);
         let problems = self.state.problems.for_path(path);
         let mut changed = false;
         for tab in self
@@ -1013,30 +585,20 @@ impl super::super::Store {
     }
 
     pub(in crate::kernel::store) fn hover_problems_at(&mut self, char_offset: usize) -> bool {
-        let pane = self.state.ui.editor_layout.active_pane;
         let problems = self
             .state
-            .editor
-            .pane(pane)
-            .and_then(|pane| pane.active_tab())
+            .active_tab()
             .and_then(|tab| tab.diagnostics().text_at(char_offset));
-        let changed = self.state.ui.hover.problems != problems;
-        self.state.ui.hover.problems = problems;
-        changed
+        update(&mut self.state.ui.hover.problems, problems)
     }
 
     pub(in crate::kernel::store) fn go_to_problem(&mut self, forward: bool) -> DispatchResult {
         let pane = self.state.ui.editor_layout.active_pane;
-        let target = self
-            .state
-            .editor
-            .pane(pane)
-            .and_then(|pane| pane.active_tab())
-            .and_then(|tab| {
-                let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
-                let problem = tab.diagnostics().next_from(cursor, forward)?;
-                Some(tab.buffer.rope().char_to_byte(problem.start))
-            });
+        let target = self.state.active_tab().and_then(|tab| {
+            let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
+            let problem = tab.diagnostics().next_from(cursor, forward)?;
+            Some(tab.buffer.rope().char_to_byte(problem.start))
+        });
         let Some(byte_offset) = target else {
             return DispatchResult::changed(false);
         };
@@ -1062,19 +624,22 @@ impl super::super::Store {
             Action::HoverProblemsAt { char_offset } => {
                 DispatchResult::changed(self.hover_problems_at(char_offset))
             }
-            Action::LspHoverClear => {
-                let had = self.state.ui.hover.is_active();
-                self.state.ui.hover.clear();
-                DispatchResult::changed(had)
-            }
+            Action::LspHoverClear => DispatchResult::changed(self.state.ui.hover.clear()),
             Action::LspHoverResponse { session, payload } => {
-                self.handle_hover_response(session, payload)
+                let model = self.state.active_tab().and_then(|tab| {
+                    adapter_for_tab(tab)
+                        .hover_protocol()
+                        .normalize_hover(&runtime_context(&self.state, tab), &payload)
+                });
+                self.update_hover(session, |hover| hover.model = model)
             }
             Action::LspHoverImplementationPreview { session, payload } => {
-                self.handle_hover_implementation_preview(session, payload)
+                let preview = hover_preview(&self.state, payload);
+                self.update_hover(session, |hover| hover.implementation_preview = preview)
             }
             Action::LspHoverDefinitionPreview { session, payload } => {
-                self.handle_hover_definition_preview(session, payload)
+                let preview = hover_preview(&self.state, payload);
+                self.update_hover(session, |hover| hover.definition_preview = preview)
             }
             Action::LspDefinition { path, line, column } => {
                 self.open_location(path, EditorTarget::Lsp { line, column })

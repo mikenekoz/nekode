@@ -141,136 +141,69 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     backend.set_cursor(cursor.map(|(x, y)| Pos::new(x, y)));
 }
 
+/// 拖动时：指针旁边显示拖的是什么，松手会落在哪里也标出来。
 fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: Rect) {
-    let Some(payload) = workbench.ui_runtime.drag_payload() else {
+    let Some(&payload) = workbench.ui_runtime.drag_payload() else {
         return;
     };
-
+    let Some(pointer) = workbench.ui_runtime.last_pos() else {
+        return;
+    };
+    let theme = &workbench.theme.core;
     let mut painter = Painter::new();
-
-    if let Some(pos) = workbench.ui_runtime.last_pos() {
-        let label = match payload {
-            DragPayload::Tab { tab_id } => workbench
-                .store
-                .state()
-                .editor
-                .panes
-                .iter()
-                .flat_map(|pane| &pane.tabs)
-                .find(|tab| tab.id == TabId::new(*tab_id))
-                .map(|tab| tab.title.clone()),
-            DragPayload::ExplorerNode { node_id } => {
-                let node_id = NodeId::from_raw(*node_id);
-                workbench
-                    .store
-                    .state()
-                    .explorer
-                    .path_and_kind_for(node_id)
-                    .map(|(path, is_dir)| {
-                        let name = path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| path.to_string_lossy().to_string());
-                        let suffix = if is_dir { "/" } else { "" };
-                        format!("{name}{suffix}")
-                    })
-            }
-        };
-
-        if let Some(label) = label {
-            paint_drag_chip(
-                &mut painter,
-                area,
-                pos,
-                label.as_str(),
-                &workbench.theme.core,
-            );
-        }
+    if let Some(label) = drag_label(workbench, payload) {
+        paint_drag_chip(&mut painter, area, pointer, &label, theme);
     }
 
-    let Some(over) = workbench.ui_runtime.drag_over() else {
-        if painter.cmds().is_empty() {
-            return;
+    let over = workbench.ui_runtime.drag_over();
+    let target = over.and_then(|id| workbench.ui_tree.node(id));
+    let intent = target.and_then(|node| drop_intent(payload, node.kind));
+    let highlight = UiStyle::default()
+        .bg(theme.palette_selected_bg)
+        .fg(theme.palette_selected_fg);
+    match (intent, target, workbench.editor_pane_layout()) {
+        (Some(DropIntent::MoveFile { .. }), Some(target), _) => {
+            painter.style_rect(target.rect, highlight);
         }
-        backend.draw(area, painter.cmds());
-        return;
-    };
-    let Some(target) = workbench.ui_tree.node(over) else {
-        if painter.cmds().is_empty() {
-            return;
+        // 只染标签栏，不盖住正文。
+        (Some(DropIntent::OpenFile { .. }), _, Some(layout)) => {
+            painter.style_rect(layout.tab_area, highlight);
         }
-        backend.draw(area, painter.cmds());
-        return;
-    };
-
-    if let Some(intent) = drop_intent(payload, target.kind) {
-        match intent {
-            DropIntent::TabToTabBar { to_pane: pane } => {
-                if let Some(pos) = workbench.ui_runtime.last_pos() {
-                    if let Some(pane_state) = workbench.store.state().editor.pane(pane) {
-                        if let Some(to_area) = workbench.frame_layout.editor_area {
-                            let config = &workbench.store.state().editor.config;
-                            let layout = compute_editor_pane_layout(to_area, pane_state, config);
-                            let hovered_to = workbench
-                                .store
-                                .state()
-                                .ui
-                                .hovered_tab
-                                .filter(|(hp, _)| *hp == pane)
-                                .map(|(_, i)| i);
-                            if let Some(insertion_index) =
-                                tab_insertion_index(&layout, pane_state, pos.x, pos.y, hovered_to)
-                            {
-                                if let Some(x) = tab_insertion_x(
-                                    &layout,
-                                    pane_state,
-                                    hovered_to,
-                                    insertion_index,
-                                ) {
-                                    let marker_style = UiStyle::default()
-                                        .bg(workbench.theme.core.focus_border)
-                                        .fg(workbench.theme.core.palette_fg);
-                                    painter.style_rect(
-                                        Rect::new(x, layout.tab_area.y, 1, 1),
-                                        marker_style,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            DropIntent::ExplorerToExplorerFolder { .. }
-            | DropIntent::ExplorerToExplorerRow { .. } => {
-                let highlight = UiStyle::default()
-                    .bg(workbench.theme.core.palette_selected_bg)
-                    .fg(workbench.theme.core.palette_selected_fg);
-                painter.style_rect(target.rect, highlight);
-            }
-            DropIntent::ExplorerToEditorArea { pane } => {
-                if let Some(pane_state) = workbench.store.state().editor.pane(pane) {
-                    if let Some(to_area) = workbench.frame_layout.editor_area {
-                        let config = &workbench.store.state().editor.config;
-                        let layout = compute_editor_pane_layout(to_area, pane_state, config);
-
-                        // Keep the preview subtle: tint only the tab row so we don't override editor content.
-                        let rect = layout.tab_area;
-                        if !rect.is_empty() {
-                            let highlight = UiStyle::default()
-                                .bg(workbench.theme.core.palette_selected_bg)
-                                .fg(workbench.theme.core.palette_selected_fg);
-                            painter.style_rect(rect, highlight);
-                        }
-                    }
-                }
+        (Some(DropIntent::MoveTab { to_pane }), _, Some(layout)) => {
+            let hovered = workbench.hovered_tab_index();
+            let pane = workbench.store.state().editor.pane(to_pane);
+            let marker_x = pane.and_then(|pane| {
+                let index = tab_insertion_index(&layout, pane, pointer.x, pointer.y, hovered)?;
+                tab_insertion_x(&layout, pane, hovered, index)
+            });
+            if let Some(x) = marker_x {
+                let marker = UiStyle::default()
+                    .bg(theme.focus_border)
+                    .fg(theme.palette_fg);
+                painter.style_rect(Rect::new(x, layout.tab_area.y, 1, 1), marker);
             }
         }
-    }
-
-    if painter.cmds().is_empty() {
-        return;
+        _ => {}
     }
     backend.draw(area, painter.cmds());
+}
+
+fn drag_label(workbench: &Workbench, payload: DragPayload) -> Option<String> {
+    let state = workbench.store.state();
+    match payload {
+        DragPayload::Tab { tab_id } => {
+            let mut tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+            let tab = tabs.find(|tab| tab.id == TabId::new(tab_id))?;
+            Some(tab.title.clone())
+        }
+        DragPayload::ExplorerNode { node_id } => {
+            let node_id = NodeId::from_raw(node_id);
+            let (path, is_dir) = state.explorer.path_and_kind_for(node_id)?;
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let suffix = if is_dir { "/" } else { "" };
+            Some(format!("{}{suffix}", name.to_string_lossy()))
+        }
+    }
 }
 
 fn paint_drag_chip(painter: &mut Painter, screen: Rect, mouse: Pos, label: &str, theme: &Theme) {

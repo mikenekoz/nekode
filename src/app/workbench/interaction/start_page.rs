@@ -21,7 +21,7 @@ impl Workbench {
             Some(StartAction::Run(command)) => KernelAction::RunCommand(command),
             None => return EventResult::Ignored,
         };
-        let _ = self.dispatch_kernel(action);
+        self.dispatch_kernel(action);
         EventResult::Consumed
     }
 
@@ -39,7 +39,7 @@ impl Workbench {
         let Some(path) = file.map(|file| self.recent_files.absolute(file)) else {
             return false;
         };
-        let _ = self.dispatch_kernel(KernelAction::OpenPath(path));
+        self.dispatch_kernel(KernelAction::OpenPath(path));
         true
     }
 }

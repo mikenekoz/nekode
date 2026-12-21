@@ -3,8 +3,8 @@
 //! 语言服务器往往要等保存或停顿之后才重新发布诊断，这期间文字已经变了。所以位置按字符
 //! 偏移保存，每次编辑都跟着文字移动，标记始终贴着原来那段代码。
 
-use crate::kernel::services::ports::lsp::lsp_col_to_char_offset_in_line;
-use crate::kernel::services::ports::LspPositionEncoding;
+use crate::kernel::services::ports::lsp::char_at_position;
+use crate::kernel::services::ports::{LspPosition, LspPositionEncoding};
 use crate::kernel::{ProblemItem, ProblemSeverity};
 use crate::models::OpKind;
 use ropey::Rope;
@@ -135,12 +135,8 @@ impl TabDiagnostics {
     }
 }
 
-fn char_offset(rope: &Rope, line: u32, col: u32, encoding: LspPositionEncoding) -> usize {
-    let line = line as usize;
-    if line >= rope.len_lines() {
-        return rope.len_chars();
-    }
-    rope.line_to_char(line) + lsp_col_to_char_offset_in_line(rope.line(line), col, encoding)
+fn char_offset(rope: &Rope, line: u32, character: u32, encoding: LspPositionEncoding) -> usize {
+    char_at_position(rope, LspPosition { line, character }, encoding)
 }
 
 /// 服务器可能给出空范围（例如“这里缺分号”），扩成一个字符才看得见。

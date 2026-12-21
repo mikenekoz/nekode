@@ -1,55 +1,36 @@
-use crate::core::{perf, Command};
+use crate::core::{perf, text_input, Command};
 use crate::kernel::editor::ReloadCause;
+use crate::kernel::language::{
+    adapter::{adapter_for_tab, SyntaxFacts},
+    CompletionNormalizationSnapshot, LanguageId, LanguageRuntimeContext,
+};
+use crate::kernel::services::ports::lsp::char_at_position;
+use crate::kernel::services::ports::{LspCompletionTriggerContext, LspPosition};
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use crate::kernel::services::ports::{LspCompletionItem, LspPositionEncoding};
+use super::palette;
+use super::state::{
+    CommandLineState, CompletionRequestContext, EditorTarget, InputDialogState,
+    PendingEditorNavigation,
+};
+use super::{Action, AppState, EditorAction, Effect, FocusTarget, InputDialogKind, OverlayKind};
 
+mod completion;
+mod confirm_dialog;
+mod context_menu;
+mod editor_command;
+mod explorer;
+mod explorer_command;
+mod input_dialog;
 pub(crate) mod intel;
+mod lsp_command;
+mod search;
+mod search_command;
 mod util;
 
-#[path = "reducers/completion.rs"]
-mod completion;
-#[path = "reducers/confirm_dialog.rs"]
-mod confirm_dialog;
-#[path = "reducers/context_menu.rs"]
-mod context_menu;
-#[path = "reducers/editor_command.rs"]
-mod editor_command;
-#[path = "reducers/explorer.rs"]
-mod explorer;
-#[path = "reducers/explorer_command.rs"]
-mod explorer_command;
-#[path = "reducers/input_dialog.rs"]
-mod input_dialog;
-#[path = "reducers/lsp_command.rs"]
-mod lsp_command;
-#[path = "reducers/search.rs"]
-mod search;
-#[path = "reducers/search_command.rs"]
-mod search_command;
-
-#[cfg(test)]
-use intel::completion::{apply_completion_insertion_cursor, CompletionInsertion};
-use intel::completion::{
-    completion_runtime_context, language_runtime_context_with_syntax,
-    should_close_completion_on_editor_action,
-};
+use intel::completion::{language_runtime_context, should_close_completion_on_editor_action};
 pub use intel::completion_rank::CompletionRanker;
-
-#[cfg(test)]
-use intel::lsp::lsp_range_for_full_lines;
-use intel::lsp::{lsp_position_encoding_for_path, lsp_position_to_byte_offset};
 use util::find_open_tab;
-
-use super::state::{EditorTarget, PendingEditorNavigation};
-#[cfg(test)]
-use super::InputDialogKind;
-use super::{Action, AppState, EditorAction, Effect, FocusTarget, OverlayKind};
-use crate::kernel::language::{
-    adapter::adapter_for_tab, adapter::SyntaxFacts, adapter_for, CompletionRecord,
-    CompletionResolveState,
-};
 
 /// 一次派发的结果：要执行的副作用，以及状态有没有变。
 pub struct DispatchResult {
@@ -63,6 +44,21 @@ impl DispatchResult {
         Self {
             effects: Vec::new(),
             state_changed,
+        }
+    }
+}
+
+impl From<Effect> for DispatchResult {
+    fn from(effect: Effect) -> Self {
+        Some(effect).into()
+    }
+}
+
+impl From<Option<Effect>> for DispatchResult {
+    fn from(effect: Option<Effect>) -> Self {
+        Self {
+            effects: Vec::from_iter(effect),
+            state_changed: false,
         }
     }
 }
@@ -229,10 +225,15 @@ impl Store {
         let byte_offset = match target {
             EditorTarget::ByteOffset(offset) => offset,
             EditorTarget::Lsp { line, column } => {
-                let encoding = lsp_position_encoding_for_path(&self.state, path);
+                let encoding = self.state.lsp_position_encoding(path);
+                let position = LspPosition {
+                    line,
+                    character: column,
+                };
                 let tab = self.state.editor.pane(pane).and_then(|p| p.active_tab());
                 tab.map_or(0, |tab| {
-                    lsp_position_to_byte_offset(tab, line, column, encoding)
+                    let rope = tab.buffer.rope();
+                    rope.char_to_byte(char_at_position(rope, position, encoding))
                 })
             }
         };
@@ -251,75 +252,57 @@ impl Store {
         changed
     }
 
-    fn active_tab_adapter(&self) -> &'static dyn crate::kernel::language::LanguageAdapter {
-        let lang = self
-            .state
-            .editor
-            .pane(self.state.ui.editor_layout.active_pane)
-            .and_then(|p| p.active_tab())
-            .and_then(|t| t.language());
-        adapter_for(lang)
-    }
-
-    fn completion_request_context(
-        &self,
-        pane: usize,
-        path: std::path::PathBuf,
-        version: u64,
+    /// 记下这次补全请求；结果回来时据此判断是否还适用。
+    fn request_completion(
+        &mut self,
+        target: lsp_command::LspTarget,
+        trigger: LspCompletionTriggerContext,
         syntax: Option<SyntaxFacts>,
-    ) -> super::state::CompletionRequestContext {
+    ) -> Effect {
         let normalization = self
             .state
-            .editor
-            .pane(pane)
-            .and_then(|pane_state| pane_state.active_tab())
+            .active_tab()
             .map(|tab| {
-                let adapter = adapter_for_tab(tab);
-                // Reuse the caller's per-keystroke `SyntaxFacts` when provided;
-                // otherwise descend the syntax tree once here.
-                let syntax = syntax.unwrap_or_else(|| adapter.syntax().syntax_facts(tab));
-                language_runtime_context_with_syntax(&self.state, tab, adapter, syntax)
-                    .completion_snapshot()
+                let syntax =
+                    syntax.unwrap_or_else(|| adapter_for_tab(tab).syntax().syntax_facts(tab));
+                language_runtime_context(&self.state, tab, syntax).completion_snapshot()
             })
             .unwrap_or_else(|| {
-                crate::kernel::language::CompletionNormalizationSnapshot::detached(
-                    crate::kernel::language::LanguageId::from_path(path.as_path()),
-                )
+                CompletionNormalizationSnapshot::detached(LanguageId::from_path(&target.path))
             });
-
-        super::state::CompletionRequestContext {
-            pane,
-            path,
-            version,
+        self.state.ui.completion.pending_request = Some(CompletionRequestContext {
+            pane: target.pane,
+            path: target.path.clone(),
+            version: target.version,
             normalization,
+        });
+        Effect::LspCompletionRequest {
+            path: target.path,
+            position: target.position,
+            trigger,
         }
     }
 
-    fn maybe_request_completion_resolve_for_record(
+    /// 弹出输入框；已经有一个时不动它。
+    fn open_input_dialog(
         &mut self,
-        record: &CompletionRecord,
-        effects: &mut Vec<Effect>,
-    ) -> bool {
-        if !matches!(
-            record.entry.resolve_state,
-            CompletionResolveState::Unresolved
-        ) {
-            return false;
+        title: &str,
+        value: String,
+        kind: InputDialogKind,
+    ) -> DispatchResult {
+        let dialog = &mut self.state.ui.input_dialog;
+        if dialog.visible {
+            return DispatchResult::changed(false);
         }
-        if self.state.ui.completion.resolve_inflight == Some(record.entry.id) {
-            return false;
-        }
-
-        self.state.ui.completion.resolve_inflight = Some(record.entry.id);
-        let _ = self
-            .state
-            .ui
-            .completion
-            .set_resolve_state(record.entry.id, CompletionResolveState::Resolving);
-        effects.push(Effect::LspCompletionResolveRequest {
-            item: Box::new(record.raw.clone()),
-        });
-        true
+        *dialog = InputDialogState {
+            visible: true,
+            title: title.to_string(),
+            cursor: value.len(),
+            value,
+            error: None,
+            kind: Some(kind),
+        };
+        DispatchResult::changed(true)
     }
 
     pub fn state(&self) -> &AppState {
@@ -351,39 +334,41 @@ impl Store {
         }
     }
 
+    fn command_closes_completion(&self, cmd: &Command) -> bool {
+        if !self.state.ui.completion.is_active() {
+            return false;
+        }
+        self.state.active_tab().is_none_or(|tab| {
+            let adapter = adapter_for_tab(tab);
+            let syntax = adapter.syntax().syntax_facts(tab);
+            adapter.interaction().should_close_on_command(
+                cmd,
+                &LanguageRuntimeContext::new(tab.language(), tab, syntax),
+            )
+        })
+    }
+
+    /// 光标离开参数列表后收起签名提示。
     fn reconcile_signature_help_visibility(&mut self) -> bool {
         if !self.state.ui.signature_help.is_active() {
             return false;
         }
-
-        let keep_open = self
-            .state
-            .editor
-            .pane(self.state.ui.editor_layout.active_pane)
-            .and_then(|pane| pane.active_tab())
-            .is_some_and(|tab| {
-                let adapter = adapter_for_tab(tab);
-                let runtime = completion_runtime_context(&self.state, tab, adapter);
-                adapter
-                    .interaction()
-                    .signature_help_should_keep_open(&runtime)
-            });
-
-        if keep_open {
-            return false;
-        }
-
-        self.state.ui.signature_help = super::state::SignatureHelpPopupState::default();
-        true
+        let keep_open = self.state.active_tab().is_some_and(|tab| {
+            let adapter = adapter_for_tab(tab);
+            let syntax = adapter.syntax().syntax_facts(tab);
+            adapter
+                .interaction()
+                .signature_help_should_keep_open(&LanguageRuntimeContext::new(
+                    tab.language(),
+                    tab,
+                    syntax,
+                ))
+        });
+        !keep_open && self.state.ui.signature_help.close()
     }
 
-    fn active_editor_file_path(&self) -> Option<std::path::PathBuf> {
-        let active_pane = self.state.ui.editor_layout.active_pane;
-        self.state
-            .editor
-            .pane(active_pane)
-            .and_then(|pane_state| pane_state.active_tab())
-            .and_then(|tab| tab.path.clone())
+    fn active_editor_file_path(&self) -> Option<PathBuf> {
+        self.state.active_tab()?.path.clone()
     }
 
     fn sync_explorer_selection_to_path(&mut self, path: &std::path::Path) -> bool {
@@ -412,40 +397,8 @@ impl Store {
         match action {
             Action::RunCommand(cmd) => {
                 let _command_scope = perf::scope(perf_command_label(&cmd));
-                let active_tab = self
-                    .state
-                    .editor
-                    .pane(self.state.ui.editor_layout.active_pane)
-                    .and_then(|p| p.active_tab());
-                let completion_changed = if let Some(tab) = active_tab {
-                    let adapter = self.active_tab_adapter();
-                    // `should_close_on_command` reads only `syntax`/`tab`, never server
-                    // caps, so build a lightweight context: this drops the per-keystroke
-                    // server-capability lookup (a filesystem marker-root walk) that the
-                    // full context would do here purely to be ignored.
-                    let runtime = crate::kernel::language::LanguageRuntimeContext::new(
-                        tab.language(),
-                        tab,
-                        adapter.syntax().syntax_facts(tab),
-                    );
-                    if adapter
-                        .interaction()
-                        .should_close_on_command(&cmd, Some(&runtime))
-                    {
-                        self.state.ui.completion.close()
-                    } else {
-                        false
-                    }
-                } else if self
-                    .active_tab_adapter()
-                    .interaction()
-                    .should_close_on_command(&cmd, None)
-                {
-                    self.state.ui.completion.close()
-                } else {
-                    false
-                };
-
+                let completion_changed =
+                    self.command_closes_completion(&cmd) && self.state.ui.completion.close();
                 let mut result = self.dispatch_command(cmd);
                 result.state_changed |= completion_changed;
                 result
@@ -580,16 +533,13 @@ impl Store {
                 }
             }
             Action::CommandLineAppend(ch) => {
-                if !self.state.ui.command_line.active {
-                    DispatchResult::changed(false)
-                } else {
-                    let line = &mut self.state.ui.command_line;
-                    let cursor = line.cursor.min(line.input.len());
-                    line.input.insert(cursor, ch);
-                    line.cursor = cursor + ch.len_utf8();
-                    line.selected = 0;
-                    DispatchResult::changed(true)
+                let line = &mut self.state.ui.command_line;
+                if !line.active {
+                    return DispatchResult::changed(false);
                 }
+                text_input::insert(&mut line.input, &mut line.cursor, ch);
+                line.selected = 0;
+                DispatchResult::changed(true)
             }
             Action::SetHoveredTab { pane, index } => {
                 let prev = self.state.ui.hovered_tab;
@@ -606,310 +556,191 @@ impl Store {
         }
     }
 
+    /// 关掉命令行，焦点回到编辑区。
+    fn close_command_line(&mut self) -> bool {
+        let was_active = self.state.ui.command_line.active;
+        self.state.ui.command_line.reset();
+        if self.state.ui.focus == FocusTarget::CommandLine {
+            self.state.ui.focus = FocusTarget::Editor;
+        }
+        was_active
+    }
+
+    /// 从最上层开始，一次 Esc 只收起一样东西；都没有就什么也不做。
+    fn escape(&mut self) -> DispatchResult {
+        if self.close_command_line() || self.close_overlay() {
+            return DispatchResult::changed(true);
+        }
+        if self.state.ui.focus != FocusTarget::Editor {
+            self.state.ui.focus = FocusTarget::Editor;
+            return DispatchResult::changed(true);
+        }
+
+        let pane = self.state.ui.editor_layout.active_pane;
+        let search_bar_visible = self
+            .state
+            .editor
+            .pane(pane)
+            .is_some_and(|pane| pane.search_bar.visible);
+        let command = match self.state.active_tab() {
+            _ if search_bar_visible => Command::EditorSearchBarClose,
+            Some(tab) if tab.is_multi_cursor() => Command::RemoveSecondaryCursors,
+            Some(tab) if tab.buffer.selection().is_some() => Command::ClearSelection,
+            _ => return DispatchResult::changed(false),
+        };
+        self.state.editor.apply_command(pane, command).into()
+    }
+
+    /// 执行选中的候选；没有候选时把输入当作命令名。
+    fn confirm_command_line(&mut self) -> DispatchResult {
+        let line = &self.state.ui.command_line;
+        if !line.active {
+            return DispatchResult::changed(false);
+        }
+        let input = line.input.trim().to_string();
+        let matches = palette::match_items(&input);
+        let command = matches
+            .get(line.selected)
+            .or(matches.last())
+            .map(|item| item.command.clone())
+            .or_else(|| (!input.is_empty()).then(|| Command::from_name(&input)));
+        self.close_command_line();
+
+        let mut result = match command {
+            Some(command) => self.dispatch_command(command),
+            None => DispatchResult::changed(true),
+        };
+        result.state_changed = true;
+        result
+    }
+
     fn dispatch_command(&mut self, command: Command) -> DispatchResult {
-        let mut state_changed = false;
-        let effects = Vec::new();
-
         match command {
-            Command::Escape => {
-                // 命令行 / 浮层各自的 Esc 已由其键位上下文处理；此处兜底关闭它们，
-                // 防止 Escape 经全局回退时残留活动状态。
-                if self.state.ui.command_line.active {
-                    self.state.ui.command_line.reset();
-                    if self.state.ui.focus == FocusTarget::CommandLine {
-                        self.state.ui.focus = FocusTarget::Editor;
-                    }
-                    return DispatchResult {
-                        effects,
-                        state_changed: true,
-                    };
-                }
-                if self.state.ui.overlay.is_visible() {
-                    return DispatchResult {
-                        effects,
-                        state_changed: self.close_overlay(),
-                    };
-                }
-
-                if self.state.ui.focus != FocusTarget::Editor {
-                    self.state.ui.focus = FocusTarget::Editor;
-                    return DispatchResult {
-                        effects,
-                        state_changed: true,
-                    };
-                }
-
-                let pane = self.state.ui.editor_layout.active_pane;
-                let search_bar_visible = self
-                    .state
-                    .editor
-                    .pane(pane)
-                    .is_some_and(|p| p.search_bar.visible);
-                if search_bar_visible {
-                    let (changed, eff) = self
-                        .state
-                        .editor
-                        .apply_command(pane, Command::EditorSearchBarClose);
-                    return DispatchResult {
-                        effects: eff,
-                        state_changed: changed,
-                    };
-                }
-
-                let is_multi_cursor = self
-                    .state
-                    .editor
-                    .pane(pane)
-                    .and_then(|p| p.active_tab())
-                    .is_some_and(|t| t.is_multi_cursor());
-                if is_multi_cursor {
-                    let (changed, eff) = self
-                        .state
-                        .editor
-                        .apply_command(pane, Command::RemoveSecondaryCursors);
-                    return DispatchResult {
-                        effects: eff,
-                        state_changed: changed,
-                    };
-                }
-
-                let has_selection = self
-                    .state
-                    .editor
-                    .pane(pane)
-                    .and_then(|p| p.active_tab())
-                    .is_some_and(|t| t.buffer.selection().is_some());
-                if has_selection {
-                    let (changed, eff) = self
-                        .state
-                        .editor
-                        .apply_command(pane, Command::ClearSelection);
-                    return DispatchResult {
-                        effects: eff,
-                        state_changed: changed,
-                    };
-                }
-
-                // 没有任何可关闭的东西时，Esc 是无操作——绝不打开设置文件。
-                return DispatchResult {
-                    effects,
-                    state_changed: false,
-                };
-            }
+            Command::Escape => self.escape(),
             Command::Quit => {
                 self.state.ui.should_quit = true;
-                return DispatchResult {
+                DispatchResult {
                     effects: vec![Effect::LspShutdown],
                     state_changed: true,
-                };
+                }
             }
-            Command::ReloadSettings => {
-                return DispatchResult {
-                    effects: vec![Effect::ReloadSettings],
-                    state_changed: false,
-                };
+            Command::ReloadSettings => Effect::ReloadSettings.into(),
+            Command::OpenSettings => Effect::OpenSettings.into(),
+            Command::HardReload => Effect::Restart {
+                root: self.state.workspace_root.clone(),
             }
-            Command::OpenSettings => {
-                return DispatchResult {
-                    effects: vec![Effect::OpenSettings],
-                    state_changed: false,
-                };
-            }
-            Command::HardReload => {
-                return DispatchResult {
-                    effects: vec![Effect::Restart {
-                        root: self.state.workspace_root.clone(),
-                    }],
-                    state_changed: false,
-                };
-            }
+            .into(),
             Command::ReloadFromDisk => {
                 let pane = self.state.ui.editor_layout.active_pane;
-                if let Some(request) = self
-                    .state
+                self.state
                     .editor
                     .pane_mut(pane)
-                    .and_then(|p| p.active_tab_mut())
-                    .and_then(|t| t.issue_reload_request(pane, ReloadCause::ManualCommand))
-                {
-                    return DispatchResult {
-                        effects: vec![Effect::ReloadFile(request)],
-                        state_changed: false,
-                    };
-                }
+                    .and_then(|pane| pane.active_tab_mut())
+                    .and_then(|tab| tab.issue_reload_request(pane, ReloadCause::ManualCommand))
+                    .map(Effect::ReloadFile)
+                    .into()
             }
             Command::ToggleSidebar => {
                 self.state.ui.sidebar_visible = !self.state.ui.sidebar_visible;
                 if !self.state.ui.sidebar_visible && self.state.ui.focus == FocusTarget::Explorer {
                     self.state.ui.focus = FocusTarget::Editor;
                 }
-                state_changed = true;
+                DispatchResult::changed(true)
             }
             Command::ToggleOutline => {
                 self.state.ui.outline_visible = !self.state.ui.outline_visible;
-                state_changed = true;
+                DispatchResult::changed(true)
             }
             Command::FocusExplorer => {
                 self.state.ui.focus = FocusTarget::Explorer;
                 self.state.ui.sidebar_visible = true;
-                state_changed = true;
+                DispatchResult::changed(true)
             }
-            Command::FocusSearch => {
-                // 全局搜索改为居中浮层（telescope 风格）。
-                state_changed = self.open_overlay(OverlayKind::Search);
-            }
+            Command::FocusSearch => DispatchResult::changed(self.open_overlay(OverlayKind::Search)),
             Command::FocusEditor => {
-                state_changed |= self.state.ui.focus != FocusTarget::Editor;
+                let mut changed = self.state.ui.focus != FocusTarget::Editor;
                 self.state.ui.focus = FocusTarget::Editor;
-                state_changed |= self.state.ui.completion.close();
-                state_changed |= self.reconcile_signature_help_visibility();
+                changed |= self.state.ui.completion.close();
+                changed |= self.reconcile_signature_help_visibility();
+                DispatchResult::changed(changed)
             }
             Command::OpenDiagnostics => {
-                state_changed = self.open_overlay(OverlayKind::Problems);
-                return DispatchResult {
-                    effects,
-                    state_changed,
-                };
+                DispatchResult::changed(self.open_overlay(OverlayKind::Problems))
             }
-            Command::NextProblem => return self.go_to_problem(true),
-            Command::PrevProblem => return self.go_to_problem(false),
-            Command::CloseOverlay => {
-                state_changed = self.close_overlay();
-                return DispatchResult {
-                    effects,
-                    state_changed,
-                };
-            }
+            Command::NextProblem => self.go_to_problem(true),
+            Command::PrevProblem => self.go_to_problem(false),
+            Command::CloseOverlay => DispatchResult::changed(self.close_overlay()),
             Command::OpenCommandLine => {
-                self.state.ui.command_line.reset();
-                self.state.ui.command_line.active = true;
+                self.state.ui.command_line = CommandLineState {
+                    active: true,
+                    ..Default::default()
+                };
                 self.state.ui.focus = FocusTarget::CommandLine;
-                state_changed = true;
+                DispatchResult::changed(true)
             }
-            Command::CommandLineClose => {
-                if self.state.ui.command_line.active {
-                    self.state.ui.command_line.reset();
-                    if self.state.ui.focus == FocusTarget::CommandLine {
-                        self.state.ui.focus = FocusTarget::Editor;
-                    }
-                    state_changed = true;
-                }
-            }
+            Command::CommandLineClose => DispatchResult::changed(self.close_command_line()),
             Command::CommandLineBackspace => {
-                if self.state.ui.command_line.active {
-                    let line = &mut self.state.ui.command_line;
-                    if line.cursor > 0 && !line.input.is_empty() {
-                        let prev = line.input[..line.cursor]
-                            .char_indices()
-                            .last()
-                            .map(|(i, _)| i)
-                            .unwrap_or(0);
-                        line.input.drain(prev..line.cursor);
-                        line.cursor = prev;
-                        line.selected = 0;
-                        state_changed = true;
-                    } else {
-                        // 空行退格关闭命令行（vim 习惯）。
-                        self.state.ui.command_line.reset();
-                        if self.state.ui.focus == FocusTarget::CommandLine {
-                            self.state.ui.focus = FocusTarget::Editor;
-                        }
-                        state_changed = true;
-                    }
+                let line = &mut self.state.ui.command_line;
+                if !line.active {
+                    return DispatchResult::changed(false);
                 }
-            }
-            Command::CommandLineMoveUp => {
-                if self.state.ui.command_line.active {
-                    let prev = self.state.ui.command_line.selected;
-                    self.state.ui.command_line.selected = prev.saturating_sub(1);
-                    state_changed = self.state.ui.command_line.selected != prev;
-                }
-            }
-            Command::CommandLineMoveDown => {
-                if self.state.ui.command_line.active {
-                    let prev = self.state.ui.command_line.selected;
-                    self.state.ui.command_line.selected = prev.saturating_add(1);
-                    state_changed = self.state.ui.command_line.selected != prev;
-                }
-            }
-            Command::CommandLineConfirm => {
-                if !self.state.ui.command_line.active {
-                    return DispatchResult {
-                        effects,
-                        state_changed: false,
-                    };
-                }
-
-                let input = self.state.ui.command_line.input.trim().to_string();
-                let selected_raw = self.state.ui.command_line.selected;
-                let matches = crate::kernel::palette::match_items(&input);
-
-                self.state.ui.command_line.reset();
-                if self.state.ui.focus == FocusTarget::CommandLine {
-                    self.state.ui.focus = FocusTarget::Editor;
-                }
-
-                // 优先取补全列表的选中项；否则按命令名解析输入。
-                let cmd = if !matches.is_empty() {
-                    let selected = selected_raw.min(matches.len().saturating_sub(1));
-                    Some(matches[selected].command.clone())
-                } else if !input.is_empty() {
-                    Some(Command::from_name(&input))
+                if text_input::backspace(&mut line.input, &mut line.cursor) {
+                    line.selected = 0;
                 } else {
-                    None
-                };
-
-                let Some(cmd) = cmd else {
-                    return DispatchResult {
-                        effects,
-                        state_changed: true,
-                    };
-                };
-
-                let mut result = self.dispatch_command(cmd);
-                result.state_changed = true;
-                return result;
+                    // 空行退格关闭命令行（vim 习惯）。
+                    self.close_command_line();
+                }
+                DispatchResult::changed(true)
             }
-            cmd @ Command::ExplorerUp
-            | cmd @ Command::ExplorerDown
-            | cmd @ Command::ExplorerActivate
-            | cmd @ Command::ExplorerCollapse
-            | cmd @ Command::ExplorerScrollUp
-            | cmd @ Command::ExplorerScrollDown
-            | cmd @ Command::ExplorerNewFile
-            | cmd @ Command::ExplorerNewFolder
-            | cmd @ Command::ExplorerRename
-            | cmd @ Command::ExplorerDelete
-            | cmd @ Command::ExplorerCut
-            | cmd @ Command::ExplorerCopy
-            | cmd @ Command::ExplorerPaste => return self.reduce_explorer_command(cmd),
-            cmd @ Command::GlobalSearchStart
-            | cmd @ Command::SearchResultsMoveUp
-            | cmd @ Command::SearchResultsMoveDown
-            | cmd @ Command::SearchResultsScrollUp
-            | cmd @ Command::SearchResultsScrollDown
-            | cmd @ Command::SearchResultsToggleExpand
-            | cmd @ Command::SearchResultsOpenSelected => return self.reduce_search_command(cmd),
-            cmd @ Command::LspHover
-            | cmd @ Command::LspDefinition
-            | cmd @ Command::LspCompletion
-            | cmd @ Command::LspSignatureHelp
-            | cmd @ Command::LspFormat
-            | cmd @ Command::LspFormatSelection
-            | cmd @ Command::LspRename
-            | cmd @ Command::LspReferences
-            | cmd @ Command::LspDocumentSymbols
-            | cmd @ Command::LspWorkspaceSymbols
-            | cmd @ Command::LspInlayHints
-            | cmd @ Command::LspFoldingRange
-            | cmd @ Command::LspCodeAction => return self.reduce_lsp_command(cmd),
-            cmd => return self.reduce_editor_command(cmd),
+            Command::CommandLineMoveUp => self.move_command_line_selection(-1),
+            Command::CommandLineMoveDown => self.move_command_line_selection(1),
+            Command::CommandLineConfirm => self.confirm_command_line(),
+            cmd @ (Command::ExplorerUp
+            | Command::ExplorerDown
+            | Command::ExplorerActivate
+            | Command::ExplorerCollapse
+            | Command::ExplorerScrollUp
+            | Command::ExplorerScrollDown
+            | Command::ExplorerNewFile
+            | Command::ExplorerNewFolder
+            | Command::ExplorerRename
+            | Command::ExplorerDelete
+            | Command::ExplorerCut
+            | Command::ExplorerCopy
+            | Command::ExplorerPaste) => self.reduce_explorer_command(cmd),
+            cmd @ (Command::GlobalSearchStart
+            | Command::SearchResultsMoveUp
+            | Command::SearchResultsMoveDown
+            | Command::SearchResultsScrollUp
+            | Command::SearchResultsScrollDown
+            | Command::SearchResultsToggleExpand
+            | Command::SearchResultsOpenSelected) => self.reduce_search_command(cmd),
+            cmd @ (Command::LspHover
+            | Command::LspDefinition
+            | Command::LspCompletion
+            | Command::LspSignatureHelp
+            | Command::LspFormat
+            | Command::LspFormatSelection
+            | Command::LspRename
+            | Command::LspReferences
+            | Command::LspDocumentSymbols
+            | Command::LspWorkspaceSymbols
+            | Command::LspInlayHints
+            | Command::LspFoldingRange
+            | Command::LspCodeAction) => self.reduce_lsp_command(cmd),
+            cmd => self.reduce_editor_command(cmd),
         }
+    }
 
-        DispatchResult {
-            effects,
-            state_changed,
+    /// 候选有几条由渲染时的匹配结果决定，这里只保证不低于 0。
+    fn move_command_line_selection(&mut self, delta: isize) -> DispatchResult {
+        let line = &mut self.state.ui.command_line;
+        let next = line.selected.saturating_add_signed(delta);
+        let changed = line.active && next != line.selected;
+        if changed {
+            line.selected = next;
         }
+        DispatchResult::changed(changed)
     }
 }
 

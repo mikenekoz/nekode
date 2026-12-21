@@ -3,6 +3,12 @@ use std::path::{Path, PathBuf};
 use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::LspClientKey;
 
+// 每次查找都要沿目录逐层看标记文件；测试靠它确认一次按键没有重复查找。
+#[cfg(test)]
+thread_local! {
+    pub(crate) static KEY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn is_lsp_source_path(path: &Path) -> bool {
     LanguageId::from_path(path)
         .and_then(|l| l.server_kind())
@@ -18,6 +24,9 @@ pub fn client_key_for_path(
     workspace_root: &Path,
     path: &Path,
 ) -> Option<(LanguageId, LspClientKey)> {
+    #[cfg(test)]
+    KEY_LOOKUPS.with(|count| count.set(count.get() + 1));
+
     let language = LanguageId::from_path(path)?;
     let server = language.server_kind()?;
     let root = language_root_for_file(workspace_root, language, path);

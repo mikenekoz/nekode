@@ -2,15 +2,18 @@ use super::*;
 use crate::kernel::language::adapter::{
     adapter_for_tab, reset_syntax_facts_descent_counter, syntax_facts_descent_counter,
 };
-use crate::kernel::services::ports::EditorConfig;
+use crate::kernel::lsp_registry::KEY_LOOKUPS;
 use crate::kernel::services::ports::{
-    LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock, LspHoverPayload, LspInlayHint,
-    LspInsertTextFormat, LspPosition, LspRange, LspTextEdit, LspWorkspaceEdit,
-    LspWorkspaceFileEdit,
+    EditorConfig, LspCompletionItem, LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock,
+    LspHoverPayload, LspInlayHint, LspInsertTextFormat, LspPosition, LspPositionEncoding, LspRange,
+    LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
 use crate::kernel::state::{
     CompletionRequestContext, ContextMenuRequest, EditorTarget, PendingAction,
     PendingEditorNavigation,
+};
+use crate::kernel::store::intel::completion::{
+    apply_completion_insertion_cursor, CompletionInsertion,
 };
 use crate::models::{FileTree, Granularity, LoadState, NodeKind, Selection};
 use std::ffi::{OsStr, OsString};
@@ -19,7 +22,7 @@ use tempfile::tempdir;
 
 fn new_store() -> Store {
     let root = std::env::temp_dir();
-    let tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let tree = FileTree::new(root.clone());
     Store::new(AppState::new(root, tree, EditorConfig::default()))
 }
 
@@ -122,15 +125,12 @@ fn explorer_dir_changed_triggers_dir_reload_when_loaded() {
 
     let dir = tempdir().expect("create tempdir");
     let root = dir.path().to_path_buf();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let docs_id = tree
-        .insert_child_with_state(
-            tree.root(),
-            OsString::from("docs"),
-            NodeKind::Dir,
-            LoadState::Loaded,
-        )
+        .insert_child(tree.root(), OsString::from("docs"), NodeKind::Dir)
         .expect("insert docs");
+    tree.set_load_state(docs_id, LoadState::Loaded);
+    tree.insert_child(docs_id, OsString::from("gone.md"), NodeKind::File);
     tree.expand(docs_id);
 
     let docs_path = root.join("docs");
@@ -169,6 +169,8 @@ fn explorer_dir_changed_triggers_dir_reload_when_loaded() {
         .explorer
         .node_id_for_path(docs_path.join("api.yaml").as_path())
         .is_some());
+    let deleted = docs_path.join("gone.md");
+    assert!(store.state.explorer.node_id_for_path(&deleted).is_none());
 
     let docs_row = store
         .state
@@ -243,7 +245,6 @@ fn seed_visible_completion_item_for_active_tab(
     store.state.ui.completion.visible = true;
     store.state.ui.completion.selected = 0;
     store.state.ui.completion.all_items = vec![item.into()];
-    store.state.ui.completion.rebuild_index_by_id();
     store.state.ui.completion.visible_indices = vec![0];
     store.state.ui.completion.request = Some(CompletionRequestContext {
         pane,
@@ -402,7 +403,7 @@ fn explorer_move_path_rejects_out_of_workspace_paths() {
     let outside = tempdir().unwrap();
 
     let root = ws.path().to_path_buf();
-    let tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let tree = FileTree::new(root.clone());
     let mut store = Store::new(AppState::new(root.clone(), tree, EditorConfig::default()));
 
     let result = store.dispatch(Action::ExplorerMovePath {
@@ -424,7 +425,7 @@ fn confirm_dialog_rejects_out_of_workspace_file_operations() {
     let outside = tempdir().unwrap();
 
     let root = ws.path().to_path_buf();
-    let tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let tree = FileTree::new(root.clone());
     let mut store = Store::new(AppState::new(root.clone(), tree, EditorConfig::default()));
 
     let outside_path = outside.path().join("x.txt");
@@ -482,7 +483,7 @@ fn explorer_context_menu_root_items_include_disabled_actions() {
 #[test]
 fn explorer_context_menu_confirm_rename_opens_rename_dialog() {
     let root = std::env::temp_dir();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let file_id = tree
         .insert_child(
             tree.root(),
@@ -546,7 +547,7 @@ fn explorer_context_menu_confirm_rename_opens_rename_dialog() {
 fn explorer_context_menu_confirm_copy_path_sets_clipboard_text() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let file_id = tree
         .insert_child(
             tree.root(),
@@ -597,7 +598,7 @@ fn explorer_context_menu_confirm_copy_path_sets_clipboard_text() {
 fn explorer_context_menu_confirm_copy_relative_path_sets_clipboard_text() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let file_id = tree
         .insert_child(
             tree.root(),
@@ -758,7 +759,7 @@ fn tab_context_menu_confirm_close_shows_confirm_dialog_when_dirty() {
 #[test]
 fn explorer_delete_confirm_produces_delete_effect() {
     let root = std::env::temp_dir();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let file_id = tree
         .insert_child(
             tree.root(),
@@ -881,7 +882,7 @@ fn open_file_does_not_consume_pending_nav_for_other_path() {
 fn set_active_tab_syncs_explorer_selected_row_to_active_file() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let _a_id = tree
         .insert_child(
             tree.root(),
@@ -1343,43 +1344,6 @@ fn completion_defaults_to_first_item_when_selection_unlocked() {
 }
 
 #[test]
-fn completion_index_map_matches_visible_indices_after_lsp_completion() {
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "pr\n".to_string(),
-    }));
-    let _ = store.dispatch(Action::RunCommand(Command::CursorLineEnd));
-    let _ = store.dispatch(Action::RunCommand(Command::LspCompletion));
-
-    let items = vec![
-        test_completion_item(11, "println!"),
-        test_completion_item(12, "print"),
-        test_completion_item(13, "probe"),
-    ];
-    let _ = store.dispatch(Action::LspCompletion {
-        items,
-        is_incomplete: false,
-    });
-
-    let completion = &store.state.ui.completion;
-    assert_eq!(completion.index_by_id.len(), completion.all_items.len());
-    for idx in &completion.visible_indices {
-        let item = completion
-            .all_items
-            .get(*idx)
-            .expect("visible index must point to item");
-        assert_eq!(
-            completion.index_by_id.get(&item.entry.id).copied(),
-            Some(*idx)
-        );
-    }
-}
-
-#[test]
 fn completion_no_match_hides_popup_instead_of_falling_back_to_full_list() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
@@ -1422,7 +1386,7 @@ fn completion_no_match_hides_popup_instead_of_falling_back_to_full_list() {
 }
 
 #[test]
-fn lsp_completion_resolved_repairs_stale_index_map_via_fallback() {
+fn resolving_fills_in_the_item_it_was_asked_for() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
     let path = store.state.workspace_root.join("main.rs");
@@ -1441,14 +1405,6 @@ fn lsp_completion_resolved_repairs_stale_index_map_via_fallback() {
         ],
         is_incomplete: false,
     });
-
-    // Force a stale mapping: id 102 points to an invalid index.
-    store
-        .state
-        .ui
-        .completion
-        .index_by_id
-        .insert(102, usize::MAX);
 
     let result = store.dispatch(Action::LspCompletionResolved {
         id: 102,
@@ -1471,10 +1427,6 @@ fn lsp_completion_resolved_repairs_stale_index_map_via_fallback() {
         .iter()
         .position(|item| item.entry.id == 102)
         .expect("resolved item index");
-    assert_eq!(
-        store.state.ui.completion.index_by_id.get(&102).copied(),
-        Some(idx)
-    );
     assert_eq!(
         store.state.ui.completion.all_items[idx]
             .entry
@@ -1650,7 +1602,6 @@ fn lsp_completion_resolved_uses_request_snapshot_when_tab_is_gone() {
     let mut item = test_completion_item(1, "printf");
     item.kind = Some(3);
     store.state.ui.completion.all_items = vec![item.into()];
-    store.state.ui.completion.rebuild_index_by_id();
     store.state.ui.completion.visible_indices = vec![0];
     store.state.ui.completion.request = Some(CompletionRequestContext {
         pane: 0,
@@ -1907,7 +1858,6 @@ fn cpp_define_macro_name_space_closes_directive_completion_popup() {
         test_completion_item(1, "define").into(),
         test_completion_item(2, "line").into(),
     ];
-    store.state.ui.completion.rebuild_index_by_id();
     store.state.ui.completion.visible_indices = vec![0, 1];
     store.state.ui.completion.request = Some(CompletionRequestContext {
         pane: 0,
@@ -2190,7 +2140,7 @@ fn cpp_insert_gt_after_dash_keeps_open_and_triggers() {
 
     assert!(!adapter
         .interaction()
-        .should_close_on_command(&Command::InsertChar('>'), Some(&runtime)));
+        .should_close_on_command(&Command::InsertChar('>'), &runtime));
 
     let result = store.dispatch(Action::RunCommand(Command::InsertChar('>')));
     assert!(result.effects.iter().any(|e| {
@@ -2233,165 +2183,35 @@ fn cpp_insert_gt_in_comparison_closes_and_does_not_trigger_by_default() {
 
     assert!(adapter
         .interaction()
-        .should_close_on_command(&Command::InsertChar('>'), Some(&runtime)));
+        .should_close_on_command(&Command::InsertChar('>'), &runtime));
     assert!(!adapter
         .interaction()
         .completion_triggered_by_insert(&runtime, '>', &[]));
 }
 
-#[test]
-fn experiment_completion_policy_reuses_ctx_syntax() {
+/// 执行 `command` 时下潜了几次语法树、查了几次文件归哪个语言服务器管。
+fn lookups_during(store: &mut Store, command: Command) -> (usize, usize) {
     reset_syntax_facts_descent_counter();
-
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-    let path = store.state.workspace_root.join("main.cpp");
-    let content = "#include <vector>".to_string();
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: content.clone(),
-    }));
-
-    {
-        let tab = store
-            .state
-            .editor
-            .pane_mut(0)
-            .unwrap()
-            .active_tab_mut()
-            .unwrap();
-        tab.buffer.set_cursor(0, content.chars().count());
-    }
-
-    let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
-    let adapter = adapter_for_tab(tab);
-    let runtime = runtime_for_tab(tab);
-
-    // The context built above carries one precomputed `SyntaxFacts`. Snapshot the
-    // descent counter, then drive the policy methods repeatedly: each must reuse
-    // `runtime.syntax` and perform zero additional full-tree descents. Before this
-    // refactor the same loop re-descended on every call (~3000 descents).
-    let before = syntax_facts_descent_counter();
-    for _ in 0..1000 {
-        let _ = adapter.interaction().context_allows_completion(&runtime);
-        let _ = adapter.interaction().completion_prefix_bounds(&runtime);
-        let _ = adapter.interaction().completion_should_keep_open(&runtime);
-    }
-    let added = syntax_facts_descent_counter() - before;
-
-    eprintln!(
-        "[experiment] cpp_completion_policy loops=1000 syntax_facts_descents_in_loop={added}"
-    );
-
-    assert_eq!(
-        added, 0,
-        "policy methods must reuse ctx.syntax; loop performed {added} re-descents"
-    );
+    KEY_LOOKUPS.set(0);
+    let _ = store.dispatch(Action::RunCommand(command));
+    (syntax_facts_descent_counter(), KEY_LOOKUPS.get())
 }
 
+/// 两种查找都不便宜：前者走整棵语法树，后者沿目录往上找工程文件。
 #[test]
-fn insert_char_reuses_one_syntax_facts_snapshot_in_reducer() {
-    use crate::kernel::store::intel::lsp::{
-        lsp_capability_lookup_perf_counter, reset_lsp_capability_lookup_perf_counter,
-    };
-
+fn each_keystroke_looks_up_syntax_and_server_at_most_once() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
-    let content = "fn main() { foo".to_string();
     let path = store.state.workspace_root.join("main.rs");
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
         pane: 0,
         path,
-        content: content.clone(),
+        content: "fn main() { foo".to_string(),
     }));
-    {
-        let tab = store
-            .state
-            .editor
-            .pane_mut(0)
-            .unwrap()
-            .active_tab_mut()
-            .unwrap();
-        tab.buffer.set_cursor(0, content.chars().count());
-    }
+    let _ = store.dispatch(Action::RunCommand(Command::CursorLineEnd));
 
-    reset_syntax_facts_descent_counter();
-    reset_lsp_capability_lookup_perf_counter();
-    let _ = store.dispatch(Action::RunCommand(Command::InsertChar('x')));
-    let descents = syntax_facts_descent_counter();
-    let cap_lookups = lsp_capability_lookup_perf_counter();
-
-    eprintln!("[experiment] insert_char descents={descents} capability_lookups={cap_lookups}");
-
-    // A keystroke does exactly two `SyntaxFacts` descents, and they are NOT
-    // redundant: one is `dispatch`'s pre-edit `should_close_on_command` pre-pass,
-    // the other is `reduce_editor_command`'s post-edit completion / signature-help
-    // decision. They snapshot different buffer states, so they can't be merged.
-    // What Step 3 fixed: the reducer now reuses ONE post-edit snapshot across all of
-    // its policy checks. Before, it rebuilt the runtime context per check — 2 here,
-    // and 3 once a completion request fired. A regression past 2 means the reducer
-    // is re-descending per check again.
-    assert_eq!(
-        descents, 2,
-        "expected 1 pre-edit (dispatch) + 1 post-edit (reducer) descent; got {descents}"
-    );
-    // Only the reducer's own capability lookup remains. The dispatch pre-pass now
-    // uses a lightweight context, so it no longer does a redundant server-capability
-    // filesystem walk on every keystroke.
-    assert_eq!(
-        cap_lookups, 1,
-        "should_close pre-pass must use a lightweight (no-caps) context; got {cap_lookups}"
-    );
-}
-
-#[test]
-fn delete_reuses_one_syntax_facts_snapshot_in_reducer() {
-    use crate::kernel::store::intel::lsp::{
-        lsp_capability_lookup_perf_counter, reset_lsp_capability_lookup_perf_counter,
-    };
-
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-    let content = "fn main() { foo".to_string();
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: content.clone(),
-    }));
-    {
-        let tab = store
-            .state
-            .editor
-            .pane_mut(0)
-            .unwrap()
-            .active_tab_mut()
-            .unwrap();
-        tab.buffer.set_cursor(0, content.chars().count());
-    }
-
-    reset_syntax_facts_descent_counter();
-    reset_lsp_capability_lookup_perf_counter();
-    let _ = store.dispatch(Action::RunCommand(Command::DeleteBackward));
-    let descents = syntax_facts_descent_counter();
-    let cap_lookups = lsp_capability_lookup_perf_counter();
-
-    eprintln!("[experiment] delete descents={descents} capability_lookups={cap_lookups}");
-
-    // Same shape as InsertChar: one pre-edit `should_close` descent in `dispatch`,
-    // one post-edit descent in `reduce_editor_command`. The Delete branch's two
-    // keep-open checks (`completion_should_keep_open` + `signature_help_should_keep_open`)
-    // now share the single post-edit snapshot rather than each rebuilding the context
-    // (which was 2 reducer descents before Step 3, i.e. 3 total).
-    assert_eq!(
-        descents, 2,
-        "expected 1 pre-edit (dispatch) + 1 post-edit (reducer) descent; got {descents}"
-    );
-    assert_eq!(
-        cap_lookups, 0,
-        "the Delete keep-open checks must use lightweight contexts (no caps); got {cap_lookups}"
-    );
+    assert_eq!(lookups_during(&mut store, Command::InsertChar('x')), (1, 1));
+    assert_eq!(lookups_during(&mut store, Command::DeleteBackward), (0, 0));
 }
 
 #[test]
@@ -2745,70 +2565,6 @@ fn snippet_tab_navigation_moves_between_placeholders() {
 }
 
 #[test]
-fn lsp_position_to_byte_offset_handles_emoji_crlf_and_out_of_bounds() {
-    let mut store = new_store();
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "a😀b\r\nc".to_string(),
-    }));
-    let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
-
-    let after_emoji = "a😀".len();
-    assert_eq!(
-        lsp_position_to_byte_offset(tab, 0, 3, LspPositionEncoding::Utf16),
-        after_emoji
-    );
-    assert_eq!(
-        lsp_position_to_byte_offset(tab, 0, 5, LspPositionEncoding::Utf8),
-        after_emoji
-    );
-
-    assert_eq!(
-        lsp_position_to_byte_offset(tab, 0, 1, LspPositionEncoding::Utf16),
-        1
-    );
-    assert_eq!(
-        lsp_position_to_byte_offset(tab, 1, 0, LspPositionEncoding::Utf16),
-        "a😀b\r\n".len()
-    );
-
-    assert_eq!(
-        lsp_position_to_byte_offset(tab, u32::MAX, u32::MAX, LspPositionEncoding::Utf16),
-        "a😀b\r\nc".len()
-    );
-}
-
-#[test]
-fn lsp_range_for_full_lines_keeps_end_position_within_document() {
-    let mut store = new_store();
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "a😀".to_string(),
-    }));
-    let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
-    let total_lines = tab.buffer.len_lines().max(1);
-    let range = lsp_range_for_full_lines(tab, 0, total_lines, LspPositionEncoding::Utf16).unwrap();
-    assert_eq!(range.end.line, 0);
-    assert_eq!(range.end.character, 3);
-
-    let path = store.state.workspace_root.join("newline.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "abc\n".to_string(),
-    }));
-    let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
-    let total_lines = tab.buffer.len_lines().max(1);
-    let range = lsp_range_for_full_lines(tab, 0, total_lines, LspPositionEncoding::Utf16).unwrap();
-    assert_eq!(range.end.line, 1);
-    assert_eq!(range.end.character, 0);
-}
-
-#[test]
 fn fuzz_workspace_edit_application_does_not_break_cursor_invariants() {
     struct Rng(u64);
 
@@ -2931,7 +2687,7 @@ fn reload_from_disk_emits_reload_request_from_active_tab() {
 fn explorer_context_menu_paste_emits_copy_effect() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let mut tree = FileTree::new_with_root_for_test(OsString::from("root"), root.clone());
+    let mut tree = FileTree::new(root.clone());
     let source_id = tree
         .insert_child(
             tree.root(),

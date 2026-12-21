@@ -2,52 +2,46 @@ use crate::ui::core::input::DragPayload;
 use crate::ui::core::runtime::DragDropRules;
 use crate::ui::core::tree::{Node, NodeKind};
 
+/// 松手之后会发生什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DropIntent {
-    TabToTabBar { to_pane: usize },
-    ExplorerToEditorArea { pane: usize },
-    ExplorerToExplorerRow { to_row_id: u64 },
-    ExplorerToExplorerFolder { to_dir_id: u64 },
+    /// 把标签页挪到指针所在的位置。
+    MoveTab { to_pane: usize },
+    /// 在编辑区打开文件。
+    OpenFile { pane: usize },
+    /// 把文件移到 `node_id` 里面；`node_id` 是文件时，移到它所在的目录。
+    MoveFile { node_id: u64 },
 }
 
-#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct WorkbenchDragDropRules;
 
-pub(super) const WORKBENCH_DND_RULES: WorkbenchDragDropRules = WorkbenchDragDropRules;
-
-pub(super) fn drag_payload_for_source(kind: NodeKind) -> Option<DragPayload> {
-    match kind {
-        NodeKind::Tab { tab_id, .. } => Some(DragPayload::Tab { tab_id }),
-        NodeKind::ExplorerRow { node_id } => Some(DragPayload::ExplorerNode { node_id }),
-        _ => None,
-    }
-}
-
-pub(super) fn drop_intent(payload: &DragPayload, target_kind: NodeKind) -> Option<DropIntent> {
-    match (payload, target_kind) {
+pub(super) fn drop_intent(payload: DragPayload, target: NodeKind) -> Option<DropIntent> {
+    match (payload, target) {
         (DragPayload::Tab { .. }, NodeKind::TabBar { pane }) => {
-            Some(DropIntent::TabToTabBar { to_pane: pane })
+            Some(DropIntent::MoveTab { to_pane: pane })
         }
         (DragPayload::ExplorerNode { .. }, NodeKind::EditorArea { pane }) => {
-            Some(DropIntent::ExplorerToEditorArea { pane })
+            Some(DropIntent::OpenFile { pane })
         }
-        (DragPayload::ExplorerNode { .. }, NodeKind::ExplorerRow { node_id }) => {
-            Some(DropIntent::ExplorerToExplorerRow { to_row_id: node_id })
-        }
-        (DragPayload::ExplorerNode { .. }, NodeKind::ExplorerFolderDrop { node_id }) => {
-            Some(DropIntent::ExplorerToExplorerFolder { to_dir_id: node_id })
-        }
+        (
+            DragPayload::ExplorerNode { .. },
+            NodeKind::ExplorerRow { node_id } | NodeKind::ExplorerFolderDrop { node_id },
+        ) => Some(DropIntent::MoveFile { node_id }),
         _ => None,
     }
 }
 
 impl DragDropRules for WorkbenchDragDropRules {
     fn payload_for_source(&self, source: &Node) -> Option<DragPayload> {
-        drag_payload_for_source(source.kind)
+        match source.kind {
+            NodeKind::Tab { tab_id, .. } => Some(DragPayload::Tab { tab_id }),
+            NodeKind::ExplorerRow { node_id } => Some(DragPayload::ExplorerNode { node_id }),
+            _ => None,
+        }
     }
 
     fn can_drop(&self, payload: &DragPayload, target: &Node) -> bool {
-        drop_intent(payload, target.kind).is_some()
+        drop_intent(*payload, target.kind).is_some()
     }
 }
 

@@ -75,23 +75,19 @@ impl CompletionBehavior for CFamilyCompletionBehavior {
     fn should_close_on_command(
         &self,
         cmd: &Command,
-        syntax: Option<&SyntaxFacts>,
-        tab: Option<&EditorTabState>,
+        syntax: &SyntaxFacts,
+        tab: &EditorTabState,
     ) -> bool {
         match cmd {
-            Command::InsertChar(' ') => syntax.zip(tab).is_none_or(|(syntax, tab)| {
-                !matches!(
-                    directive_completion_state(syntax, tab),
-                    DirectiveCompletionState::DirectiveName
-                        | DirectiveCompletionState::IncludeBeforeDelimiter
-                )
-            }),
-            Command::InsertChar('/') | Command::InsertChar('<') => {
-                syntax.is_none_or(|syntax| include_bounds(syntax).is_none())
-            }
-            Command::InsertChar('>') => syntax.zip(tab).is_none_or(|(syntax, tab)| {
+            Command::InsertChar(' ') => !matches!(
+                directive_completion_state(syntax, tab),
+                DirectiveCompletionState::DirectiveName
+                    | DirectiveCompletionState::IncludeBeforeDelimiter
+            ),
+            Command::InsertChar('/' | '<') => include_bounds(syntax).is_none(),
+            Command::InsertChar('>') => {
                 !preceded_by_dash_for_insert(tab) && include_bounds(syntax).is_none()
-            }),
+            }
             _ => default_should_close_on_command(self, cmd),
         }
     }

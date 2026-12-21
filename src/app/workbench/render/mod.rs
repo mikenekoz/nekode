@@ -27,11 +27,11 @@ impl Workbench {
 
         if let Some((width, height)) = self.render_cache.editor_size.take_change() {
             let pane = self.active_editor_pane();
-            changed |= self.dispatch_kernel(KernelAction::Editor(EditorAction::SetViewportSize {
+            changed |= self.dispatch_editor(EditorAction::SetViewportSize {
                 pane,
                 width: width as usize,
                 height: height as usize,
-            }));
+            });
 
             // 可见范围变了，行内提示和折叠要按新范围重新请求。
             if self.store.state().ui.focus == FocusTarget::Editor {

@@ -1,141 +1,75 @@
 use super::*;
-use slotmap::Key;
 
-#[test]
-fn test_rename() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
+/// `/root` 下面有 `dir/a` 和 `b`。
+fn tree() -> (FileTree, NodeId, NodeId, NodeId) {
+    let mut tree = FileTree::new(PathBuf::from("/root"));
     let root = tree.root();
-
-    let file_id = tree
-        .insert_child(root, "old.txt".into(), NodeKind::File)
+    let b = tree.insert_child(root, "b".into(), NodeKind::File).unwrap();
+    let dir = tree
+        .insert_child(root, "dir".into(), NodeKind::Dir)
         .unwrap();
-    tree.rename(file_id, "new.txt".into()).unwrap();
+    let a = tree.insert_child(dir, "a".into(), NodeKind::File).unwrap();
+    tree.expand(dir);
+    (tree, dir, a, b)
+}
 
-    assert_eq!(tree.flatten_for_view()[0].name, "new.txt");
+fn rows(tree: &FileTree) -> Vec<(String, u16)> {
+    let row = |row: FileTreeRow| (row.name.to_string_lossy().into_owned(), row.depth);
+    tree.flatten_for_view().into_iter().map(row).collect()
 }
 
 #[test]
-fn test_delete() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-
-    let file_id = tree
-        .insert_child(root, "file.txt".into(), NodeKind::File)
-        .unwrap();
-    tree.delete(file_id).unwrap();
-
-    assert!(tree.flatten_for_view().is_empty());
+fn rows_show_expanded_directories_before_files() {
+    let (mut tree, dir, ..) = tree();
+    let row = |name: &str, depth| (name.to_string(), depth);
+    assert_eq!(rows(&tree), [row("dir", 0), row("a", 1), row("b", 0)]);
+    tree.collapse(dir);
+    assert_eq!(rows(&tree), [row("dir", 0), row("b", 0)]);
 }
 
 #[test]
-fn test_flatten_for_view() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-
-    tree.insert_child(root, "file1.txt".into(), NodeKind::File)
-        .unwrap();
-    let dir_id = tree
-        .insert_child(root, "subdir".into(), NodeKind::Dir)
-        .unwrap();
-    tree.insert_child(dir_id, "file2.txt".into(), NodeKind::File)
-        .unwrap();
-
-    let rows = tree.flatten_for_view();
-    assert_eq!(rows.len(), 2);
-    assert!(rows[0].is_dir);
-
-    tree.expand(dir_id);
-    let rows = tree.flatten_for_view();
-    assert_eq!(rows.len(), 3);
+fn paths_and_nodes_convert_both_ways() {
+    let (mut tree, dir, a, _) = tree();
+    for (id, path) in [
+        (tree.root(), "/root"),
+        (dir, "/root/dir"),
+        (a, "/root/dir/a"),
+    ] {
+        assert_eq!(tree.full_path(id), Some(PathBuf::from(path)));
+        assert_eq!(tree.find_node_by_path(Path::new(path)), Some(id));
+    }
+    for unknown in ["/root/missing", "/root/b/a", "/elsewhere"] {
+        assert_eq!(tree.find_node_by_path(Path::new(unknown)), None);
+    }
+    tree.delete(a);
+    assert_eq!(tree.full_path(a), None);
 }
 
 #[test]
-fn test_full_path_ro_builds_paths_without_cache_mutation() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-
-    let dir_id = tree
-        .insert_child(root, "subdir".into(), NodeKind::Dir)
-        .unwrap();
-    let file_id = tree
-        .insert_child(dir_id, "file.txt".into(), NodeKind::File)
-        .unwrap();
-
-    assert_eq!(tree.full_path_ro(root), Some(PathBuf::from("/root")));
-    assert_eq!(
-        tree.full_path_ro(dir_id),
-        Some(PathBuf::from("/root/subdir"))
-    );
-    assert_eq!(
-        tree.full_path_ro(file_id),
-        Some(PathBuf::from("/root/subdir/file.txt"))
-    );
-
-    assert_eq!(tree.full_path_ro(NodeId::null()), None);
+fn moving_renames_and_changes_the_parent() {
+    let (mut tree, dir, _, b) = tree();
+    assert!(tree.move_to(b, tree.root(), "c".into()));
+    assert_eq!(tree.full_path(b), Some(PathBuf::from("/root/c")));
+    assert!(tree.move_to(b, dir, "d".into()));
+    assert_eq!(tree.full_path(b), Some(PathBuf::from("/root/dir/d")));
 }
 
 #[test]
-fn test_find_node_by_path_ro_returns_matching_node_id() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-    let src_id = tree
-        .insert_child(root, "src".into(), NodeKind::Dir)
-        .unwrap();
-    let main_id = tree
-        .insert_child(src_id, "main.rs".into(), NodeKind::File)
-        .unwrap();
-
-    assert_eq!(
-        tree.find_node_by_path_ro(&PathBuf::from("/root")),
-        Some(root)
-    );
-    assert_eq!(
-        tree.find_node_by_path_ro(&PathBuf::from("/root/src")),
-        Some(src_id)
-    );
-    assert_eq!(
-        tree.find_node_by_path_ro(&PathBuf::from("/root/src/main.rs")),
-        Some(main_id)
-    );
+fn a_failed_move_leaves_the_tree_alone() {
+    let (mut tree, dir, a, b) = tree();
+    let before = rows(&tree);
+    assert!(!tree.move_to(b, dir, "a".into()), "name taken");
+    assert!(!tree.move_to(dir, dir, "dir".into()), "into itself");
+    assert!(!tree.move_to(b, a, "b".into()), "into a file");
+    assert_eq!(rows(&tree), before);
 }
 
 #[test]
-fn test_find_node_by_path_ro_returns_none_for_unknown_or_outside_paths() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-    let _ = tree
-        .insert_child(root, "src".into(), NodeKind::Dir)
-        .unwrap();
-
-    assert_eq!(
-        tree.find_node_by_path_ro(&PathBuf::from("/root/missing.txt")),
-        None
-    );
-    assert_eq!(tree.find_node_by_path_ro(&PathBuf::from("/tmp")), None);
-}
-
-#[test]
-fn test_flatten_for_view_hides_root_so_top_level_depth_is_zero() {
-    // 隐藏的 root 不应计入缩进：顶层条目 depth=0、嵌套逐层 +1，与 demo 的文件列表对齐。
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-    let src = tree
-        .insert_child(root, "src".into(), NodeKind::Dir)
-        .unwrap();
-    let app = tree.insert_child(src, "app".into(), NodeKind::Dir).unwrap();
-    tree.insert_child(app, "main.rs".into(), NodeKind::File)
-        .unwrap();
-    tree.expand(src);
-    tree.expand(app);
-
-    let rows = tree.flatten_for_view();
-    let depth_of = |name: &str| {
-        rows.iter()
-            .find(|r| r.name.as_os_str() == std::ffi::OsStr::new(name))
-            .map(|r| r.depth)
-    };
-
-    assert_eq!(depth_of("src"), Some(0), "顶层目录应为 depth 0");
-    assert_eq!(depth_of("app"), Some(1), "二层目录应为 depth 1");
-    assert_eq!(depth_of("main.rs"), Some(2), "三层文件应为 depth 2");
+fn deleting_a_directory_selects_what_contained_it() {
+    let (mut tree, dir, a, _) = tree();
+    tree.set_selected(Some(a));
+    assert!(tree.delete(dir));
+    assert_eq!(tree.selected(), Some(tree.root()));
+    assert_eq!(rows(&tree), [("b".to_string(), 0)]);
+    assert!(!tree.delete(tree.root()));
 }

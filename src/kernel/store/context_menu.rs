@@ -20,22 +20,11 @@ fn action_entry(label: &'static str, action: ContextMenuAction, enabled: bool) -
 impl super::Store {
     fn explorer_selected_path_text(&self, relative: bool) -> Option<String> {
         let (path, _) = self.state.explorer.selected_path_and_kind()?;
-        if !relative {
-            return Some(path.to_string_lossy().to_string());
-        }
-
-        Some(
-            path.strip_prefix(&self.state.workspace_root)
-                .ok()
-                .and_then(|rel| {
-                    if rel.as_os_str().is_empty() {
-                        None
-                    } else {
-                        Some(rel.to_string_lossy().to_string())
-                    }
-                })
-                .unwrap_or_else(|| path.to_string_lossy().to_string()),
-        )
+        Some(if relative {
+            self.state.relative_label(&path)
+        } else {
+            path.to_string_lossy().into_owned()
+        })
     }
 
     fn first_selectable_context_menu_index(items: &[ContextMenuEntry]) -> Option<usize> {
@@ -89,13 +78,8 @@ impl super::Store {
         self.state.ui.context_menu != prev
     }
 
-    fn is_workspace_entry_path(&self, path: &Path) -> bool {
-        let root = self.state.workspace_root.as_path();
-        path != root && path.starts_with(root)
-    }
-
     fn explorer_paste_target_path(&self, source: &Path, source_is_dir: bool) -> Option<PathBuf> {
-        if !self.is_workspace_entry_path(source) {
+        if !self.state.is_workspace_entry(source) {
             return None;
         }
 
@@ -124,7 +108,7 @@ impl super::Store {
         let Some((path, is_dir)) = self.state.explorer.selected_path_and_kind() else {
             return false;
         };
-        if !self.is_workspace_entry_path(path.as_path()) {
+        if !self.state.is_workspace_entry(&path) {
             return false;
         }
 
@@ -154,7 +138,7 @@ impl super::Store {
             .state
             .explorer
             .selected_path_and_kind()
-            .is_some_and(|(path, _)| self.is_workspace_entry_path(path.as_path()));
+            .is_some_and(|(path, _)| self.state.is_workspace_entry(&path));
         let can_copy_path = self.state.explorer.selected_path_and_kind().is_some();
         let can_paste = self.explorer_paste_effect().is_some();
 

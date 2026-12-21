@@ -1,6 +1,6 @@
 //! LSP data contracts used across kernel + adapters.
 
-use ropey::RopeSlice;
+use ropey::{Rope, RopeSlice};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -71,6 +71,17 @@ pub enum LspPositionEncoding {
     Utf32,
 }
 
+impl LspPositionEncoding {
+    /// 一个字符占几个编码单元。
+    pub fn units(self, ch: char) -> u32 {
+        match self {
+            Self::Utf8 => ch.len_utf8() as u32,
+            Self::Utf16 => ch.len_utf16() as u32,
+            Self::Utf32 => 1,
+        }
+    }
+}
+
 // 行内位置 ↔ LSP 列的纯换算。只依赖 ropey + `LspPositionEncoding`，无任何策略，
 // 故安置在 ports 层供 adapter / store / app 三侧共消费，杜绝逐字节复制各自漂移。
 
@@ -106,12 +117,7 @@ pub fn lsp_col_to_char_offset_in_line(
         if ch == '\r' && matches!(it.peek(), Some('\n')) {
             break;
         }
-        let next = units
-            + match encoding {
-                LspPositionEncoding::Utf8 => ch.len_utf8() as u32,
-                LspPositionEncoding::Utf16 => ch.len_utf16() as u32,
-                LspPositionEncoding::Utf32 => 1,
-            };
+        let next = units + encoding.units(ch);
         if next > col {
             break;
         }
@@ -127,28 +133,57 @@ pub fn column_for_chars(
     col_chars: usize,
     encoding: LspPositionEncoding,
 ) -> u32 {
-    match encoding {
-        LspPositionEncoding::Utf8 => line
-            .chars()
-            .take(col_chars)
-            .map(|ch| ch.len_utf8() as u32)
-            .sum(),
-        LspPositionEncoding::Utf16 => line
-            .chars()
-            .take(col_chars)
-            .map(|ch| ch.len_utf16() as u32)
-            .sum(),
-        LspPositionEncoding::Utf32 => col_chars as u32,
+    line.chars()
+        .take(col_chars)
+        .map(|ch| encoding.units(ch))
+        .sum()
+}
+
+/// 文档里第 `char_offset` 个字符的 LSP 位置。
+pub fn position_at_char(
+    rope: &Rope,
+    char_offset: usize,
+    encoding: LspPositionEncoding,
+) -> LspPosition {
+    let char_offset = char_offset.min(rope.len_chars());
+    let line = rope.char_to_line(char_offset);
+    let col_chars = char_offset - rope.line_to_char(line);
+    LspPosition {
+        line: line as u32,
+        character: column_for_chars(rope.line(line), col_chars, encoding),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 上者的逆。列超出时落到行尾，行超出时落到文档末尾（服务器常用“最后一行的下一行”表示末尾）。
+pub fn char_at_position(
+    rope: &Rope,
+    position: LspPosition,
+    encoding: LspPositionEncoding,
+) -> usize {
+    let line = position.line as usize;
+    if line >= rope.len_lines() {
+        return rope.len_chars();
+    }
+    rope.line_to_char(line)
+        + lsp_col_to_char_offset_in_line(rope.line(line), position.character, encoding)
+}
+
+/// 从文档末尾往前依次应用，前面的位置就不会被后面的改动推走。
+/// 同一处的多个插入要倒着来，结果才是服务器给出的顺序。
+pub fn edits_back_to_front(edits: &[LspTextEdit]) -> Vec<&LspTextEdit> {
+    let mut ordered: Vec<&LspTextEdit> = edits.iter().collect();
+    ordered.sort_by_key(|edit| edit.range);
+    ordered.reverse();
+    ordered
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LspPosition {
     pub line: u32,
     pub character: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LspRange {
     pub start: LspPosition,
     pub end: LspPosition,

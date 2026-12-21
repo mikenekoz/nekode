@@ -2,6 +2,7 @@ use super::super::state::{CompletionDocKey, CompletionDocState};
 use super::super::Workbench;
 use crate::kernel::editor::EditorPaneState;
 use crate::kernel::language::adapter::expand_snippet;
+use crate::kernel::FocusTarget;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
 use crate::ui::core::geom::Rect as UiRect;
@@ -11,7 +12,6 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style as UiStyle;
 use crate::ui::core::tree::{Node, NodeKind, Sense};
 use crate::views::doc;
-use crate::views::markdown::MarkdownDocument;
 use crate::views::{
     compute_editor_pane_layout, compute_tab_row_layout, cursor_position_editor, paint_editor_pane,
     EditorPaneLayout, EditorPaneRenderOptions, TransientRowHighlight,
@@ -513,119 +513,64 @@ impl Workbench {
         }
     }
 
-    fn draw_editor_pane(
-        &self,
-        backend: &mut dyn Backend,
-        pane: usize,
-        layout: &EditorPaneLayout,
-        pane_state: &EditorPaneState,
-        markdown: Option<&MarkdownDocument>,
-        mut options: EditorPaneRenderOptions,
-    ) {
-        let mut painter = Painter::new();
-        let config = &self.store.state().editor.config;
-        options.show_vertical_scrollbar = self.show_editor_vertical_scrollbar(pane, layout);
-        paint_editor_pane(
-            &mut painter,
-            layout,
-            pane_state,
-            config,
-            &self.theme.core,
-            options,
-            markdown,
-        );
-
-        backend.draw(layout.area, painter.cmds());
+    fn show_editor_vertical_scrollbar(&self, layout: &EditorPaneLayout) -> bool {
+        let is_hovered = self.interaction.editor_scrollbar_hover
+            && self.store.state().ui.focus == FocusTarget::Editor;
+        layout.v_scrollbar_area.is_some()
+            && (is_hovered || self.interaction.editor_scrollbar_drag.is_some())
     }
 
-    fn show_editor_vertical_scrollbar(&self, pane: usize, layout: &EditorPaneLayout) -> bool {
-        if layout.v_scrollbar_area.is_none() {
-            return false;
-        }
-
-        if self
-            .interaction
-            .editor_scrollbar_drag
-            .is_some_and(|drag| drag.pane == pane)
-        {
-            return true;
-        }
-
-        self.store.state().ui.focus == crate::kernel::FocusTarget::Editor
-            && self.interaction.editor_scrollbar_hover == Some(pane)
-    }
-
-    fn definition_jump_row_highlight_for_pane(&self, pane: usize) -> Option<TransientRowHighlight> {
+    fn definition_jump_row(&self) -> Option<TransientRowHighlight> {
         let highlight = self.definition_jump_highlight?;
-        if highlight.pane != pane {
-            return None;
-        }
-
-        let tab_id = self
-            .store
-            .state()
-            .editor
-            .pane(pane)
-            .and_then(|pane_state| pane_state.active_tab())
-            .map(|tab| tab.id)?;
-        if tab_id != highlight.tab_id {
-            return None;
-        }
-
-        let elapsed = highlight.started_at.elapsed();
-        if elapsed >= super::super::DEFINITION_JUMP_HIGHLIGHT_DURATION {
-            return None;
-        }
-
-        Some(TransientRowHighlight { row: highlight.row })
+        let tab = self.active_editor_tab()?;
+        let is_visible = tab.id == highlight.tab_id
+            && highlight.started_at.elapsed() < super::super::DEFINITION_JUMP_HIGHLIGHT_DURATION;
+        is_visible.then_some(TransientRowHighlight { row: highlight.row })
     }
 
     /// 编辑区：标签栏、面包屑、正文、滚动条。
     pub(super) fn render_editor(&mut self, backend: &mut dyn Backend, area: UiRect) {
         self.frame_layout.editor_area = Some(area);
-        let pane = self.active_editor_pane();
-        let layout = {
-            let Some(pane_state) = self.store.state().editor.pane(pane) else {
-                return;
-            };
-            let config = &self.store.state().editor.config;
-            compute_editor_pane_layout(area, pane_state, config)
+        self.refresh_active_markdown();
+        let Some(layout) = self.editor_pane_layout() else {
+            return;
         };
         let size = (layout.content_area.w, layout.editor_area.h);
         if size.0 > 0 && size.1 > 0 {
             self.render_cache.editor_size.set(size);
         }
-        let md_tab_id = self.refresh_active_markdown();
-        let hovered_tab = self
-            .store
-            .state()
-            .ui
-            .hovered_tab
-            .filter(|(hp, _)| *hp == pane)
-            .map(|(_, i)| i);
-        if let Some(pane_state) = self.store.state().editor.pane(pane) {
-            push_editor_area_node(&mut self.ui_tree, pane, &layout);
-            push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, hovered_tab);
-            let options = EditorPaneRenderOptions {
+
+        let pane = self.active_editor_pane();
+        let hovered_tab = self.hovered_tab_index();
+        let editor = &self.store.state().editor;
+        let Some(pane_state) = editor.pane(pane) else {
+            return;
+        };
+        push_editor_area_node(&mut self.ui_tree, pane, &layout);
+        push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, hovered_tab);
+
+        let mut painter = Painter::new();
+        paint_editor_pane(
+            &mut painter,
+            &layout,
+            pane_state,
+            &editor.config,
+            &self.theme.core,
+            EditorPaneRenderOptions {
                 hovered_tab,
-                show_vertical_scrollbar: false,
-                transient_row_highlight: self.definition_jump_row_highlight_for_pane(pane),
-            };
-            let markdown =
-                md_tab_id.and_then(|tab_id| self.render_cache.markdown_docs.get(&tab_id));
-            let no_tabs = pane_state.tabs.is_empty();
-            self.draw_editor_pane(backend, pane, &layout, pane_state, markdown, options);
-            if let Some(row) = layout.breadcrumb_area {
-                let mut painter = Painter::new();
-                self.paint_breadcrumbs(&mut painter, row);
-                backend.draw(row, painter.cmds());
-            }
-            if no_tabs {
-                let mut painter = Painter::new();
-                self.paint_start_page(&mut painter, layout.editor_area);
-                backend.draw(layout.editor_area, painter.cmds());
-            }
+                show_vertical_scrollbar: self.show_editor_vertical_scrollbar(&layout),
+                transient_row_highlight: self.definition_jump_row(),
+            },
+            self.active_markdown(),
+        );
+        let no_tabs = pane_state.tabs.is_empty();
+        if let Some(row) = layout.breadcrumb_area {
+            self.paint_breadcrumbs(&mut painter, row);
         }
+        if no_tabs {
+            self.paint_start_page(&mut painter, layout.editor_area);
+        }
+        backend.draw(layout.area, painter.cmds());
     }
 }
 

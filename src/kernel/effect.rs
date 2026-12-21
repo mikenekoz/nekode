@@ -6,8 +6,8 @@ use tree_sitter::Tree;
 use crate::kernel::editor::{ReloadRequest, TabId};
 use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::{
-    LspCompletionItem, LspCompletionTriggerContext, LspPositionEncoding, LspRange, LspResourceOp,
-    LspWorkspaceFileEdit,
+    LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding, LspRange,
+    LspResourceOp, LspWorkspaceFileEdit,
 };
 use crate::models::OpId;
 
@@ -71,18 +71,15 @@ pub enum Effect {
     },
     LspHoverRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspDefinitionRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspReferencesRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspDocumentSymbolsRequest {
         path: PathBuf,
@@ -92,13 +89,11 @@ pub enum Effect {
     },
     LspCodeActionRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspCompletionRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
         trigger: LspCompletionTriggerContext,
     },
     LspCompletionResolveRequest {
@@ -106,13 +101,11 @@ pub enum Effect {
     },
     LspSignatureHelpRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
     },
     LspRenameRequest {
         path: PathBuf,
-        line: u32,
-        column: u32,
+        position: LspPosition,
         new_name: String,
     },
     LspFormatRequest {
