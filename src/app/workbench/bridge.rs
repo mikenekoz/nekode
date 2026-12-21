@@ -1,7 +1,9 @@
 use super::{SearchJob, Workbench};
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
-use crate::kernel::services::adapters::{ClipboardService, GlobalSearchService, SearchService};
+use crate::kernel::services::adapters::{
+    is_same_entry, ClipboardService, GlobalSearchService, SearchService,
+};
 use crate::kernel::state::{ConfirmDialog, DialogChoice, PendingAction};
 use crate::kernel::{Action as KernelAction, EditorAction, Effect as KernelEffect};
 use std::path::{Path, PathBuf};
@@ -73,8 +75,9 @@ impl Workbench {
         if !self.is_workspace_entry(&from) || !self.is_workspace_entry(&to) {
             return;
         }
-        let existing = std::fs::symlink_metadata(&to).ok().filter(|_| !overwrite);
-        if let Some(existing) = existing {
+        let existing = std::fs::symlink_metadata(&to).ok();
+        let asks = |_: &std::fs::Metadata| !overwrite && !is_same_entry(&from, &to);
+        if let Some(existing) = existing.filter(asks) {
             let label = self.store.state().relative_label(&to);
             let message = if existing.is_dir() {
                 format!("Overwrite folder \"{label}\" and all contents?")
@@ -137,9 +140,9 @@ impl Workbench {
                 to,
                 overwrite,
             } => self.transfer_path(from, to, overwrite, true),
-            KernelEffect::DeletePath { path, is_dir } => {
+            KernelEffect::DeletePath { path } => {
                 if self.is_workspace_entry(&path) {
-                    self.runtime.delete_path(path, is_dir);
+                    self.runtime.delete_path(path);
                 }
             }
             KernelEffect::WriteFile {

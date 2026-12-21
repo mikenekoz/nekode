@@ -152,7 +152,7 @@ struct Session {
 impl Session {
     fn open(root: &Path, colors: TerminalColors, wakeup: WakeupSender) -> io::Result<Self> {
         let (tx, messages) = mpsc::channel();
-        let mut workbench = Workbench::new(root, AsyncRuntime::new(tx)?, Some(wakeup.clone()))?;
+        let mut workbench = Workbench::new(root, AsyncRuntime::new(tx, Some(wakeup.clone()))?)?;
         workbench.set_terminal_colors(colors);
         Ok(Self {
             workbench,

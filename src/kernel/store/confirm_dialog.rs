@@ -50,10 +50,10 @@ impl super::Store {
             PendingAction::Restart => Some(Effect::Restart {
                 root: self.state.workspace_root.clone(),
             }),
-            PendingAction::DeletePath { path, is_dir } => self
+            PendingAction::DeletePath { path } => self
                 .state
                 .is_workspace_entry(&path)
-                .then_some(Effect::DeletePath { path, is_dir }),
+                .then_some(Effect::DeletePath { path }),
             PendingAction::RenamePath {
                 from,
                 to,

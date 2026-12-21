@@ -18,7 +18,7 @@ use tempfile::tempdir;
 
 fn create_test_runtime() -> (AsyncRuntime, mpsc::Receiver<AppMessage>) {
     let (tx, rx) = mpsc::channel();
-    (AsyncRuntime::new(tx).unwrap(), rx)
+    (AsyncRuntime::new(tx, None).unwrap(), rx)
 }
 
 fn drain_runtime_messages(workbench: &mut Workbench, rx: &mpsc::Receiver<AppMessage>) -> bool {
@@ -50,46 +50,9 @@ fn drive_until(
     }
 }
 
-/// 捕获当前线程的 tracing 输出，供测试断言错误确实被记录。
-/// FsOpError 等诊断已从内存 buffer 改为写日志（避免静默吞错），
-/// 测试相应改为捕获 tracing 而非读 `workbench.logs`。
-#[derive(Clone)]
-struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl CapturedLog {
-    fn new() -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
-    }
-
-    fn contains(&self, needle: &str) -> bool {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).contains(needle)
-    }
-
-    fn subscriber(&self) -> impl tracing::Subscriber {
-        tracing_subscriber::fmt()
-            .with_writer(self.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish()
-    }
-}
-
-impl std::io::Write for CapturedLog {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
-    type Writer = CapturedLog;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
+fn has_notice(workbench: &Workbench, start: &str) -> bool {
+    let notice = workbench.store.state().ui.notice.as_ref();
+    notice.is_some_and(|notice| notice.text.starts_with(start))
 }
 
 fn render_once(workbench: &mut Workbench, w: u16, h: u16) {
@@ -144,7 +107,7 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
     std::fs::write(&close_path, "fn close() {}\n").expect("write close path");
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
@@ -200,7 +163,7 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
 fn test_toggle_sidebar() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     assert!(workbench.state().ui.sidebar_visible);
 
@@ -219,7 +182,7 @@ fn test_toggle_sidebar() {
 fn test_ctrl_j_opens_diagnostics_overlay() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     assert!(!workbench.state().ui.overlay.is_visible());
 
@@ -241,7 +204,7 @@ fn test_problems_overlay_click_uses_problems_scroll_offset() {
 
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     // 注入 8 条诊断（同一文件、行号递增以保证排序后顺序稳定）。
     let path = dir.path().join("diag.rs");
@@ -313,7 +276,7 @@ fn test_problems_overlay_click_uses_problems_scroll_offset() {
 fn test_command_line_opens_and_runs_command() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     // F1 唤起 `:` 命令行（无模态时不能用字面 `:`）。
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -349,7 +312,7 @@ fn test_command_line_opens_and_runs_command() {
 fn test_command_line_escape_closes() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
         code: KeyCode::F(1),
@@ -371,7 +334,7 @@ fn test_command_line_escape_closes() {
 fn test_drag_tab_renders_ghost_label_near_cursor() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("ghost_drag.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
@@ -441,7 +404,7 @@ fn test_drag_tab_renders_ghost_label_near_cursor() {
 fn test_drag_sidebar_splitter_updates_sidebar_width() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     render_once(&mut workbench, 120, 40);
 
@@ -494,7 +457,7 @@ fn test_drag_sidebar_splitter_updates_sidebar_width() {
 fn command_line_entries_can_be_clicked_and_clicks_elsewhere_close_it() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     let mut open_and_click = |input: &str, at: Option<(u16, u16)>| {
         workbench.run_command(Command::OpenCommandLine);
         for ch in input.chars() {
@@ -532,7 +495,7 @@ fn quick_open_lists_recent_files_first_and_the_open_one_last_among_them() {
 fn test_splitter_capture_clears_when_sidebar_hidden_before_mouse_up() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     render_once(&mut workbench, 120, 40);
 
@@ -588,7 +551,7 @@ impl ExplorerDrag {
             std::fs::write(path, content).unwrap();
         }
         let (runtime, rx) = create_test_runtime();
-        let workbench = Workbench::new(&root, runtime, None).unwrap();
+        let workbench = Workbench::new(&root, runtime).unwrap();
         let mut drag = Self {
             _dir: dir,
             root,
@@ -763,7 +726,7 @@ fn test_explorer_highlights_active_open_file_when_another_row_is_selected() {
     std::fs::write(&selected_path, "fn selected() {}\n").unwrap();
 
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(&root, runtime, None).unwrap();
+    let mut workbench = Workbench::new(&root, runtime).unwrap();
 
     workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
@@ -836,7 +799,7 @@ fn test_open_file_and_save_runs_async_runtime() {
     std::fs::write(&file_path, "hello\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -880,7 +843,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
     std::fs::write(&file_path, "hello world\nhello again\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -992,7 +955,7 @@ fn test_global_search_runs_async_task_and_populates_results() {
     std::fs::write(&b, "x needle y\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.run_command(Command::FocusSearch);
     for ch in "needle".chars() {
@@ -1025,7 +988,7 @@ fn test_global_search_runs_async_task_and_populates_results() {
 fn test_explorer_create_file_runs_async_fs_and_updates_tree() {
     let dir = tempdir().unwrap();
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.run_command(Command::ExplorerNewFile);
     workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
@@ -1050,7 +1013,7 @@ fn test_explorer_create_file_runs_async_fs_and_updates_tree() {
 fn test_explorer_create_dir_then_expand_loads_entries() {
     let dir = tempdir().unwrap();
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.run_command(Command::ExplorerNewFolder);
     workbench.dispatch_kernel(KernelAction::InputDialogAppend('d'));
@@ -1106,7 +1069,7 @@ fn test_explorer_expand_dir_load_error_collapses_node() {
     std::fs::create_dir_all(&gone_path).unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     std::fs::remove_dir_all(&gone_path).unwrap();
 
@@ -1151,7 +1114,7 @@ fn test_explorer_delete_file_runs_async_fs_and_updates_tree() {
     std::fs::write(&file_path, "x\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let row = workbench
         .store
@@ -1184,23 +1147,19 @@ fn test_explorer_delete_file_runs_async_fs_and_updates_tree() {
 }
 
 #[test]
-fn test_explorer_create_file_error_is_logged() {
+fn creating_a_file_that_exists_tells_the_user() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("x");
     std::fs::write(&file_path, "exists\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
-    let log = CapturedLog::new();
-    tracing::subscriber::with_default(log.subscriber(), || {
-        workbench.run_command(Command::ExplorerNewFile);
-        workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
-        workbench.dispatch_kernel(KernelAction::InputDialogAccept);
-
-        drive_until(&mut workbench, &rx, Duration::from_secs(2), |_w| {
-            log.contains("create_file")
-        });
+    workbench.run_command(Command::ExplorerNewFile);
+    workbench.dispatch_kernel(KernelAction::InputDialogAppend('x'));
+    workbench.dispatch_kernel(KernelAction::InputDialogAccept);
+    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
+        has_notice(w, "Could not create x")
     });
 
     let count = workbench
@@ -1215,7 +1174,7 @@ fn test_explorer_create_file_error_is_logged() {
 }
 
 #[test]
-fn test_save_failure_is_logged_and_does_not_clear_dirty() {
+fn a_failed_save_tells_the_user_and_keeps_the_tab_dirty() {
     let dir = tempdir().unwrap();
     let subdir = dir.path().join("sub");
     std::fs::create_dir_all(&subdir).unwrap();
@@ -1223,7 +1182,7 @@ fn test_save_failure_is_logged_and_does_not_clear_dirty() {
     std::fs::write(&file_path, "hello\n").unwrap();
 
     let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -1252,11 +1211,8 @@ fn test_save_failure_is_logged_and_does_not_clear_dirty() {
     };
     let _ = workbench.handle_input(&InputEvent::Key(save));
 
-    let log = CapturedLog::new();
-    tracing::subscriber::with_default(log.subscriber(), || {
-        drive_until(&mut workbench, &rx, Duration::from_secs(2), |_w| {
-            log.contains("write_file")
-        });
+    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
+        has_notice(w, "Could not save")
     });
 
     let tab = workbench
@@ -1273,7 +1229,7 @@ fn test_save_failure_is_logged_and_does_not_clear_dirty() {
 fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("race.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
@@ -1324,7 +1280,7 @@ fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
 fn test_context_menu_visible_mouse_events_do_not_steal_focus() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     render_once(&mut workbench, 120, 40);
 
@@ -1369,7 +1325,7 @@ fn test_context_menu_visible_mouse_events_do_not_steal_focus() {
 fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("main.rs");
     let line = "let content = content + 1;\n";
@@ -1430,7 +1386,7 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
 fn test_editor_right_click_inside_selection_keeps_existing_selection() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("main.rs");
     let line = "fn to_ratatui_style(s: Style) -> RStyle {\n";
@@ -1525,7 +1481,7 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
 fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("wide.txt");
     let long_line = "x".repeat(240);
@@ -1606,7 +1562,7 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
 fn test_markdown_checkbox_click_toggles_task_marker() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("todo.md");
     workbench.dispatch_editor(EditorAction::OpenFile {
@@ -1649,7 +1605,7 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
 fn test_shift_scroll_down_moves_editor_horizontally() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("wide.rs");
     let content = format!("{}\n", "x".repeat(240));
@@ -1696,7 +1652,7 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
 fn test_editor_vertical_scrollbar_shows_only_on_right_edge_hover() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("long.rs");
     let content = (0..200)
@@ -1766,7 +1722,7 @@ fn test_editor_vertical_scrollbar_shows_only_on_right_edge_hover() {
 fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("long.rs");
     let content = (0..200)
@@ -1832,7 +1788,7 @@ fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
 fn test_lsp_definition_sets_transient_destination_highlight() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let path = dir.path().join("main.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
@@ -1872,7 +1828,7 @@ fn test_lsp_definition_sets_transient_destination_highlight() {
 fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     let current_path = dir.path().join("current.rs");
     let target_path = dir.path().join("target.rs");
@@ -1928,7 +1884,7 @@ fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
 fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     let path = dir.path().join("align.txt");
     workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
@@ -2016,7 +1972,7 @@ fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let path = dir.path().join("a.txt");
     std::fs::write(&path, content).unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path,
@@ -2121,7 +2077,7 @@ fn start_page_lists_recent_files_and_opens_them_by_number_or_click() {
     }
     for by_click in [false, true] {
         let (runtime, rx) = create_test_runtime();
-        let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+        let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
         let root = workbench.store.state().workspace_root.clone();
         workbench.recent_files.record(&root.join("one.txt"));
         workbench.recent_files.record(&root.join("two.txt"));
@@ -2157,7 +2113,7 @@ fn start_page_digits_only_work_without_an_open_file() {
 fn start_page_fits_any_size() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     for (w, h) in [(1, 1), (20, 5), (50, 12), (80, 24), (200, 60)] {
         let _ = screen(&mut workbench, w, h);
         for (area, _) in &workbench.frame_layout.start_page {
@@ -2169,7 +2125,7 @@ fn start_page_fits_any_size() {
 fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
         pane: 0,
         path: dir.path().join("a.rs"),

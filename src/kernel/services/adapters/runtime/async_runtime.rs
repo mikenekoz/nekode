@@ -1,172 +1,133 @@
-use super::message::AppMessage;
+use super::fs_ops;
+use super::message::{AppMessage, FileOp};
+use crate::core::wakeup::WakeupSender;
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::services::adapters::search::list_files;
-use crate::kernel::services::ports::lsp::{char_at_position, edits_back_to_front};
-use crate::kernel::services::ports::DirEntryInfo;
 use crate::kernel::services::ports::{
-    LspPositionEncoding, LspResourceOp, LspTextEdit, LspWorkspaceFileEdit,
+    DirEntryInfo, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
 };
-use crate::models::should_ignore;
+use crate::models::{should_ignore, OpId};
 use ropey::Rope;
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use tokio::runtime::{Builder, Handle, Runtime};
 
+/// 执行会阻塞的工作，结果以 [`AppMessage`] 送回主循环。
+///
+/// 丢弃时会等手头的工作做完，所以退出前发起的写盘不会半途而废。
 pub struct AsyncRuntime {
-    runtime: tokio::runtime::Runtime,
-    tx: Sender<AppMessage>,
+    runtime: Runtime,
+    outbox: Outbox,
+}
+
+#[derive(Clone)]
+struct Outbox {
+    messages: Sender<AppMessage>,
+    wakeup: Option<WakeupSender>,
+}
+
+impl Outbox {
+    fn send(&self, message: AppMessage) {
+        // 发不出去说明程序正在退出，结果没人要了。
+        if self.messages.send(message).is_ok() {
+            if let Some(wakeup) = &self.wakeup {
+                wakeup.wake();
+            }
+        }
+    }
+
+    fn send_failure(&self, op: FileOp, path: PathBuf, error: io::Error) {
+        self.send(AppMessage::FileOpFailed { op, path, error });
+    }
 }
 
 impl AsyncRuntime {
-    pub fn new(tx: Sender<AppMessage>) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+    /// `wakeup` 用来在结果送到时叫醒正在等输入的主循环。
+    pub fn new(messages: Sender<AppMessage>, wakeup: Option<WakeupSender>) -> io::Result<Self> {
+        let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
-            .build()
-            .or_else(|e| {
-                tracing::error!(
-                    error = %e,
-                    "Failed to create multi-thread tokio runtime, falling back to current-thread"
-                );
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-            })?;
-        Ok(Self { runtime, tx })
+            .build()?;
+        let outbox = Outbox { messages, wakeup };
+        Ok(Self { runtime, outbox })
     }
 
-    pub fn tokio_handle(&self) -> tokio::runtime::Handle {
+    pub fn tokio_handle(&self) -> Handle {
         self.runtime.handle().clone()
     }
 
+    pub fn wakeup(&self) -> Option<WakeupSender> {
+        self.outbox.wakeup.clone()
+    }
+
+    fn spawn(&self, job: impl FnOnce(&Outbox) + Send + 'static) {
+        let outbox = self.outbox.clone();
+        self.runtime.spawn_blocking(move || job(&outbox));
+    }
+
+    /// 改动 `path`；失败时告诉用户是哪种操作没做成。
+    fn change_file(
+        &self,
+        op: FileOp,
+        path: PathBuf,
+        change: impl FnOnce(&Path) -> io::Result<AppMessage> + Send + 'static,
+    ) {
+        self.spawn(move |outbox| match change(&path) {
+            Ok(done) => outbox.send(done),
+            Err(error) => outbox.send_failure(op, path, error),
+        });
+    }
+
     pub fn parse_syntax(&self, tab_id: TabId, job: ParseJob) {
-        let tx = self.tx.clone();
-        self.runtime.spawn_blocking(move || {
+        self.spawn(move |outbox| {
             if let Some(parsed) = job.run() {
-                let _ = tx.send(AppMessage::SyntaxParsed { tab_id, parsed });
+                outbox.send(AppMessage::SyntaxParsed { tab_id, parsed });
             }
         });
     }
 
     pub fn list_files(&self, root: PathBuf) {
-        let tx = self.tx.clone();
-        self.runtime.spawn_blocking(move || {
-            let _ = tx.send(AppMessage::FilesListed(list_files(&root)));
-        });
+        self.spawn(move |outbox| outbox.send(AppMessage::FilesListed(list_files(&root))));
     }
 
     pub fn load_dir(&self, path: PathBuf) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            match tokio::fs::read_dir(&path).await {
-                Ok(mut entries) => {
-                    let mut result = Vec::new();
-                    loop {
-                        let entry = match entries.next_entry().await {
-                            Ok(Some(entry)) => entry,
-                            Ok(None) => break,
-                            Err(e) => {
-                                let _ = tx.send(AppMessage::DirLoadError {
-                                    path,
-                                    error: e.to_string(),
-                                });
-                                return;
-                            }
-                        };
-
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if should_ignore(&name) {
-                            continue;
-                        }
-
-                        if let Ok(file_type) = entry.file_type().await {
-                            result.push(DirEntryInfo {
-                                name,
-                                is_dir: file_type.is_dir(),
-                            });
-                        }
-                    }
-                    let _ = tx.send(AppMessage::DirLoaded {
-                        path,
-                        entries: result,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMessage::DirLoadError {
-                        path,
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.spawn(move |outbox| {
+            outbox.send(match read_dir(&path) {
+                Ok(entries) => AppMessage::DirLoaded { path, entries },
+                Err(error) => AppMessage::DirLoadError {
+                    path,
+                    error: error.to_string(),
+                },
+            });
         });
     }
 
     pub fn load_file(&self, path: PathBuf) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            match tokio::fs::read_to_string(&path).await {
-                Ok(content) => {
-                    let _ = tx.send(AppMessage::FileLoaded { path, content });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMessage::FileError {
-                        path,
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.change_file(FileOp::Open, path, |path| {
+            Ok(AppMessage::FileLoaded {
+                path: path.to_path_buf(),
+                content: std::fs::read_to_string(path)?,
+            })
         });
     }
 
     pub fn reload_file(&self, request: ReloadRequest) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            if let Ok(content) = tokio::fs::read_to_string(&request.path).await {
-                let _ = tx.send(AppMessage::FileReloaded { request, content });
+        self.spawn(move |outbox| {
+            if let Ok(content) = std::fs::read_to_string(&request.path) {
+                outbox.send(AppMessage::FileReloaded { request, content });
             }
         });
     }
 
-    pub fn write_file(
-        &self,
-        pane: usize,
-        path: PathBuf,
-        version: u64,
-        head: crate::models::OpId,
-        rope: Rope,
-    ) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let tx_for_error = tx.clone();
-            let path_for_error = path.clone();
-            let path_for_write = path.clone();
-            let result =
-                tokio::task::spawn_blocking(move || write_rope_to_path(&path_for_write, &rope))
-                    .await;
-
-            let success = match result {
-                Ok(Ok(())) => true,
-                Ok(Err(e)) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "write_file",
-                        path: path_for_error,
-                        to: None,
-                        error: e.to_string(),
-                    });
-                    false
-                }
-                Err(e) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "write_file",
-                        path: path_for_error,
-                        to: None,
-                        error: e.to_string(),
-                    });
-                    false
-                }
-            };
-
-            let _ = tx.send(AppMessage::FileSaved {
+    pub fn write_file(&self, pane: usize, path: PathBuf, version: u64, head: OpId, rope: Rope) {
+        self.spawn(move |outbox| {
+            let result = fs_ops::write_rope(&path, &rope);
+            let success = result.is_ok();
+            if let Err(error) = result {
+                outbox.send_failure(FileOp::Save, path.clone(), error);
+            }
+            outbox.send(AppMessage::FileSaved {
                 pane,
                 path,
                 success,
@@ -177,619 +138,99 @@ impl AsyncRuntime {
     }
 
     pub fn create_file(&self, path: PathBuf) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            match tokio::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&path)
-                .await
-            {
-                Ok(_) => {
-                    let _ = tx.send(AppMessage::PathCreated {
-                        path,
-                        is_dir: false,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMessage::FsOpError {
-                        op: "create_file",
-                        path,
-                        to: None,
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.change_file(FileOp::Create, path, |path| {
+            std::fs::File::create_new(path)?;
+            Ok(created(path, false))
         });
     }
 
     pub fn create_dir(&self, path: PathBuf) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            match tokio::fs::create_dir(&path).await {
-                Ok(_) => {
-                    let _ = tx.send(AppMessage::PathCreated { path, is_dir: true });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMessage::FsOpError {
-                        op: "create_dir",
-                        path,
-                        to: None,
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.change_file(FileOp::Create, path, |path| {
+            std::fs::create_dir(path)?;
+            Ok(created(path, true))
         });
     }
 
     pub fn rename_path(&self, from: PathBuf, to: PathBuf, overwrite: bool) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let tx_for_error = tx.clone();
-            let from_for_error = from.clone();
-            let to_for_error = to.clone();
-            let from_for_work = from.clone();
-            let to_for_work = to.clone();
-
-            let result = tokio::task::spawn_blocking(move || {
-                move_path(from_for_work.as_path(), to_for_work.as_path(), overwrite)
-            })
-            .await;
-
-            match result {
-                Ok(Ok(())) => {
-                    let _ = tx.send(AppMessage::PathRenamed { from, to });
-                }
-                Ok(Err(e)) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "rename_path",
-                        path: from_for_error,
-                        to: Some(to_for_error),
-                        error: e.to_string(),
-                    });
-                }
-                Err(e) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "rename_path",
-                        path: from_for_error,
-                        to: Some(to_for_error),
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.change_file(FileOp::Move, from, move |from| {
+            fs_ops::rename(from, &to, overwrite)?;
+            let from = from.to_path_buf();
+            Ok(AppMessage::PathRenamed { from, to })
         });
     }
 
     pub fn copy_path(&self, from: PathBuf, to: PathBuf, overwrite: bool) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let tx_for_error = tx.clone();
-            let from_for_error = from.clone();
-            let to_for_error = to.clone();
-            let from_for_work = from.clone();
-            let to_for_work = to.clone();
-
-            let result = tokio::task::spawn_blocking(move || {
-                let meta = std::fs::symlink_metadata(&from_for_work)?;
-                copy_path(from_for_work.as_path(), to_for_work.as_path(), overwrite)?;
-                Ok::<bool, io::Error>(meta.is_dir())
-            })
-            .await;
-
-            match result {
-                Ok(Ok(is_dir)) => {
-                    let _ = tx.send(AppMessage::PathCreated { path: to, is_dir });
-                }
-                Ok(Err(e)) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "copy_path",
-                        path: from_for_error,
-                        to: Some(to_for_error),
-                        error: e.to_string(),
-                    });
-                }
-                Err(e) => {
-                    let _ = tx_for_error.send(AppMessage::FsOpError {
-                        op: "copy_path",
-                        path: from_for_error,
-                        to: Some(to_for_error),
-                        error: e.to_string(),
-                    });
-                }
-            }
+        self.change_file(FileOp::Copy, from, move |from| {
+            fs_ops::copy(from, &to, overwrite)?;
+            let is_dir = std::fs::symlink_metadata(&to)?.is_dir();
+            Ok(created(&to, is_dir))
         });
     }
 
-    pub fn delete_path(&self, path: PathBuf, is_dir: bool) {
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let result = if is_dir {
-                tokio::fs::remove_dir_all(&path).await
-            } else {
-                tokio::fs::remove_file(&path).await
-            };
-            match result {
-                Ok(_) => {
-                    let _ = tx.send(AppMessage::PathDeleted { path });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMessage::FsOpError {
-                        op: "delete_path",
-                        path,
-                        to: None,
-                        error: e.to_string(),
-                    });
-                }
-            }
+    pub fn delete_path(&self, path: PathBuf) {
+        self.change_file(FileOp::Delete, path, |path| {
+            fs_ops::remove(path)?;
+            Ok(deleted(path))
         });
     }
 
+    /// 执行语言服务器要求的改动。后面的改动可能依赖前面的，所以有一处失败就停下。
     pub fn apply_file_edits(
         &self,
-        position_encoding: LspPositionEncoding,
+        encoding: LspPositionEncoding,
         resource_ops: Vec<LspResourceOp>,
         edits: Vec<LspWorkspaceFileEdit>,
     ) {
-        if resource_ops.is_empty() && edits.is_empty() {
-            return;
-        }
-
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
+        self.spawn(move |outbox| {
             for op in resource_ops {
-                let tx_for_error = tx.clone();
-                match op {
-                    LspResourceOp::CreateFile {
-                        path,
-                        overwrite,
-                        ignore_if_exists,
-                    } => {
-                        let path_for_work = path.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            apply_create_file(path_for_work.as_path(), overwrite, ignore_if_exists)
-                        })
-                        .await;
-
-                        match result {
-                            Ok(Ok(())) => {
-                                let _ = tx.send(AppMessage::PathCreated {
-                                    path,
-                                    is_dir: false,
-                                });
-                            }
-                            Ok(Err(e)) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_create_file",
-                                    path,
-                                    to: None,
-                                    error: e,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_create_file",
-                                    path,
-                                    to: None,
-                                    error: e.to_string(),
-                                });
-                            }
-                        }
+                let (kind, path, done) = match &op {
+                    LspResourceOp::CreateFile { path, .. } => {
+                        (FileOp::Create, path, created(path, false))
                     }
                     LspResourceOp::RenameFile {
-                        old_path,
-                        new_path,
-                        overwrite,
-                        ignore_if_exists,
+                        old_path, new_path, ..
                     } => {
-                        let from = old_path.clone();
-                        let to = new_path.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            apply_rename_file(
-                                from.as_path(),
-                                to.as_path(),
-                                overwrite,
-                                ignore_if_exists,
-                            )
-                        })
-                        .await;
-
-                        match result {
-                            Ok(Ok(())) => {
-                                let _ = tx.send(AppMessage::PathRenamed {
-                                    from: old_path,
-                                    to: new_path,
-                                });
-                            }
-                            Ok(Err(e)) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_rename_file",
-                                    path: old_path,
-                                    to: Some(new_path),
-                                    error: e,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_rename_file",
-                                    path: old_path,
-                                    to: Some(new_path),
-                                    error: e.to_string(),
-                                });
-                            }
-                        }
+                        let (from, to) = (old_path.clone(), new_path.clone());
+                        (FileOp::Move, old_path, AppMessage::PathRenamed { from, to })
                     }
-                    LspResourceOp::DeleteFile {
-                        path,
-                        recursive,
-                        ignore_if_not_exists,
-                    } => {
-                        let path_for_work = path.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            apply_delete_file(
-                                path_for_work.as_path(),
-                                recursive,
-                                ignore_if_not_exists,
-                            )
-                        })
-                        .await;
-
-                        match result {
-                            Ok(Ok(())) => {
-                                let _ = tx.send(AppMessage::PathDeleted { path });
-                            }
-                            Ok(Err(e)) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_delete_file",
-                                    path,
-                                    to: None,
-                                    error: e,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx_for_error.send(AppMessage::FsOpError {
-                                    op: "apply_delete_file",
-                                    path,
-                                    to: None,
-                                    error: e.to_string(),
-                                });
-                            }
-                        }
-                    }
+                    LspResourceOp::DeleteFile { path, .. } => (FileOp::Delete, path, deleted(path)),
+                };
+                if let Err(error) = fs_ops::apply_resource_op(&op) {
+                    return outbox.send_failure(kind, path.clone(), error);
                 }
+                outbox.send(done);
             }
-
-            for file_edit in edits {
-                if file_edit.edits.is_empty() {
-                    continue;
-                }
-
-                let tx_for_error = tx.clone();
-                let path = file_edit.path;
-                let edits = file_edit.edits;
-                let path_for_work = path.clone();
-
-                let result = tokio::task::spawn_blocking(move || {
-                    apply_text_edits_to_path(path_for_work.as_path(), &edits, position_encoding)
-                })
-                .await;
-
-                match result {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        let _ = tx_for_error.send(AppMessage::FsOpError {
-                            op: "apply_file_edits",
-                            path,
-                            to: None,
-                            error: e,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx_for_error.send(AppMessage::FsOpError {
-                            op: "apply_file_edits",
-                            path,
-                            to: None,
-                            error: e.to_string(),
-                        });
-                    }
+            for LspWorkspaceFileEdit { path, edits } in edits {
+                if let Err(error) = fs_ops::apply_text_edits(&path, &edits, encoding) {
+                    return outbox.send_failure(FileOp::Edit, path, error);
                 }
             }
         });
     }
 }
 
-fn copy_path(from: &std::path::Path, to: &std::path::Path, overwrite: bool) -> io::Result<()> {
-    if from == to {
-        return Ok(());
-    }
-
-    let from_meta = std::fs::symlink_metadata(from)?;
-    if from_meta.is_dir() && to.starts_with(from) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot copy a directory into itself",
-        ));
-    }
-
-    let Some(parent) = to.parent() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination has no parent directory",
-        ));
-    };
-    if !std::fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination parent is not a directory",
-        ));
-    }
-
-    if !overwrite && std::fs::symlink_metadata(to).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination exists",
-        ));
-    }
-
-    if overwrite {
-        remove_existing_path(to)?;
-    }
-
-    if from_meta.file_type().is_symlink() {
-        return copy_symlink(from, to);
-    }
-
-    if from_meta.is_dir() {
-        return copy_dir_recursive(from, to);
-    }
-
-    std::fs::copy(from, to)?;
-    Ok(())
+fn created(path: &Path, is_dir: bool) -> AppMessage {
+    let path = path.to_path_buf();
+    AppMessage::PathCreated { path, is_dir }
 }
 
-fn move_path(from: &std::path::Path, to: &std::path::Path, overwrite: bool) -> io::Result<()> {
-    move_path_impl(from, to, overwrite, |from, to| std::fs::rename(from, to))
+fn deleted(path: &Path) -> AppMessage {
+    let path = path.to_path_buf();
+    AppMessage::PathDeleted { path }
 }
 
-fn move_path_impl(
-    from: &std::path::Path,
-    to: &std::path::Path,
-    overwrite: bool,
-    rename_fn: impl FnOnce(&std::path::Path, &std::path::Path) -> io::Result<()>,
-) -> io::Result<()> {
-    if from == to {
-        return Ok(());
-    }
-
-    let from_meta = std::fs::symlink_metadata(from)?;
-    if from_meta.is_dir() && to.starts_with(from) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot move a directory into itself",
-        ));
-    }
-
-    let Some(parent) = to.parent() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination has no parent directory",
-        ));
-    };
-    if !std::fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination parent is not a directory",
-        ));
-    }
-
-    if !overwrite && std::fs::symlink_metadata(to).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination exists",
-        ));
-    }
-
-    if overwrite {
-        remove_existing_path(to)?;
-    }
-
-    match rename_fn(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => move_across_devices(from, to),
-        Err(e) => Err(e),
-    }
-}
-
-fn remove_existing_path(path: &std::path::Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-fn move_across_devices(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    let from_meta = std::fs::symlink_metadata(from)?;
-    if from_meta.file_type().is_symlink() {
-        copy_symlink(from, to)?;
-        std::fs::remove_file(from)?;
-        return Ok(());
-    }
-
-    if from_meta.is_dir() {
-        copy_dir_recursive(from, to)?;
-        std::fs::remove_dir_all(from)?;
-        return Ok(());
-    }
-
-    std::fs::copy(from, to)?;
-    std::fs::remove_file(from)?;
-    Ok(())
-}
-
-fn copy_dir_recursive(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    std::fs::create_dir(to)?;
-
-    for entry in std::fs::read_dir(from)? {
+fn read_dir(path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(path)? {
         let entry = entry?;
-        let from_child = entry.path();
-        let to_child = to.join(entry.file_name());
-        let meta = std::fs::symlink_metadata(&from_child)?;
-
-        if meta.file_type().is_symlink() {
-            copy_symlink(&from_child, &to_child)?;
-        } else if meta.is_dir() {
-            copy_dir_recursive(&from_child, &to_child)?;
-        } else {
-            std::fs::copy(&from_child, &to_child)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if should_ignore(&name) {
+            continue;
+        }
+        if let Ok(kind) = entry.file_type() {
+            let is_dir = kind.is_dir();
+            entries.push(DirEntryInfo { name, is_dir });
         }
     }
-
-    Ok(())
+    Ok(entries)
 }
-
-#[cfg(unix)]
-fn copy_symlink(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    let target = std::fs::read_link(from)?;
-    std::os::unix::fs::symlink(target, to)
-}
-
-#[cfg(windows)]
-fn copy_symlink(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    let target = std::fs::read_link(from)?;
-    match std::fs::metadata(from) {
-        Ok(meta) if meta.is_dir() => std::os::windows::fs::symlink_dir(target, to),
-        _ => std::os::windows::fs::symlink_file(target, to),
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn copy_symlink(_from: &std::path::Path, _to: &std::path::Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "symlinks are not supported on this platform",
-    ))
-}
-
-fn apply_create_file(
-    path: &std::path::Path,
-    overwrite: bool,
-    ignore_if_exists: bool,
-) -> Result<(), String> {
-    match std::fs::metadata(path) {
-        Ok(meta) => {
-            if ignore_if_exists {
-                return Ok(());
-            }
-            if meta.is_dir() {
-                return Err("path exists and is a directory".to_string());
-            }
-            if overwrite {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(path)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            } else {
-                Err("path exists".to_string())
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn apply_rename_file(
-    old_path: &std::path::Path,
-    new_path: &std::path::Path,
-    overwrite: bool,
-    ignore_if_exists: bool,
-) -> Result<(), String> {
-    if ignore_if_exists && std::fs::metadata(new_path).is_ok() {
-        return Ok(());
-    }
-
-    if overwrite {
-        if let Ok(meta) = std::fs::metadata(new_path) {
-            if meta.is_dir() {
-                std::fs::remove_dir_all(new_path).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::remove_file(new_path).map_err(|e| e.to_string())?;
-            }
-        }
-    }
-
-    std::fs::rename(old_path, new_path).map_err(|e| e.to_string())
-}
-
-fn apply_delete_file(
-    path: &std::path::Path,
-    recursive: bool,
-    ignore_if_not_exists: bool,
-) -> Result<(), String> {
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if ignore_if_not_exists {
-                return Ok(());
-            }
-            return Err(e.to_string());
-        }
-        Err(e) => return Err(e.to_string()),
-    };
-
-    if meta.is_dir() {
-        if recursive {
-            std::fs::remove_dir_all(path).map_err(|e| e.to_string())
-        } else {
-            std::fs::remove_dir(path).map_err(|e| e.to_string())
-        }
-    } else {
-        std::fs::remove_file(path).map_err(|e| e.to_string())
-    }
-}
-
-fn write_rope_to_path(path: &std::path::Path, rope: &Rope) -> std::io::Result<()> {
-    let file = std::fs::File::create(path)?;
-    let mut writer = std::io::BufWriter::new(file);
-    for chunk in rope.chunks() {
-        writer.write_all(chunk.as_bytes())?;
-    }
-    writer.flush()
-}
-
-fn apply_text_edits_to_path(
-    path: &std::path::Path,
-    edits: &[LspTextEdit],
-    encoding: LspPositionEncoding,
-) -> Result<(), String> {
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut rope = Rope::from_str(&content);
-    apply_text_edits_to_rope(&mut rope, edits, encoding);
-    write_rope_to_path(path, &rope).map_err(|e| e.to_string())
-}
-
-fn apply_text_edits_to_rope(rope: &mut Rope, edits: &[LspTextEdit], encoding: LspPositionEncoding) {
-    for edit in edits_back_to_front(edits) {
-        let start = char_at_position(rope, edit.range.start, encoding);
-        let end = char_at_position(rope, edit.range.end, encoding).max(start);
-        rope.remove(start..end);
-        rope.insert(start, &edit.new_text);
-    }
-}
-
-#[cfg(test)]
-#[path = "../../../../../tests/unit/kernel/services/adapters/runtime/async_runtime.rs"]
-mod tests;

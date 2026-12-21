@@ -27,7 +27,6 @@ pub enum Effect {
     },
     DeletePath {
         path: PathBuf,
-        is_dir: bool,
     },
     ReloadSettings,
     OpenSettings,

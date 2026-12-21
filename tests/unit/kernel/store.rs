@@ -410,10 +410,7 @@ fn pending_file_operations_stay_inside_the_workspace() {
 
     let path = outside.path().join("x.txt");
     for pending in [
-        PendingAction::DeletePath {
-            path: path.clone(),
-            is_dir: false,
-        },
+        PendingAction::DeletePath { path: path.clone() },
         PendingAction::RenamePath {
             from: path,
             to: root.join("dst.txt"),
@@ -708,7 +705,7 @@ fn explorer_delete_confirm_produces_delete_effect() {
     let result = store.dispatch(Action::ConfirmDialogChoose(0));
     assert!(matches!(
         result.effects.as_slice(),
-        [Effect::DeletePath { path, is_dir: false }] if path.ends_with("to_delete.txt")
+        [Effect::DeletePath { path }] if path.ends_with("to_delete.txt")
     ));
 }
 

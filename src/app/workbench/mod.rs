@@ -1,13 +1,12 @@
 //! 工作台模块：统一管理视图和输入分发
 
 use crate::core::event::InputEvent;
-use crate::core::wakeup::WakeupSender;
 use crate::core::Command;
 use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
-use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, RecentFiles};
+use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, FileOp, RecentFiles};
 use crate::kernel::services::adapters::{
     ClipboardService, FileWatcherService, GlobalSearchService, KeybindingService, LspService,
     SearchService, SearchTask,
@@ -200,11 +199,7 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    pub fn new(
-        root_path: &Path,
-        runtime: AsyncRuntime,
-        wakeup: Option<WakeupSender>,
-    ) -> std::io::Result<Self> {
+    pub fn new(root_path: &Path, runtime: AsyncRuntime) -> std::io::Result<Self> {
         let file_tree = build_file_tree(root_path)?;
         let absolute_root = file_tree.absolute_root().to_path_buf();
         let mut keybindings = KeybindingService::new();
@@ -246,15 +241,15 @@ impl Workbench {
             palette: Default::default(),
         };
 
-        let minimap = MinimapState::new(runtime.tokio_handle(), wakeup.clone());
-        let pictures = PictureState::new(runtime.tokio_handle(), wakeup.clone());
+        let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
+        let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new();
-        if let Some(wakeup) = wakeup {
+        if let Some(wakeup) = runtime.wakeup() {
             kernel_services.set_wakeup(wakeup);
         }
         let _ = kernel_services.register(ClipboardService::new());
-        let _ = kernel_services.register(SearchService::new(runtime.tokio_handle().clone()));
-        let _ = kernel_services.register(GlobalSearchService::new(runtime.tokio_handle().clone()));
+        let _ = kernel_services.register(SearchService::new(runtime.tokio_handle()));
+        let _ = kernel_services.register(GlobalSearchService::new(runtime.tokio_handle()));
         let _ = kernel_services.register(keybindings);
         if lsp_enabled() {
             let ctx = kernel_services.context();
@@ -471,10 +466,6 @@ impl Workbench {
                     head,
                 });
             }
-            AppMessage::FileError { path, error } => {
-                tracing::error!(path = %path.display(), error = %error, "load_file failed");
-                self.notify_failure("open", &path, &error);
-            }
             AppMessage::PathCreated { path, is_dir } => {
                 self.dispatch_kernel(KernelAction::ExplorerPathCreated { path, is_dir });
             }
@@ -484,22 +475,18 @@ impl Workbench {
             AppMessage::PathRenamed { from, to } => {
                 self.dispatch_kernel(KernelAction::ExplorerPathRenamed { from, to });
             }
-            AppMessage::FsOpError {
-                op,
-                path,
-                to,
-                error,
-            } => {
-                tracing::warn!(op, path = %path.display(), ?to, error, "workbench.fs_op_failed");
+            AppMessage::FileOpFailed { op, path, error } => {
+                tracing::warn!(?op, path = %path.display(), %error, "file operation failed");
                 let verb = match op {
-                    "write_file" => "save",
-                    "create_file" | "create_dir" | "apply_create_file" => "create",
-                    "rename_path" | "apply_rename_file" => "move",
-                    "copy_path" => "copy",
-                    "delete_path" | "apply_delete_file" => "delete",
-                    _ => "edit",
+                    FileOp::Open => "open",
+                    FileOp::Save => "save",
+                    FileOp::Create => "create",
+                    FileOp::Move => "move",
+                    FileOp::Copy => "copy",
+                    FileOp::Delete => "delete",
+                    FileOp::Edit => "edit",
                 };
-                self.notify_failure(verb, &path, &error);
+                self.notify_failure(verb, &path, &error.to_string());
             }
             AppMessage::FileReloaded { request, content } => {
                 self.dispatch_editor(EditorAction::FileReloaded { content, request });

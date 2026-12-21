@@ -85,7 +85,7 @@ impl super::Store {
         } else {
             format!("Delete file \"{label}\"?")
         };
-        let delete = PendingAction::DeletePath { path, is_dir };
+        let delete = PendingAction::DeletePath { path };
         self.open_confirm_dialog(message, [(KeyCode::Enter, "Delete", delete)])
     }
 }

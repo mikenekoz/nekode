@@ -153,7 +153,6 @@ pub enum PendingAction {
     Restart,
     DeletePath {
         path: PathBuf,
-        is_dir: bool,
     },
     RenamePath {
         from: PathBuf,

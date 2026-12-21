@@ -1,7 +1,19 @@
 use crate::kernel::editor::{ParsedSyntax, ReloadRequest, TabId};
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::models::OpId;
+use std::io;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOp {
+    Open,
+    Save,
+    Create,
+    Move,
+    Copy,
+    Delete,
+    Edit,
+}
 
 pub enum AppMessage {
     DirLoaded {
@@ -17,10 +29,6 @@ pub enum AppMessage {
     FileLoaded {
         path: PathBuf,
         content: String,
-    },
-    FileError {
-        path: PathBuf,
-        error: String,
     },
     FileSaved {
         pane: usize,
@@ -41,11 +49,10 @@ pub enum AppMessage {
         from: PathBuf,
         to: PathBuf,
     },
-    FsOpError {
-        op: &'static str,
+    FileOpFailed {
+        op: FileOp,
         path: PathBuf,
-        to: Option<PathBuf>,
-        error: String,
+        error: io::Error,
     },
     FileReloaded {
         request: ReloadRequest,

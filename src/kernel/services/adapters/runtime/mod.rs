@@ -1,7 +1,9 @@
-//! Async runtime adapter: executes IO effects and sends messages back to the UI layer.
+//! 在后台读写文件、解析语法，结果送回主循环。
 
 mod async_runtime;
+mod fs_ops;
 mod message;
 
 pub use async_runtime::AsyncRuntime;
-pub use message::AppMessage;
+pub use fs_ops::is_same_entry;
+pub use message::{AppMessage, FileOp};
