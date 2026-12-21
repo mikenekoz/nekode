@@ -62,6 +62,14 @@ impl Workbench {
         MouseTarget::Focused
     }
 
+    /// 记下指针在哪个标签上；移开或被别的东西挡住就没有。返回有没有变化。
+    pub(super) fn track_hovered_tab(&mut self, target: MouseTarget, event: &MouseEvent) -> bool {
+        let at = Pos::new(event.column, event.row);
+        let is_free = target == MouseTarget::Focused && self.ui_runtime.capture().is_none();
+        let hovered = self.tab_row.tab_at(at).filter(|_| is_free);
+        std::mem::replace(&mut self.interaction.hovered_tab, hovered) != hovered
+    }
+
     pub(super) fn dispatch_mouse(
         &mut self,
         target: MouseTarget,

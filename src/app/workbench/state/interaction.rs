@@ -8,5 +8,7 @@ pub(in crate::app::workbench) struct InteractionState {
     /// 正在拖编辑区的滚动条：指针抓在滑块的第几行。
     pub(in crate::app::workbench) editor_scrollbar_drag: Option<u16>,
     pub(in crate::app::workbench) editor_scrollbar_hover: bool,
+    /// 指针在第几个标签上。
+    pub(in crate::app::workbench) hovered_tab: Option<usize>,
     pub(in crate::app::workbench) editor_mouse: EditorMouseTracker,
 }

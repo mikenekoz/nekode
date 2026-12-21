@@ -22,15 +22,12 @@ use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScroll
 use super::search_bar_layout::{
     search_bar_match_info, search_bar_nav_origin, windowed_search_text, SEARCH_NAV_BUTTONS_WIDTH,
 };
-use super::tab_row::{compute_tab_row_layout, ellipsize_title};
 
 // U+250A "BOX DRAWINGS LIGHT QUADRUPLE DASH VERTICAL" keeps guides subtle.
 const INDENT_GUIDE_SYMBOL: &str = "\u{250A}";
 
 /// Width of the search bar navigation buttons: " ▲ ▼ ✕"
 const SEARCH_NAV_BUTTONS: &str = " \u{25B2} \u{25BC} \u{2715}";
-/// 活动标签左缘的强调竖条。
-const ACTIVE_TAB_BAR: char = '\u{258E}';
 const V_SCROLL_TRACK_SYMBOL: char = '│';
 const V_SCROLL_THUMB_SYMBOL: char = '█';
 
@@ -41,11 +38,11 @@ pub struct TransientRowHighlight {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EditorPaneRenderOptions {
-    pub hovered_tab: Option<usize>,
     pub show_vertical_scrollbar: bool,
     pub transient_row_highlight: Option<TransientRowHighlight>,
 }
 
+/// 正文、滚动条和搜索栏。标签栏由 `TabRow::paint` 画。
 pub fn paint_editor_pane(
     painter: &mut Painter,
     layout: &EditorPaneLayout,
@@ -58,8 +55,6 @@ pub fn paint_editor_pane(
     if layout.area.is_empty() {
         return;
     }
-
-    paint_tabs(painter, layout.tab_area, pane, theme, options.hovered_tab);
 
     if let Some(search_area) = layout.search_area {
         paint_search_bar(painter, search_area, &pane.search_bar, theme);
@@ -134,85 +129,6 @@ fn effective_viewport(
     }
 
     (line_offset, horiz_offset)
-}
-
-fn paint_tabs(
-    painter: &mut Painter,
-    area: Rect,
-    pane: &EditorPaneState,
-    theme: &Theme,
-    hovered_tab: Option<usize>,
-) {
-    if area.is_empty() {
-        return;
-    }
-
-    // Clear tab bar background to avoid leaking old content on partial redraws.
-    if pane.tabs.is_empty() {
-        painter.fill_rect(area, Style::default().bg(theme.editor_bg));
-        return;
-    }
-    let base = Style::default().bg(theme.tab_bar_bg).fg(theme.palette_fg);
-    painter.fill_rect(area, base);
-
-    // 有分层底色时，活动标签与编辑区同色、像从标签栏里“接”下来；没有时用选中色标出。
-    let (active_bg, active_fg) = if theme.is_layered() {
-        (theme.editor_bg, theme.palette_fg)
-    } else {
-        (theme.palette_selected_bg, theme.palette_selected_fg)
-    };
-    let y = area.y;
-    let row_clip = Rect::new(area.x, y, area.w, 1.min(area.h));
-    let row_layout = compute_tab_row_layout(area, pane, hovered_tab);
-
-    for slot in row_layout.slots {
-        let tab = &pane.tabs[slot.index];
-        let active = slot.index == pane.active;
-        let is_hovered = hovered_tab == Some(slot.index);
-
-        if active && slot.end > slot.start {
-            let style = Style::default().bg(active_bg).fg(active_fg);
-            painter.fill_rect(Rect::new(slot.start, y, slot.end - slot.start, 1), style);
-            painter.vline(
-                Pos::new(slot.start, y),
-                1,
-                ACTIVE_TAB_BAR,
-                style.fg(theme.focus_border),
-            );
-        }
-
-        let text_style = if active {
-            Style::default()
-                .fg(active_fg)
-                .bg(active_bg)
-                .add_mod(Mod::BOLD)
-        } else {
-            Style::default().fg(theme.palette_muted_fg)
-        };
-
-        if let Some(dirty_x) = slot.dirty_x {
-            let dirty_style = text_style.fg(theme.warning_fg);
-            painter.text_clipped(Pos::new(dirty_x, y), "● ", dirty_style, row_clip);
-        }
-
-        if slot.title_width > 0 {
-            let title = ellipsize_title(tab.title.as_str(), slot.title_width);
-            painter.text_clipped(Pos::new(slot.title_x, y), title, text_style, row_clip);
-        }
-
-        if is_hovered {
-            if let Some(close_x) = slot.close_start {
-                if close_x < slot.close_end {
-                    let close_style = if active {
-                        text_style
-                    } else {
-                        Style::default().fg(theme.accent_fg)
-                    };
-                    painter.text_clipped(Pos::new(close_x, y), "×", close_style, row_clip);
-                }
-            }
-        }
-    }
 }
 
 fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, theme: &Theme) {

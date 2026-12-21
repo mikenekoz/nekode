@@ -223,6 +223,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 * **Tabs**:
   * Left-click switches tabs; middle-click or clicking `x` closes a tab (it asks first if there are unsaved changes).
   * Drag tabs to reorder them.
+  * When there are more tabs than fit, scroll the wheel over the tab bar or click `‹3` / `2›` at its ends.
   * Right-click menu: Close, Close Others, Close to the Right, Close All.
 * **Editor**:
   * Click to place the cursor, double-click to select a word, triple-click to select a line, drag to select text.
@@ -237,6 +238,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
+  * **Tab bar**: `●` marks unsaved changes and a red name marks errors. Files with the same name also show their folder, such as `mod.rs store` and `mod.rs editor`.
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.

@@ -14,8 +14,8 @@ use crate::ui::core::style::Style as UiStyle;
 use crate::ui::core::tree::{Node, NodeKind, Sense};
 use crate::views::doc;
 use crate::views::{
-    compute_editor_pane_layout, compute_tab_row_layout, cursor_position_editor, paint_editor_pane,
-    EditorPaneLayout, EditorPaneRenderOptions, TransientRowHighlight,
+    compute_editor_pane_layout, cursor_position_editor, paint_editor_pane, EditorPaneLayout,
+    EditorPaneRenderOptions, TabRow, TransientRowHighlight,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -537,15 +537,18 @@ impl Workbench {
         }
 
         let pane = self.active_editor_pane();
-        let hovered_tab = self.hovered_tab_index();
         let editor = &self.store.state().editor;
         let Some(pane_state) = editor.pane(pane) else {
             return;
         };
         push_editor_area_node(&mut self.ui_tree, pane, &layout);
-        push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, hovered_tab);
+        self.tab_row.layout(layout.tab_area, pane_state);
+        push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, &self.tab_row);
 
         let mut painter = Painter::new();
+        let hovered_tab = self.interaction.hovered_tab;
+        self.tab_row
+            .paint(&mut painter, pane_state, &self.theme.core, hovered_tab);
         paint_editor_pane(
             &mut painter,
             &layout,
@@ -553,7 +556,6 @@ impl Workbench {
             &editor.config,
             &self.theme.core,
             EditorPaneRenderOptions {
-                hovered_tab,
                 show_vertical_scrollbar: self.show_editor_vertical_scrollbar(&layout),
                 transient_row_highlight: self.definition_jump_row(),
             },
@@ -658,7 +660,7 @@ fn push_editor_tab_nodes(
     pane: usize,
     layout: &EditorPaneLayout,
     pane_state: &EditorPaneState,
-    hovered_tab: Option<usize>,
+    tab_row: &TabRow,
 ) {
     let area = layout.tab_area;
     if area.is_empty() {
@@ -679,15 +681,10 @@ fn push_editor_tab_nodes(
         kind: NodeKind::TabBar { pane },
     });
 
-    let row_layout = compute_tab_row_layout(area, pane_state, hovered_tab);
-    for slot in row_layout.slots {
+    for slot in tab_row.slots() {
         let Some(tab) = pane_state.tabs.get(slot.index) else {
             continue;
         };
-        if slot.hit_end <= slot.start {
-            continue;
-        }
-
         let node_id = IdPath::root("workbench")
             .push_str("tab")
             .push_u64(pane as u64)
@@ -695,7 +692,7 @@ fn push_editor_tab_nodes(
             .finish();
         ui_tree.push(Node {
             id: node_id,
-            rect: UiRect::new(slot.start, area.y, slot.hit_end - slot.start, area.h),
+            rect: slot.title_area(),
             layer: 0,
             z: 0,
             sense: Sense::CLICK | Sense::DRAG_SOURCE | Sense::CONTEXT_MENU,

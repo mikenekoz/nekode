@@ -10,9 +10,7 @@ use crate::ui::core::input::DragPayload;
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Mod as UiMod, Style as UiStyle};
 use crate::ui::core::theme::Theme;
-use crate::views::{
-    compute_editor_pane_layout, cursor_position_editor, tab_insertion_index, tab_insertion_x,
-};
+use crate::views::{compute_editor_pane_layout, cursor_position_editor};
 
 pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area: Rect) {
     let _scope = perf::scope("render.frame");
@@ -168,14 +166,8 @@ fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: R
         (Some(DropIntent::OpenFile { .. }), _, Some(layout)) => {
             painter.style_rect(layout.tab_area, highlight);
         }
-        (Some(DropIntent::MoveTab { to_pane }), _, Some(layout)) => {
-            let hovered = workbench.hovered_tab_index();
-            let pane = workbench.store.state().editor.pane(to_pane);
-            let marker_x = pane.and_then(|pane| {
-                let index = tab_insertion_index(&layout, pane, pointer.x, pointer.y, hovered)?;
-                tab_insertion_x(&layout, pane, hovered, index)
-            });
-            if let Some(x) = marker_x {
+        (Some(DropIntent::MoveTab { .. }), _, Some(layout)) => {
+            if let Some((_, x)) = workbench.tab_row.insertion(pointer) {
                 let marker = UiStyle::default()
                     .bg(theme.focus_border)
                     .fg(theme.palette_fg);

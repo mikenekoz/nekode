@@ -67,8 +67,9 @@ fn handle_mouse(
     let ui_out = workbench
         .ui_runtime
         .on_input(event, &workbench.ui_tree, &WorkbenchDragDropRules);
+    let hover_changed = workbench.track_hovered_tab(target, mouse_event);
     match workbench.dispatch_mouse(target, mouse_event, &ui_out) {
-        EventResult::Ignored if ui_out.needs_redraw => EventResult::Consumed,
+        EventResult::Ignored if ui_out.needs_redraw || hover_changed => EventResult::Consumed,
         result => result,
     }
 }

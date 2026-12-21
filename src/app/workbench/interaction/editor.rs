@@ -18,9 +18,9 @@ use crate::views::editor::coord;
 use crate::views::markdown::MarkdownDocument;
 use crate::views::{
     compute_editor_pane_layout, hit_test_editor_mouse, hit_test_editor_mouse_drag,
-    hit_test_editor_tab, hit_test_editor_vertical_scrollbar, hit_test_search_bar,
-    hit_test_tab_hover, tab_insertion_index, vertical_scrollbar_metrics, EditorPaneLayout,
-    EditorVerticalScrollbarHitResult, SearchBarHitResult, TabHitResult, VerticalScrollbarMetrics,
+    hit_test_editor_vertical_scrollbar, hit_test_search_bar, vertical_scrollbar_metrics,
+    EditorPaneLayout, EditorVerticalScrollbarHitResult, SearchBarHitResult, TabRowHit,
+    VerticalScrollbarMetrics,
 };
 use std::time::Instant;
 
@@ -46,7 +46,7 @@ impl Workbench {
         handled |= match event.kind {
             MouseEventKind::Down(MouseButton::Left) => self.press_in_editor(&layout, event),
             MouseEventKind::Down(MouseButton::Middle) => {
-                let tab = self.tab_at(&layout, event);
+                let tab = self.tab_row.tab_at(Pos::new(event.column, event.row));
                 if let Some(index) = tab {
                     self.close_tab(index);
                 }
@@ -55,16 +55,19 @@ impl Workbench {
             MouseEventKind::Down(MouseButton::Right) => true,
             MouseEventKind::Drag(MouseButton::Left) => self.drag_in_editor(&layout, event),
             MouseEventKind::Up(MouseButton::Left) => {
-                self.release_in_editor(&layout, ui_out);
+                self.release_in_editor(ui_out);
                 true
             }
             MouseEventKind::Up(MouseButton::Right) => self.open_editor_menu(&layout, ui_out),
-            MouseEventKind::Moved => self.hover_in_editor(&layout, event),
+            MouseEventKind::Moved => {
+                self.hover_in_editor(&layout, event);
+                false
+            }
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
             | MouseEventKind::ScrollLeft
             | MouseEventKind::ScrollRight => {
-                self.scroll_by_wheel(event);
+                self.scroll_by_wheel(&layout, event);
                 true
             }
             _ => false,
@@ -81,18 +84,6 @@ impl Workbench {
         let pane = editor.pane(self.active_editor_pane())?;
         let area = self.frame_layout.editor_area?;
         Some(compute_editor_pane_layout(area, pane, &editor.config))
-    }
-
-    /// 鼠标停在第几个标签页上；它会多显示一个关闭按钮，算标签位置时要算进去。
-    pub(in super::super) fn hovered_tab_index(&self) -> Option<usize> {
-        let (pane, index) = self.store.state().ui.hovered_tab?;
-        (pane == self.active_editor_pane()).then_some(index)
-    }
-
-    fn tab_at(&self, layout: &EditorPaneLayout, event: &MouseEvent) -> Option<usize> {
-        let pane = self.store.state().editor.pane(self.active_editor_pane())?;
-        let hovered = self.hovered_tab_index();
-        hit_test_tab_hover(layout, pane, event.column, event.row, hovered)
     }
 
     /// 界面节点 `id` 是哪个标签页，返回面板与序号。
@@ -147,10 +138,13 @@ impl Workbench {
             });
             return true;
         }
-        if let Some(hit) = hit_test_editor_tab(layout, pane, x, y, self.hovered_tab_index()) {
-            // 点标题要等松开时才切换，这样拖动标签页不会先切过去。
-            if let TabHitResult::CloseButton(index) = hit {
-                self.close_tab(index);
+        if let Some(hit) = self.tab_row.hit(Pos::new(x, y)) {
+            match hit {
+                // 等松开时才切换，这样拖动标签页不会先切过去。
+                TabRowHit::Title(_) => {}
+                TabRowHit::Close(index) => self.close_tab(index),
+                TabRowHit::Earlier => self.tab_row.page(false),
+                TabRowHit::Later => self.tab_row.page(true),
             }
             return true;
         }
@@ -264,7 +258,7 @@ impl Workbench {
         true
     }
 
-    fn release_in_editor(&mut self, layout: &EditorPaneLayout, ui_out: &UiRuntimeOutput) {
+    fn release_in_editor(&mut self, ui_out: &UiRuntimeOutput) {
         if self.interaction.editor_scrollbar_drag.take().is_some() {
             return;
         }
@@ -281,7 +275,7 @@ impl Workbench {
                     payload,
                     target,
                     pos,
-                } => self.drop_tab(layout, payload, target, pos),
+                } => self.drop_tab(payload, target, pos),
                 UiEvent::DragEnd { id, .. } => on_tab |= self.tab_of_node(id).is_some(),
                 _ => {}
             }
@@ -293,7 +287,7 @@ impl Workbench {
         }
     }
 
-    fn drop_tab(&mut self, layout: &EditorPaneLayout, payload: DragPayload, target: Id, pos: Pos) {
+    fn drop_tab(&mut self, payload: DragPayload, target: Id, pos: Pos) {
         let DragPayload::Tab { tab_id } = payload else {
             return;
         };
@@ -302,11 +296,7 @@ impl Workbench {
         let Some(DropIntent::MoveTab { to_pane: pane }) = intent else {
             return;
         };
-        let hovered = self.hovered_tab_index();
-        let pane_state = self.store.state().editor.pane(pane);
-        let to_index =
-            pane_state.and_then(|state| tab_insertion_index(layout, state, pos.x, pos.y, hovered));
-        if let Some(to_index) = to_index {
+        if let Some((to_index, _)) = self.tab_row.insertion(pos) {
             let tab_id = TabId::new(tab_id);
             self.dispatch_editor(EditorAction::MoveTab {
                 pane,
@@ -364,7 +354,7 @@ impl Workbench {
         }
     }
 
-    fn hover_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
+    fn hover_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) {
         let pane = self.active_editor_pane();
         self.ui.hover_popup.target = hit_test_editor_mouse(layout, event.column, event.row)
             .and_then(|(x, y)| self.source_pos(x, y))
@@ -374,13 +364,9 @@ impl Workbench {
                 col,
                 anchor: (event.column, event.row),
             });
-        self.dispatch_kernel(match self.tab_at(layout, event) {
-            Some(index) => KernelAction::SetHoveredTab { pane, index },
-            None => KernelAction::ClearHoveredTab,
-        })
     }
 
-    fn scroll_by_wheel(&mut self, event: &MouseEvent) {
+    fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) {
         let config = &self.store.state().editor.config;
         let lines = config.scroll_step().max(1) as isize;
         let columns = lines * config.tab_size.max(1) as isize;
@@ -392,6 +378,10 @@ impl Workbench {
             _ => (0, columns),
         };
 
+        if layout.tab_area.contains(Pos::new(event.column, event.row)) {
+            self.tab_row.scroll_by((lines + columns).signum());
+            return;
+        }
         // 指针在补全说明上时滚的是说明，编辑器不能在它下面跟着动。
         let doc = &mut self.ui.completion_doc.viewport;
         if self.store.state().ui.completion.visible && doc.contains(event.column, event.row) {

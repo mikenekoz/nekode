@@ -521,15 +521,6 @@ impl Store {
                 self.state.ui.command_line.selected = index;
                 self.run_command_line()
             }
-            Action::SetHoveredTab { pane, index } => {
-                let prev = self.state.ui.hovered_tab;
-                self.state.ui.hovered_tab = Some((pane, index));
-                DispatchResult::changed(prev != self.state.ui.hovered_tab)
-            }
-            Action::ClearHoveredTab => {
-                let prev = self.state.ui.hovered_tab.take();
-                DispatchResult::changed(prev.is_some())
-            }
             Action::CloseTab { pane, index } => {
                 let pane_state = self.state.editor.pane(pane);
                 let tab = pane_state.and_then(|pane| pane.tabs.get(index));

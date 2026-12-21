@@ -23,7 +23,7 @@ use crate::ui::backend::Backend;
 use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColors};
 use crate::ui::core::geom::Rect;
 use crate::views::markdown::MarkdownDocument;
-use crate::views::ExplorerView;
+use crate::views::{ExplorerView, TabRow};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -191,6 +191,7 @@ pub struct Workbench {
     palette_refresh_requested: bool,
     pending_completion_rank_save_deadline: Option<Instant>,
     file_watcher: Option<FileWatcherService>,
+    tab_row: TabRow,
     outline: OutlineState,
     preview: PreviewState,
     recent_files: RecentFiles,
@@ -320,6 +321,7 @@ impl Workbench {
                     None
                 }
             },
+            tab_row: TabRow::default(),
             outline: OutlineState::default(),
             preview: PreviewState::default(),
             recent_files,
