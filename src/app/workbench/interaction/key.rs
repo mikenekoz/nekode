@@ -1,50 +1,26 @@
+use super::super::state::CompletionDocState;
 use super::super::Workbench;
-use crate::core::event::{InputEvent, Key, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+use crate::core::event::{Key, KeyCode, KeyEvent, KeyModifiers};
 use crate::core::Command;
 use crate::kernel::services::adapters::perf;
-use crate::kernel::services::adapters::{KeybindingContext, KeybindingService};
+use crate::kernel::services::adapters::{KeybindingContext, KeybindingService, LspService};
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, OverlayKind};
 use crate::tui::view::EventResult;
 use std::time::Instant;
 
 impl Workbench {
-    pub(in super::super) fn record_user_input(&mut self, event: &InputEvent) {
-        let preserve_hover = matches!(
-            event,
-            InputEvent::Mouse(me)
-                if self.store.state().ui.hover.is_active()
-                    && self.ui.hover_popup.last_area.is_some_and(|a| {
-                        super::super::util::rect_contains(a, me.column, me.row)
-                    })
-                    && matches!(
-                        me.kind,
-                        MouseEventKind::Moved
-                            | MouseEventKind::ScrollUp
-                            | MouseEventKind::ScrollDown
-                            | MouseEventKind::ScrollLeft
-                            | MouseEventKind::ScrollRight
-                    )
-        );
-
+    pub(in super::super) fn record_user_input(&mut self) {
         self.last_input_at = Instant::now();
-        if !preserve_hover {
-            self.ui.hover_popup.last_request = None;
-            self.ui.hover_popup.last_anchor = None;
-        }
+        self.ui.hover_popup.last_request = None;
+        self.ui.hover_popup.last_anchor = None;
         self.lsp_sync.debounce.inlay_hints = None;
         self.lsp_sync.debounce.folding_range = None;
 
-        if !preserve_hover {
-            if let Some(service) = self
-                .kernel_services
-                .get_mut::<crate::kernel::services::adapters::LspService>()
-            {
-                service.cancel_hover();
-            }
-
-            if self.store.state().ui.hover.is_active() {
-                let _ = self.dispatch_kernel(KernelAction::LspHoverClear);
-            }
+        if let Some(service) = self.kernel_services.get_mut::<LspService>() {
+            service.cancel_hover();
+        }
+        if self.store.state().ui.hover.is_active() {
+            let _ = self.dispatch_kernel(KernelAction::LspHoverClear);
         }
     }
 
@@ -125,39 +101,39 @@ impl Workbench {
             match (key_event.code, key_event.modifiers) {
                 (KeyCode::Esc, _) => {
                     let _ = self.dispatch_kernel(KernelAction::CompletionClose);
-                    self.reset_completion_doc_state();
+                    self.ui.completion_doc = CompletionDocState::default();
                     return EventResult::Consumed;
                 }
                 (KeyCode::Tab, _) => {
                     let _ =
                         self.dispatch_kernel(KernelAction::CompletionMoveSelection { delta: 1 });
-                    self.reset_completion_doc_scroll();
+                    self.ui.completion_doc.viewport.scroll_to_top();
                     return EventResult::Consumed;
                 }
                 (KeyCode::BackTab, _) => {
                     let _ =
                         self.dispatch_kernel(KernelAction::CompletionMoveSelection { delta: -1 });
-                    self.reset_completion_doc_scroll();
+                    self.ui.completion_doc.viewport.scroll_to_top();
                     return EventResult::Consumed;
                 }
                 (KeyCode::PageUp, _) => {
-                    let step = self.completion_doc_view_height().max(1) as isize;
-                    let _ = self.scroll_completion_doc_by(-step);
+                    let doc = &mut self.ui.completion_doc.viewport;
+                    doc.scroll_by(-doc.page());
                     return EventResult::Consumed;
                 }
                 (KeyCode::PageDown, _) => {
-                    let step = self.completion_doc_view_height().max(1) as isize;
-                    let _ = self.scroll_completion_doc_by(step);
+                    let doc = &mut self.ui.completion_doc.viewport;
+                    doc.scroll_by(doc.page());
                     return EventResult::Consumed;
                 }
                 (KeyCode::Char('u' | 'U'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                    let half = (self.completion_doc_view_height() / 2).max(1) as isize;
-                    let _ = self.scroll_completion_doc_by(-half);
+                    let doc = &mut self.ui.completion_doc.viewport;
+                    doc.scroll_by(-(doc.page() / 2).max(1));
                     return EventResult::Consumed;
                 }
                 (KeyCode::Char('d' | 'D'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                    let half = (self.completion_doc_view_height() / 2).max(1) as isize;
-                    let _ = self.scroll_completion_doc_by(half);
+                    let doc = &mut self.ui.completion_doc.viewport;
+                    doc.scroll_by((doc.page() / 2).max(1));
                     return EventResult::Consumed;
                 }
                 (KeyCode::Enter, _) => {
@@ -190,7 +166,7 @@ impl Workbench {
 
                     // Completion session ends; reset doc scroll for the next popup.
                     if !self.store.state().ui.completion.visible {
-                        self.reset_completion_doc_state();
+                        self.ui.completion_doc = CompletionDocState::default();
                     }
                     return EventResult::Consumed;
                 }

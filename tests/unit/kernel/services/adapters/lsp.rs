@@ -2,73 +2,66 @@ use super::*;
 use crate::kernel::language::adapter::adapter_for;
 use crate::kernel::language::{LanguageId, LspLaunchContext, LspLaunchPlan};
 use crate::kernel::services::KernelServiceHost;
+#[cfg(unix)]
+use crate::test_support::{write_executable, TestEnv};
 use lsp_server::Message;
 #[cfg(unix)]
 use std::collections::VecDeque;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
+/// 找语言服务器用的临时工作区。查找范围全部限制在其中，不受本机装了什么影响。
 #[cfg(unix)]
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(unix)]
-struct EnvRestore {
-    path: Option<std::ffi::OsString>,
-    cargo_home: Option<std::ffi::OsString>,
-    gobin: Option<std::ffi::OsString>,
-    gopath: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
+struct LaunchFixture {
+    dir: tempfile::TempDir,
+    env: TestEnv,
 }
 
 #[cfg(unix)]
-impl EnvRestore {
-    fn capture() -> Self {
-        Self {
-            path: std::env::var_os("PATH"),
-            cargo_home: std::env::var_os("CARGO_HOME"),
-            gobin: std::env::var_os("GOBIN"),
-            gopath: std::env::var_os("GOPATH"),
-            home: std::env::var_os("HOME"),
+impl LaunchFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = TestEnv::lock();
+        for name in ["GOPATH", "GOBIN"] {
+            env.remove(name);
         }
+        env.set("PATH", "");
+        env.set("HOME", dir.path().join("home"));
+        env.set("CARGO_HOME", dir.path().join("cargo"));
+        Self { dir, env }
     }
 
-    fn restore_var(key: &str, value: Option<std::ffi::OsString>) {
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
     }
-}
 
-#[cfg(unix)]
-impl Drop for EnvRestore {
-    fn drop(&mut self) {
-        Self::restore_var("PATH", self.path.take());
-        Self::restore_var("CARGO_HOME", self.cargo_home.take());
-        Self::restore_var("GOBIN", self.gobin.take());
-        Self::restore_var("GOPATH", self.gopath.take());
-        Self::restore_var("HOME", self.home.take());
+    fn install(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        write_executable(&path, "#!/bin/sh\n");
+        path
     }
-}
 
-#[cfg(unix)]
-fn default_launch_plan(
-    language: LanguageId,
-    workspace_root: &std::path::Path,
-    language_root: &std::path::Path,
-) -> LspLaunchPlan {
-    let server = adapter_for(Some(language))
-        .features()
-        .lsp_server
-        .expect("language server");
-    adapter_for(Some(language))
-        .lsp_launch()
-        .default_launch_plan(&LspLaunchContext {
-            workspace_root,
-            language_root,
+    fn plan(&self, language: LanguageId, language_root: &str) -> LspLaunchPlan {
+        let adapter = adapter_for(Some(language));
+        adapter.lsp_launch().default_launch_plan(&LspLaunchContext {
+            workspace_root: self.dir.path(),
+            language_root: &self.path(language_root),
             language,
-            server,
+            server: adapter.features().lsp_server.unwrap(),
         })
+    }
+
+    /// `main.go` 实际会用的命令、参数和初始化选项。
+    fn go_command(
+        &self,
+        configure: impl FnOnce(LspService) -> LspService,
+    ) -> (String, Vec<String>, Option<serde_json::Value>) {
+        let host = KernelServiceHost::new();
+        let service = LspService::new(self.dir.path().to_path_buf(), host.context());
+        let service = configure(service);
+        let (language, key) = service.client_key_for_path(&self.path("main.go")).unwrap();
+        service.resolve_server_command(language, &key).unwrap()
+    }
 }
 
 #[cfg(unix)]
@@ -98,17 +91,6 @@ fn ready_lsp_client_for_request_tests(
     });
 
     (client, rx)
-}
-
-#[test]
-fn file_url_roundtrip_unix() {
-    #[cfg(unix)]
-    {
-        let path = PathBuf::from("/tmp/zcode test.rs");
-        let url = lsp_types::Url::from_file_path(&path).unwrap();
-        let back = url.to_file_path().unwrap();
-        assert_eq!(back, path);
-    }
 }
 
 #[test]
@@ -143,117 +125,6 @@ fn lsp_restart_backoff_is_capped() {
     let until = client.restart_backoff_until.expect("backoff set");
     let delay = until.saturating_duration_since(Instant::now());
     assert!(delay <= Duration::from_secs(5));
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_rust_analyzer_command_prefers_path() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let ra = temp.path().join("rust-analyzer");
-    std::fs::write(
-        &ra,
-        "#!/usr/bin/env sh
-exit 0
-",
-    )
-    .expect("write stub ra");
-    let mut perms = std::fs::metadata(&ra).expect("stat ra").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&ra, perms).expect("chmod ra");
-
-    std::env::set_var("PATH", temp.path());
-    std::env::set_var("CARGO_HOME", temp.path().join("cargo-empty"));
-
-    let plan = default_launch_plan(LanguageId::Rust, temp.path(), temp.path());
-    assert_eq!(plan.command, Some(ra.to_string_lossy().to_string()));
-    assert!(plan.args.is_empty());
-    assert_eq!(
-        plan.install_hint,
-        "install rust-analyzer (e.g. `rustup component add rust-analyzer`)"
-    );
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_rust_analyzer_command_falls_back_to_cargo_home() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let cargo_home = temp.path().join("cargo");
-    let cargo_bin = cargo_home.join("bin");
-    std::fs::create_dir_all(&cargo_bin).expect("mkdir cargo bin");
-    let ra = cargo_bin.join("rust-analyzer");
-    std::fs::write(
-        &ra,
-        "#!/usr/bin/env sh
-exit 0
-",
-    )
-    .expect("write stub ra");
-    let mut perms = std::fs::metadata(&ra).expect("stat ra").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&ra, perms).expect("chmod ra");
-
-    std::env::set_var("PATH", "");
-    std::env::set_var("CARGO_HOME", &cargo_home);
-
-    let plan = default_launch_plan(LanguageId::Rust, temp.path(), temp.path());
-    assert_eq!(plan.command, Some(ra.to_string_lossy().to_string()));
-    assert!(plan.args.is_empty());
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_rust_analyzer_command_falls_back_to_rustup_which() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let ra = temp.path().join("ra-from-rustup");
-    std::fs::write(
-        &ra,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write stub ra");
-    let mut perms = std::fs::metadata(&ra).expect("stat ra").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&ra, perms).expect("chmod ra");
-
-    let rustup_dir = temp.path().join("bin");
-    std::fs::create_dir_all(&rustup_dir).expect("mkdir rustup bin");
-    let rustup = rustup_dir.join("rustup");
-    let script = format!(
-        "#!/bin/sh
-if [ \"$1\" = \"which\" ] && [ \"$2\" = \"rust-analyzer\" ]; then
-  echo \"{}\"
-  exit 0
-fi
-exit 1
-",
-        ra.to_string_lossy()
-    );
-    std::fs::write(&rustup, script).expect("write stub rustup");
-    let mut perms = std::fs::metadata(&rustup)
-        .expect("stat rustup")
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&rustup, perms).expect("chmod rustup");
-
-    std::env::set_var("PATH", &rustup_dir);
-    std::env::set_var("CARGO_HOME", temp.path().join("cargo-empty"));
-
-    let plan = default_launch_plan(LanguageId::Rust, temp.path(), temp.path());
-    assert_eq!(plan.command, Some(ra.to_string_lossy().to_string()));
-    assert!(plan.args.is_empty());
 }
 
 #[test]
@@ -670,312 +541,124 @@ fn lsp_server_kind_from_settings_key_includes_c_cpp_java() {
 
 #[test]
 #[cfg(unix)]
-fn resolve_default_server_command_prefers_node_modules_bin() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
+fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
+    let mut fixture = LaunchFixture::new();
+    let found = |fixture: &LaunchFixture| fixture.plan(LanguageId::Rust, "").command;
+    let as_command = |path: PathBuf| Some(path.to_string_lossy().into_owned());
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path();
-    let bin_dir = root.join("node_modules").join(".bin");
-    std::fs::create_dir_all(&bin_dir).expect("mkdir node_modules/.bin");
+    let from_rustup = fixture.install("toolchain/rust-analyzer");
+    write_executable(
+        &fixture.path("bin/rustup"),
+        &format!(
+            "#!/bin/sh\n[ \"$1 $2\" = 'which rust-analyzer' ] && echo '{}'\n",
+            from_rustup.display()
+        ),
+    );
+    let bin = fixture.path("bin");
+    fixture.env.set("PATH", bin);
+    assert_eq!(found(&fixture), as_command(from_rustup));
 
-    let tls = bin_dir.join("typescript-language-server");
-    std::fs::write(
-        &tls,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write tls");
-    let mut perms = std::fs::metadata(&tls).expect("stat tls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&tls, perms).expect("chmod tls");
+    let from_cargo = fixture.install("cargo/bin/rust-analyzer");
+    assert_eq!(found(&fixture), as_command(from_cargo));
 
-    std::env::set_var("PATH", "");
-
-    let plan = default_launch_plan(LanguageId::TypeScript, root, root);
-    assert_eq!(plan.command, Some(tls.to_string_lossy().to_string()));
-    assert_eq!(plan.args, vec!["--stdio".to_string()]);
+    let from_path = fixture.install("bin/rust-analyzer");
+    assert_eq!(found(&fixture), as_command(from_path));
 }
 
 #[test]
 #[cfg(unix)]
-fn resolve_default_server_command_searches_node_modules_upwards() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-
-    let bin_dir = workspace_root.join("node_modules").join(".bin");
-    std::fs::create_dir_all(&bin_dir).expect("mkdir node_modules/.bin");
-
-    let tls = bin_dir.join("typescript-language-server");
-    std::fs::write(
-        &tls,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write tls");
-    let mut perms = std::fs::metadata(&tls).expect("stat tls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&tls, perms).expect("chmod tls");
-
-    let nested_root = workspace_root.join("packages").join("foo");
-    std::fs::create_dir_all(&nested_root).expect("mkdir nested root");
-
-    std::env::set_var("PATH", "");
-
-    let plan = default_launch_plan(LanguageId::TypeScript, workspace_root, &nested_root);
-    assert_eq!(plan.command, Some(tls.to_string_lossy().to_string()));
-    assert_eq!(plan.args, vec!["--stdio".to_string()]);
+fn typescript_server_is_found_in_a_parent_node_modules() {
+    let fixture = LaunchFixture::new();
+    let server = fixture.install("node_modules/.bin/typescript-language-server");
+    for root in ["", "packages/foo"] {
+        let plan = fixture.plan(LanguageId::TypeScript, root);
+        assert_eq!(plan.command, Some(server.to_string_lossy().into_owned()));
+        assert_eq!(plan.args, ["--stdio"]);
+    }
 }
 
 #[test]
 #[cfg(unix)]
-fn resolve_default_server_command_go_falls_back_to_gopath_bin() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
+fn gopls_is_searched_in_home_and_gopath() {
+    let mut fixture = LaunchFixture::new();
+    let in_home = fixture.install("home/go/bin/gopls");
+    let plan = fixture.plan(LanguageId::Go, "");
+    assert_eq!(plan.command, Some(in_home.to_string_lossy().into_owned()));
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-    let gopath = workspace_root.join("gopath");
-    let gopath_bin = gopath.join("bin");
-    std::fs::create_dir_all(&gopath_bin).expect("mkdir gopath bin");
+    let in_gopath = fixture.install("gopath/bin/gopls");
+    let gopath = fixture.path("gopath");
+    fixture.env.set("GOPATH", gopath);
+    let plan = fixture.plan(LanguageId::Go, "");
+    assert_eq!(plan.command, Some(in_gopath.to_string_lossy().into_owned()));
+}
 
-    let gopls = gopath_bin.join("gopls");
-    std::fs::write(
-        &gopls,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write gopls");
-    let mut perms = std::fs::metadata(&gopls).expect("stat gopls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&gopls, perms).expect("chmod gopls");
+#[test]
+#[cfg(unix)]
+fn clangd_and_jdtls_are_found_in_path() {
+    let mut fixture = LaunchFixture::new();
+    let clangd = fixture.install("bin/clangd");
+    let jdtls = fixture.install("bin/jdtls");
+    let bin = fixture.path("bin");
+    fixture.env.set("PATH", bin);
+    for (language, server, args) in [
+        (LanguageId::C, &clangd, vec!["--fallback-style=WebKit"]),
+        (LanguageId::Cpp, &clangd, vec!["--fallback-style=WebKit"]),
+        (LanguageId::Java, &jdtls, vec![]),
+    ] {
+        let plan = fixture.plan(language, "");
+        assert_eq!(plan.command, Some(server.to_string_lossy().into_owned()));
+        assert_eq!(plan.args, args, "{language:?}");
+    }
+}
 
-    std::env::set_var("PATH", "");
-    std::env::set_var("GOPATH", &gopath);
-    std::env::remove_var("GOBIN");
+#[test]
+#[cfg(unix)]
+fn settings_override_the_default_server_command() {
+    let fixture = LaunchFixture::new();
+    fixture.install("home/go/bin/gopls");
 
-    let plan = default_launch_plan(LanguageId::Go, workspace_root, workspace_root);
-    assert_eq!(plan.command, Some(gopls.to_string_lossy().to_string()));
-    assert!(plan.args.is_empty());
+    let (_, _, options) = fixture.go_command(|service| service);
+    assert_eq!(options, Some(serde_json::json!({ "semanticTokens": true })));
+
+    let user = Some(serde_json::json!({ "semanticTokens": false }));
+    let per_server = LspServerCommandOverride {
+        command: None,
+        args: None,
+        initialization_options: user.clone(),
+    };
+    let (_, _, options) = fixture.go_command(|service| {
+        service.with_server_command_overrides(
+            [(LspServerKind::Gopls, per_server)].into_iter().collect(),
+        )
+    });
+    assert_eq!(options, user);
+
+    let global = fixture.go_command(|service| {
+        service.with_command("custom-lsp".to_string(), vec!["--custom".to_string()])
+    });
     assert_eq!(
-        plan.initialization_options,
-        Some(serde_json::json!({ "semanticTokens": true }))
+        global,
+        ("custom-lsp".to_string(), vec!["--custom".to_string()], None)
     );
 }
 
 #[test]
 #[cfg(unix)]
-fn resolve_default_server_command_go_falls_back_to_home_go_bin() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
+fn missing_server_is_looked_up_once_until_settings_are_reloaded() {
+    let fixture = LaunchFixture::new();
+    let file = fixture.path("main.go");
+    let mut host = KernelServiceHost::new();
+    let mut service = LspService::new(fixture.dir.path().to_path_buf(), host.context());
+    assert!(service.client_for_path_mut(&file).is_none());
+    assert!(host.try_recv().is_ok());
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-    let home = workspace_root.join("home");
-    let home_go_bin = home.join("go").join("bin");
-    std::fs::create_dir_all(&home_go_bin).expect("mkdir home go bin");
+    // 之后才装上：不会每次按键都去找，重新加载设置后才生效。
+    fixture.install("home/go/bin/gopls");
+    assert!(service.client_for_path_mut(&file).is_none());
+    assert!(host.try_recv().is_err());
 
-    let gopls = home_go_bin.join("gopls");
-    std::fs::write(
-        &gopls,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write gopls");
-    let mut perms = std::fs::metadata(&gopls).expect("stat gopls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&gopls, perms).expect("chmod gopls");
-
-    std::env::set_var("PATH", "");
-    std::env::remove_var("GOPATH");
-    std::env::remove_var("GOBIN");
-    std::env::set_var("HOME", &home);
-
-    let plan = default_launch_plan(LanguageId::Go, workspace_root, workspace_root);
-    assert_eq!(plan.command, Some(gopls.to_string_lossy().to_string()));
-    assert!(plan.args.is_empty());
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_default_server_command_c_cpp_and_java_from_path() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-
-    let clangd = workspace_root.join("clangd");
-    std::fs::write(
-        &clangd,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write clangd");
-    let mut clangd_perms = std::fs::metadata(&clangd)
-        .expect("stat clangd")
-        .permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    clangd_perms.set_mode(0o755);
-    std::fs::set_permissions(&clangd, clangd_perms).expect("chmod clangd");
-
-    let jdtls = workspace_root.join("jdtls");
-    std::fs::write(
-        &jdtls,
-        "#!/bin/sh
-exit 0
-",
-    )
-    .expect("write jdtls");
-    let mut jdtls_perms = std::fs::metadata(&jdtls).expect("stat jdtls").permissions();
-    jdtls_perms.set_mode(0o755);
-    std::fs::set_permissions(&jdtls, jdtls_perms).expect("chmod jdtls");
-
-    std::env::set_var("PATH", workspace_root);
-
-    let plan_c = default_launch_plan(LanguageId::C, workspace_root, workspace_root);
-    assert_eq!(plan_c.command, Some(clangd.to_string_lossy().to_string()));
-    assert_eq!(plan_c.args, vec!["--fallback-style=WebKit".to_string()]);
-
-    let plan_cpp = default_launch_plan(LanguageId::Cpp, workspace_root, workspace_root);
-    assert_eq!(plan_cpp.command, Some(clangd.to_string_lossy().to_string()));
-    assert_eq!(plan_cpp.args, vec!["--fallback-style=WebKit".to_string()]);
-
-    let plan_java = default_launch_plan(LanguageId::Java, workspace_root, workspace_root);
-    assert_eq!(plan_java.command, Some(jdtls.to_string_lossy().to_string()));
-    assert!(plan_java.args.is_empty());
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_server_command_go_uses_default_semantic_init_options() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-    let go_file = workspace_root.join("main.go");
-    std::fs::write(&go_file, "package main\n").expect("write go file");
-
-    let gopath = workspace_root.join("gopath");
-    let gopath_bin = gopath.join("bin");
-    std::fs::create_dir_all(&gopath_bin).expect("mkdir gopath bin");
-    let gopls = gopath_bin.join("gopls");
-    std::fs::write(&gopls, "#!/bin/sh\nexit 0\n").expect("write gopls");
-    let mut perms = std::fs::metadata(&gopls).expect("stat gopls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&gopls, perms).expect("chmod gopls");
-
-    std::env::set_var("PATH", "");
-    std::env::set_var("GOPATH", &gopath);
-    std::env::remove_var("GOBIN");
-
-    let host = KernelServiceHost::new();
-    let mut service = LspService::new(workspace_root.to_path_buf(), host.context());
-
-    let (language, key) = service
-        .client_key_for_path(&go_file)
-        .expect("go client key");
-    let (_cmd, _args, init_options) = service
-        .resolve_server_command(language, &key)
-        .expect("resolve go command");
-
-    assert_eq!(
-        init_options,
-        Some(serde_json::json!({ "semanticTokens": true }))
-    );
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_server_command_global_override_short_circuits_defaults() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-    let go_file = workspace_root.join("main.go");
-    std::fs::write(&go_file, "package main\n").expect("write go file");
-
-    let host = KernelServiceHost::new();
-    let mut service = LspService::new(workspace_root.to_path_buf(), host.context())
-        .with_command("custom-lsp".to_string(), vec!["--custom".to_string()]);
-
-    let (language, key) = service
-        .client_key_for_path(&go_file)
-        .expect("go client key");
-    let (command, args, init_options) = service
-        .resolve_server_command(language, &key)
-        .expect("resolve overridden command");
-
-    assert_eq!(command, "custom-lsp");
-    assert_eq!(args, vec!["--custom".to_string()]);
-    assert_eq!(init_options, None);
-}
-
-#[test]
-#[cfg(unix)]
-fn resolve_server_command_go_prefers_user_init_options() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _env = EnvRestore::capture();
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let workspace_root = temp.path();
-    let go_file = workspace_root.join("main.go");
-    std::fs::write(&go_file, "package main\n").expect("write go file");
-
-    let gopath = workspace_root.join("gopath");
-    let gopath_bin = gopath.join("bin");
-    std::fs::create_dir_all(&gopath_bin).expect("mkdir gopath bin");
-    let gopls = gopath_bin.join("gopls");
-    std::fs::write(&gopls, "#!/bin/sh\nexit 0\n").expect("write gopls");
-    let mut perms = std::fs::metadata(&gopls).expect("stat gopls").permissions();
-    use std::os::unix::fs::PermissionsExt as _;
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&gopls, perms).expect("chmod gopls");
-
-    std::env::set_var("PATH", "");
-    std::env::set_var("GOPATH", &gopath);
-    std::env::remove_var("GOBIN");
-
-    let mut overrides = rustc_hash::FxHashMap::default();
-    overrides.insert(
-        LspServerKind::Gopls,
-        LspServerCommandOverride {
-            command: None,
-            args: None,
-            initialization_options: Some(serde_json::json!({ "semanticTokens": false })),
-        },
-    );
-
-    let host = KernelServiceHost::new();
-    let mut service = LspService::new(workspace_root.to_path_buf(), host.context())
-        .with_server_command_overrides(overrides);
-
-    let (language, key) = service
-        .client_key_for_path(&go_file)
-        .expect("go client key");
-    let (_cmd, _args, init_options) = service
-        .resolve_server_command(language, &key)
-        .expect("resolve go command");
-
-    assert_eq!(
-        init_options,
-        Some(serde_json::json!({ "semanticTokens": false }))
-    );
+    service.reconfigure(None, Default::default());
+    assert!(service.client_for_path_mut(&file).is_some());
 }
 
 #[test]

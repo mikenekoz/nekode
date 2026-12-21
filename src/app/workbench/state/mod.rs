@@ -20,4 +20,6 @@ pub(in crate::app::workbench) use outline::OutlineState;
 pub(in crate::app::workbench) use preview::PreviewState;
 pub(in crate::app::workbench) use render_cache::RenderCache;
 pub(in crate::app::workbench) use theme::ThemeState;
-pub(in crate::app::workbench) use ui_display::UiDisplayState;
+pub(in crate::app::workbench) use ui_display::{
+    CompletionDocKey, CompletionDocState, IdleHoverTarget, UiDisplayState,
+};

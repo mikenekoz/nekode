@@ -1,5 +1,7 @@
-use super::super::{CompletionDocKey, Workbench};
+use super::super::state::{CompletionDocKey, CompletionDocState};
+use super::super::Workbench;
 use crate::kernel::editor::EditorPaneState;
+use crate::kernel::language::adapter::expand_snippet;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
 use crate::ui::core::geom::Rect as UiRect;
@@ -20,11 +22,10 @@ pub(super) const MAX_DOC_RENDER_LINES: usize = doc::MAX_RENDER_LINES;
 
 impl Workbench {
     pub(super) fn paint_hover_popup(&mut self, painter: &mut Painter, area: UiRect) {
-        self.ui.hover_popup.last_area = None;
-        self.ui.hover_popup.total_lines = 0;
+        self.ui.hover_popup.viewport.hide();
 
         let Some(text) = self.store.state().ui.hover.display_text() else {
-            self.ui.hover_popup.scroll = 0;
+            self.ui.hover_popup.viewport.scroll_to_top();
             self.ui.hover_popup.render_cache.clear();
             return;
         };
@@ -60,26 +61,24 @@ impl Workbench {
             return;
         }
 
-        let (cache_key, inner_w, rendered, cache_hit) = {
+        let (inner_w, rendered, cache_hit) = {
             let natural_w = doc::natural_width_with_tab_size(text.as_str(), tab_size);
             let max_inner_w = area.w.saturating_sub(2).max(1);
             let inner_w = (natural_w.min(u16::MAX as usize) as u16)
                 .clamp(1, 120)
                 .min(max_inner_w);
-            let (key, rendered, hit) = self.ui.hover_popup.render_cache.get_or_render(
+            let (_, rendered, hit) = self.ui.hover_popup.render_cache.get_or_render(
                 text.as_str(),
                 inner_w,
                 MAX_DOC_RENDER_LINES,
             );
-            (key, inner_w, rendered, hit)
+            (inner_w, rendered, hit)
         };
 
         let total_lines = rendered.len();
         if !cache_hit {
-            self.reset_hover_popup_scroll();
+            self.ui.hover_popup.viewport.scroll_to_top();
         }
-        debug_assert_eq!(cache_key.width, inner_w);
-        self.ui.hover_popup.total_lines = total_lines;
 
         let desired_width = inner_w.saturating_add(2).max(3);
 
@@ -132,7 +131,6 @@ impl Workbench {
         }
 
         let popup_area = UiRect::new(x, y, width, height);
-        self.ui.hover_popup.last_area = Some(popup_area);
 
         let base_style = UiStyle::default()
             .bg(self.theme.core.popup_bg)
@@ -144,16 +142,15 @@ impl Workbench {
             return;
         }
 
-        let view_h = inner.h as usize;
-        self.ui.hover_popup.scroll =
-            doc::clamp_scroll_offset(self.ui.hover_popup.scroll, total_lines, view_h);
+        let viewport = &mut self.ui.hover_popup.viewport;
+        let first_line = viewport.show(popup_area, inner.h, total_lines);
         doc::paint_doc_lines(
             painter,
             inner,
             rendered.as_slice(),
             &self.theme.core,
             base_style,
-            self.ui.hover_popup.scroll,
+            first_line,
             tab_size,
         );
     }
@@ -253,14 +250,11 @@ impl Workbench {
     }
 
     pub(super) fn paint_completion_popup(&mut self, painter: &mut Painter, area: UiRect) {
-        self.ui.completion_doc.last_area = None;
-        self.ui.completion_doc.total_lines = 0;
+        self.ui.completion_doc.viewport.hide();
 
         let completion = &self.store.state().ui.completion;
         if !completion.visible || completion.visible_len() == 0 {
-            self.ui.completion_doc.scroll = 0;
-            self.ui.completion_doc.key = None;
-            self.ui.completion_doc.render_cache.clear();
+            self.ui.completion_doc = CompletionDocState::default();
             return;
         }
 
@@ -323,7 +317,8 @@ impl Workbench {
             // a simplified insert_text so the user can distinguish items with
             // the same label (e.g. Java's two "class" completions).
             if detail.is_empty() && item.commit.insert.text != text {
-                let preview = strip_snippet_markers(&item.commit.insert.text);
+                let expanded = expand_snippet(&item.commit.insert.text).text;
+                let preview = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
                 if preview != text {
                     detail = preview;
                 }
@@ -452,7 +447,7 @@ impl Workbench {
             selected,
         });
         if self.ui.completion_doc.key.as_ref() != doc_key.as_ref() {
-            self.ui.completion_doc.scroll = 0;
+            self.ui.completion_doc.viewport.scroll_to_top();
             self.ui.completion_doc.render_cache.clear();
         }
         self.ui.completion_doc.key = doc_key;
@@ -468,84 +463,58 @@ impl Workbench {
         if let Some(doc_text) = doc_text {
             let natural_w = doc::natural_width_with_tab_size(doc_text, tab_size);
 
-            let max_area = completion_doc_area(area, popup_area, cy, 30);
-            let Some(mut doc_area_max) = max_area else {
+            let Some(max_area) = completion_doc_area(area, popup_area, cy, 30) else {
                 return;
             };
-            if doc_area_max.w < 3 || doc_area_max.h < 3 {
+            if max_area.w < 3 || max_area.h < 3 {
                 return;
             }
 
-            // Prefer a narrow doc panel: shrink to natural width (capped) rather than using
-            // all available space. Long docs scroll instead of taking over the screen.
-            let avail_inner_w = doc_area_max.w.max(1);
-            let inner_w = (natural_w.min(u16::MAX as usize) as u16)
-                .clamp(1, 120)
-                .min(avail_inner_w);
-
-            let (_cache_key, rendered, _cache_hit) = self
-                .ui
-                .completion_doc
-                .render_cache
-                .get_or_render(doc_text, inner_w, MAX_DOC_RENDER_LINES);
-            let total_lines = rendered.len();
-            self.ui.completion_doc.total_lines = total_lines;
-
-            let desired_h = total_lines.min(u16::MAX as usize).max(1) as u16;
-            let desired_w = inner_w.max(1);
-
-            doc_area_max.w = desired_w.min(doc_area_max.w);
-            doc_area_max.h = desired_h.min(doc_area_max.h);
-
-            // Align above/below doc popups with the completion list rather than full screen.
-            let place_side = doc_area_max.x == popup_area.right();
-            if !place_side {
-                let mut x = popup_area.x;
-                if x.saturating_add(doc_area_max.w) > area.right() {
-                    x = area.right().saturating_sub(doc_area_max.w);
-                }
-                if x < area.x {
-                    x = area.x;
-                }
-                doc_area_max.x = x;
-            }
-
-            // Draw separator between completion list and side doc panel.
-            if place_side && doc_area_max.w > 1 {
+            // 放在补全列表右边时，先留出一列分隔线。
+            let mut doc_area = max_area;
+            let beside = max_area.x == popup_area.right();
+            if beside {
                 let sep_style = UiStyle::default()
                     .fg(self.theme.core.separator)
                     .bg(self.theme.core.popup_bg);
-                for row in 0..popup_area.h {
-                    let sy = popup_area.y.saturating_add(row);
-                    if sy >= area.bottom() {
-                        break;
-                    }
-                    let clip = UiRect::new(popup_area.right(), sy, 1, 1);
-                    painter.text_clipped(Pos::new(popup_area.right(), sy), "│", sep_style, clip);
-                }
-                doc_area_max.x = doc_area_max.x.saturating_add(1);
-                doc_area_max.w = doc_area_max.w.saturating_sub(1);
+                let (separator, rest) = max_area.split_left(1);
+                painter.vline(
+                    Pos::new(separator.x, separator.y),
+                    separator.h,
+                    '│',
+                    sep_style,
+                );
+                doc_area = rest;
             }
 
-            painter.fill_rect(doc_area_max, base_style);
-
-            self.ui.completion_doc.last_area = Some(doc_area_max);
-
-            let inner = doc_area_max;
-            if inner.is_empty() {
-                return;
+            // 只占内容需要的宽高；太长就滚动，不占满整个屏幕。
+            let inner_w = (natural_w.min(u16::MAX as usize) as u16)
+                .clamp(1, 120)
+                .min(doc_area.w);
+            let (_, rendered, _) = self.ui.completion_doc.render_cache.get_or_render(
+                doc_text,
+                inner_w,
+                MAX_DOC_RENDER_LINES,
+            );
+            let total_lines = rendered.len();
+            doc_area.w = inner_w;
+            doc_area.h = (total_lines.max(1).min(doc_area.h as usize)) as u16;
+            if !beside {
+                // 上下放时与补全列表左对齐。
+                let max_x = area.right().saturating_sub(doc_area.w);
+                doc_area.x = popup_area.x.min(max_x).max(area.x);
             }
 
-            let view_h = inner.h as usize;
-            self.ui.completion_doc.scroll =
-                doc::clamp_scroll_offset(self.ui.completion_doc.scroll, total_lines, view_h);
+            painter.fill_rect(doc_area, base_style);
+            let viewport = &mut self.ui.completion_doc.viewport;
+            let first_line = viewport.show(doc_area, doc_area.h, total_lines);
             doc::paint_doc_lines(
                 painter,
-                inner,
+                doc_area,
                 rendered.as_slice(),
                 &self.theme.core,
                 base_style,
-                self.ui.completion_doc.scroll,
+                first_line,
                 tab_size,
             );
         } else {
@@ -772,61 +741,6 @@ fn completion_doc_area(
     };
     let area = UiRect::new(screen.x, y, screen.w, h);
     (!area.is_empty()).then_some(area)
-}
-
-/// Strip snippet placeholders like `${1:text}`, `$0`, etc. to produce a
-/// human-readable single-line preview of the insert text.
-fn strip_snippet_markers(snippet: &str) -> String {
-    let mut out = String::with_capacity(snippet.len());
-    let bytes = snippet.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                // ${N:text} or ${N} — extract the text part if present.
-                if let Some(close) = snippet[i..].find('}') {
-                    let inner = &snippet[i + 2..i + close];
-                    if let Some(colon) = inner.find(':') {
-                        out.push_str(&inner[colon + 1..]);
-                    }
-                    i += close + 1;
-                    continue;
-                }
-            } else if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-                // $N — skip.
-                i += 1;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        // Collapse newlines and tabs into a single space.
-        if bytes[i] == b'\n' || bytes[i] == b'\r' || bytes[i] == b'\t' {
-            if !out.ends_with(' ') {
-                out.push(' ');
-            }
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-    // Collapse runs of multiple spaces.
-    let mut result = String::with_capacity(out.len());
-    let mut prev_space = false;
-    for ch in out.chars() {
-        if ch == ' ' {
-            if !prev_space {
-                result.push(' ');
-            }
-            prev_space = true;
-        } else {
-            result.push(ch);
-            prev_space = false;
-        }
-    }
-    result.trim().to_string()
 }
 
 fn push_editor_area_node(

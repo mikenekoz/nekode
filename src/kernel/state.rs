@@ -565,7 +565,6 @@ impl AppState {
 pub struct LspState {
     pub server_capabilities: FxHashMap<LspClientKey, LspServerCapabilities>,
     pub server_status: FxHashMap<LspClientKey, LspServerStatus>,
-    pub payload_fingerprints: LspPayloadFingerprints,
 }
 
 impl LspState {
@@ -578,28 +577,6 @@ impl LspState {
             .entry(LspClientKey { server, root })
             .or_default()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PayloadStamp {
-    pub version: u64,
-    pub item_count: usize,
-    pub digest: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RangePayloadStamp {
-    pub version: u64,
-    pub item_count: usize,
-    pub start_line: usize,
-    pub end_line_exclusive: usize,
-    pub digest: u64,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LspPayloadFingerprints {
-    pub inlay_range_by_path: FxHashMap<PathBuf, RangePayloadStamp>,
-    pub folding_by_path: FxHashMap<PathBuf, PayloadStamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,10 +646,6 @@ impl ExplorerState {
         }
         self.clipboard = next;
         true
-    }
-
-    pub fn clear_clipboard(&mut self) -> bool {
-        self.clipboard.take().is_some()
     }
 
     pub fn clear_clipboard_if_deleted_path(&mut self, path: &Path) -> bool {

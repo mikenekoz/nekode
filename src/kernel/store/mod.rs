@@ -578,7 +578,12 @@ impl Store {
             | action @ Action::ExplorerActivate
             | action @ Action::ExplorerCollapse
             | action @ Action::ExplorerClickRow { .. }
-            | action @ Action::ExplorerMovePath { .. } => self.reduce_explorer_action(action),
+            | action @ Action::ExplorerMovePath { .. }
+            | action @ Action::DirLoaded { .. }
+            | action @ Action::DirLoadError { .. }
+            | action @ Action::ExplorerPathCreated { .. }
+            | action @ Action::ExplorerPathDeleted { .. }
+            | action @ Action::ExplorerPathRenamed { .. } => self.reduce_explorer_action(action),
             action @ Action::SearchSetViewHeight { .. }
             | action @ Action::SearchAppend(_)
             | action @ Action::SearchBackspace
@@ -667,59 +672,6 @@ impl Store {
             action @ Action::CompletionClose
             | action @ Action::CompletionMoveSelection { .. }
             | action @ Action::CompletionConfirm => self.reduce_completion_action(action),
-            Action::DirLoaded { path, entries } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_dir_loaded(path, entries),
-            },
-            Action::DirLoadError { path } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_dir_load_error(path),
-            },
-            Action::ExplorerPathCreated { path, is_dir } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_path_created(path, is_dir),
-            },
-            Action::ExplorerPathDeleted { path } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_path_deleted(path),
-            },
-            Action::ExplorerPathRenamed { from, to } => {
-                let mut state_changed = self
-                    .state
-                    .explorer
-                    .apply_path_renamed(from.clone(), to.clone());
-                let mut open_paths_changed = false;
-
-                for pane in &mut self.state.editor.panes {
-                    for tab in &mut pane.tabs {
-                        let Some(path) = tab.path.as_ref() else {
-                            continue;
-                        };
-                        if path == &from {
-                            tab.set_path(to.clone());
-                            open_paths_changed = true;
-                            continue;
-                        }
-                        if path.starts_with(&from) {
-                            if let Ok(rel) = path.strip_prefix(&from) {
-                                tab.set_path(to.join(rel));
-                                open_paths_changed = true;
-                            }
-                        }
-                    }
-                }
-
-                if open_paths_changed {
-                    self.state.editor.open_paths_version =
-                        self.state.editor.open_paths_version.saturating_add(1);
-                    state_changed = true;
-                }
-
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed,
-                }
-            }
             Action::ExplorerDirChanged { path } => {
                 let (state_changed, effects) = self.state.explorer.request_dir_reload(path);
                 DispatchResult {

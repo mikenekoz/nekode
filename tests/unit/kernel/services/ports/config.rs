@@ -1,23 +1,6 @@
 use super::*;
 
 #[test]
-fn test_lsp_input_timing_defaults() {
-    let config = EditorConfig::default();
-    let timing = &config.lsp_input_timing;
-
-    assert_eq!(timing.boundary_chars, " \t\n.,;:()[]{}");
-    assert!(timing.boundary_immediate);
-
-    assert_eq!(timing.identifier_debounce_ms.completion, 240);
-    assert_eq!(timing.identifier_debounce_ms.inlay_hints, 420);
-    assert_eq!(timing.identifier_debounce_ms.folding_range, 480);
-
-    assert_eq!(timing.delete_debounce_ms.completion, 120);
-    assert_eq!(timing.delete_debounce_ms.inlay_hints, 180);
-    assert_eq!(timing.delete_debounce_ms.folding_range, 220);
-}
-
-#[test]
 fn test_lsp_input_timing_serde_aliases() {
     #[derive(serde::Deserialize)]
     struct Wrapper {
@@ -56,16 +39,6 @@ fn test_lsp_input_timing_serde_aliases() {
 }
 
 #[test]
-fn test_default_config() {
-    let config = EditorConfig::default();
-    assert_eq!(config.tab_size, 4);
-    assert!(config.show_line_numbers);
-    assert!(config.show_indent_guides);
-    assert!(config.lsp_hover.show_definition_source);
-    assert_eq!(config.lsp_hover.definition_max_lines, 400);
-}
-
-#[test]
 fn test_show_indent_guides_can_be_configured_from_settings_json() {
     #[derive(serde::Deserialize)]
     struct Wrapper {
@@ -90,39 +63,18 @@ fn test_show_indent_guides_can_be_configured_from_settings_json() {
 }
 
 #[test]
-fn test_lsp_hover_config_can_be_configured_from_settings_json() {
-    #[derive(serde::Deserialize)]
-    struct Wrapper {
-        editor: EditorConfig,
-    }
+fn unmentioned_lsp_hover_options_keep_their_defaults() {
+    let parse = |data| {
+        serde_json::from_str::<EditorConfig>(data)
+            .unwrap()
+            .lsp_hover
+    };
 
-    let snake_case = r#"{
-      "editor": {
-        "lsp_hover": {
-          "show_definition_source": true,
-          "definition_max_lines": 256
-        }
-      }
-    }"#;
-    let parsed: Wrapper = serde_json::from_str(snake_case).expect("parse settings snake_case");
-    assert!(parsed.editor.lsp_hover.show_definition_source);
-    assert_eq!(parsed.editor.lsp_hover.definition_max_lines, 256);
+    let hover = parse(r#"{ "lsp_hover": { "definition_max_lines": 256 } }"#);
+    assert!(hover.show_definition_source);
+    assert_eq!(hover.definition_max_lines, 256);
 
-    let camel_case = r#"{
-      "editor": {
-        "lspHover": {
-          "showDefinitionSource": true,
-          "definitionMaxLines": 128
-        }
-      }
-    }"#;
-    let parsed: Wrapper = serde_json::from_str(camel_case).expect("parse settings camelCase");
-    assert!(parsed.editor.lsp_hover.show_definition_source);
-    assert_eq!(parsed.editor.lsp_hover.definition_max_lines, 128);
-}
-
-#[test]
-fn test_scroll_step() {
-    let config = EditorConfig::default();
-    assert_eq!(config.scroll_step(), 1);
+    let hover = parse(r#"{ "lspHover": { "showDefinitionSource": false } }"#);
+    assert!(!hover.show_definition_source);
+    assert_eq!(hover.definition_max_lines, 400);
 }

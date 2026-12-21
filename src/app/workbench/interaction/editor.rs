@@ -1,5 +1,6 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
-use super::super::{util, Workbench};
+use super::super::state::IdleHoverTarget;
+use super::super::Workbench;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, TabId};
@@ -596,7 +597,7 @@ impl Workbench {
                             let col =
                                 coord::screen_to_col(&tab.viewport, &tab.buffer, tab_size, row, x)?;
 
-                            Some(super::super::IdleHoverTarget {
+                            Some(IdleHoverTarget {
                                 pane,
                                 row,
                                 col,
@@ -679,35 +680,21 @@ impl Workbench {
         }
     }
 
-    /// 滚轮命中 completion-doc / hover-popup 时把滚动路由给浮层。垂直方向传 `Some(delta)`
-    /// 滚动浮层，水平方向传 `None`（只消费、不滚动，避免编辑器在浮层下横向滚动）。返回
-    /// 是否已被浮层消费。四个滚动臂共用此守卫对，杜绝命中判定漂移。
-    fn route_scroll_to_popup(&mut self, x: u16, y: u16, popup_delta: Option<isize>) -> bool {
-        if self.store.state().ui.completion.visible
-            && self
-                .ui
-                .completion_doc
-                .last_area
-                .is_some_and(|a| util::rect_contains(a, x, y))
-        {
-            if let Some(delta) = popup_delta {
-                let _ = self.scroll_completion_doc_by(delta);
-            }
-            return true;
+    /// 指针在补全文档或悬浮窗上时，滚轮归浮窗。横向滚动只拦下，不让编辑器在浮窗下面动。
+    fn route_scroll_to_popup(&mut self, x: u16, y: u16, lines: Option<isize>) -> bool {
+        let state = self.store.state();
+        let ui = &mut self.ui;
+        let viewport = if state.ui.completion.visible && ui.completion_doc.viewport.contains(x, y) {
+            &mut ui.completion_doc.viewport
+        } else if state.ui.hover.is_active() && ui.hover_popup.viewport.contains(x, y) {
+            &mut ui.hover_popup.viewport
+        } else {
+            return false;
+        };
+        if let Some(lines) = lines {
+            viewport.scroll_by(lines);
         }
-        if self.store.state().ui.hover.is_active()
-            && self
-                .ui
-                .hover_popup
-                .last_area
-                .is_some_and(|a| util::rect_contains(a, x, y))
-        {
-            if let Some(delta) = popup_delta {
-                let _ = self.scroll_hover_popup_by(delta);
-            }
-            return true;
-        }
-        false
+        true
     }
 
     fn mouse_horizontal_step(scroll_step: usize, tab_size: u8) -> isize {

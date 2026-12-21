@@ -1366,6 +1366,18 @@ impl EditorState {
         self.panes.get(pane)
     }
 
+    /// 打开着这个文件、且内容仍是该版本的标签页。
+    pub(in crate::kernel) fn tabs_at_mut<'a>(
+        &'a mut self,
+        path: &'a std::path::Path,
+        version: u64,
+    ) -> impl Iterator<Item = &'a mut EditorTabState> {
+        self.panes
+            .iter_mut()
+            .flat_map(|pane| &mut pane.tabs)
+            .filter(move |tab| tab.edit_version == version && tab.path.as_deref() == Some(path))
+    }
+
     pub fn ensure_panes(&mut self, desired: usize) -> bool {
         let desired = desired.max(1);
         let current = self.panes.len();

@@ -9,7 +9,6 @@ use crate::ui::core::tree::NodeKind;
 
 use super::dnd_rules::WORKBENCH_DND_RULES;
 use super::mouse_route::{mouse_target_from_focus, plan_mouse_dispatch, FocusPlan, MouseTarget};
-use super::util;
 
 fn apply_focus_plan(
     workbench: &mut Workbench,
@@ -52,40 +51,32 @@ pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> Eve
         return EventResult::Ignored;
     }
 
-    // Intercept mouse events within the hover popup before any other processing.
-    // This prevents record_user_input from clearing the hover state.
+    // 在悬浮窗里移动或滚动不算新的输入，否则悬浮窗会被关掉。
     if let InputEvent::Mouse(me) = event {
-        if workbench.store.state().ui.hover.is_active() {
-            if let Some(area) = workbench.ui.hover_popup.last_area {
-                if util::rect_contains(area, me.column, me.row) {
-                    match me.kind {
-                        MouseEventKind::ScrollUp => {
-                            let step =
-                                workbench.store.state().editor.config.scroll_step().max(1) as isize;
-                            let _ = workbench.scroll_hover_popup_by(-step);
-                            return EventResult::Consumed;
-                        }
-                        MouseEventKind::ScrollDown => {
-                            let step =
-                                workbench.store.state().editor.config.scroll_step().max(1) as isize;
-                            let _ = workbench.scroll_hover_popup_by(step);
-                            return EventResult::Consumed;
-                        }
-                        MouseEventKind::Moved => {
-                            return EventResult::Consumed;
-                        }
-                        _ => {}
-                    }
-                }
+        let state = workbench.store.state();
+        let viewport = &mut workbench.ui.hover_popup.viewport;
+        if state.ui.hover.is_active() && viewport.contains(me.column, me.row) {
+            let step = state.editor.config.scroll_step().max(1) as isize;
+            match me.kind {
+                MouseEventKind::ScrollUp => viewport.scroll_by(-step),
+                MouseEventKind::ScrollDown => viewport.scroll_by(step),
+                MouseEventKind::Moved
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight => {}
+                _ => return dispatch_input(workbench, event),
             }
+            return EventResult::Consumed;
         }
     }
+    dispatch_input(workbench, event)
+}
 
+fn dispatch_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
     if matches!(
         event,
         InputEvent::Key(_) | InputEvent::Mouse(_) | InputEvent::Paste(_)
     ) {
-        workbench.record_user_input(event);
+        workbench.record_user_input();
     }
 
     match event {

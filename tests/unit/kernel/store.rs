@@ -4,8 +4,9 @@ use crate::kernel::language::adapter::{
 };
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::services::ports::{
-    LspCompletionTriggerKind, LspHoverBlock, LspHoverPayload, LspInsertTextFormat, LspPosition,
-    LspRange, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
+    LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock, LspHoverPayload, LspInlayHint,
+    LspInsertTextFormat, LspPosition, LspRange, LspTextEdit, LspWorkspaceEdit,
+    LspWorkspaceFileEdit,
 };
 use crate::kernel::state::{
     CompletionRequestContext, ContextMenuRequest, PendingAction, PendingEditorNavigation,
@@ -3189,4 +3190,73 @@ fn context_menu_move_selection_skips_disabled_entries() {
         selected > 2,
         "selection should skip separator/disabled rows"
     );
+}
+
+#[test]
+fn explorer_clipboard_forgets_files_that_are_gone() {
+    use crate::kernel::state::ExplorerClipboardMode::{Copy, Cut};
+    let mut store = new_store();
+    let path = store.state.workspace_root.join("a.txt");
+    let renamed = store.state.workspace_root.join("b.txt");
+
+    store
+        .state
+        .explorer
+        .set_clipboard(path.clone(), false, Copy);
+    let _ = store.dispatch(Action::ExplorerPathDeleted { path: path.clone() });
+    assert!(store.state.explorer.clipboard().is_none());
+
+    store.state.explorer.set_clipboard(path.clone(), false, Cut);
+    let _ = store.dispatch(Action::ExplorerPathRenamed {
+        from: path,
+        to: renamed,
+    });
+    assert!(store.state.explorer.clipboard().is_none());
+}
+
+#[test]
+fn reopened_file_gets_its_inlay_hints_and_folds_again() {
+    let mut store = new_store();
+    let path = store.state.workspace_root.join("a.rs");
+    let zero = LspPosition {
+        line: 0,
+        character: 0,
+    };
+    for _ in 0..2 {
+        let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+            pane: 0,
+            path: path.clone(),
+            content: "fn a() {\n    b();\n}\n".to_string(),
+        }));
+        let hints = store.dispatch(Action::LspInlayHints {
+            path: path.clone(),
+            version: 0,
+            range: LspRange {
+                start: zero,
+                end: LspPosition {
+                    line: 3,
+                    character: 0,
+                },
+            },
+            hints: vec![LspInlayHint {
+                position: zero,
+                label: ": hint".to_string(),
+                padding_left: false,
+                padding_right: false,
+            }],
+        });
+        let folds = store.dispatch(Action::LspFoldingRanges {
+            path: path.clone(),
+            version: 0,
+            ranges: vec![LspFoldingRange {
+                start_line: 0,
+                end_line: 2,
+            }],
+        });
+        assert!(hints.state_changed && folds.state_changed);
+        let _ = store.dispatch(Action::Editor(EditorAction::CloseTabAt {
+            pane: 0,
+            index: 0,
+        }));
+    }
 }

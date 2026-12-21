@@ -8,14 +8,10 @@ use crate::kernel::services::ports::{
     LspRange, LspResourceOp, LspServerCapabilities, LspTextEdit, LspWorkspaceEdit,
     LspWorkspaceFileEdit,
 };
-use crate::kernel::state::{
-    CompletionPopupState, PayloadStamp, RangePayloadStamp, SignatureHelpPopupState,
-};
+use crate::kernel::state::{CompletionPopupState, SignatureHelpPopupState};
 use crate::kernel::EditorAction;
 use crate::kernel::{Action, Effect, FocusTarget, OverlayKind};
-use rustc_hash::FxHasher;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::Instant;
 
@@ -141,18 +137,6 @@ pub(in crate::kernel::store) fn lsp_position_encoding_for_path(
         .unwrap_or(LspPositionEncoding::Utf16)
 }
 
-fn hash_inlay_hints_payload(hints: &[crate::kernel::services::ports::LspInlayHint]) -> u64 {
-    let mut hasher = FxHasher::default();
-    for hint in hints {
-        hint.position.line.hash(&mut hasher);
-        hint.position.character.hash(&mut hasher);
-        hint.padding_left.hash(&mut hasher);
-        hint.padding_right.hash(&mut hasher);
-        hint.label.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 fn build_inlay_hint_lines_snapshot(
     hints: &[crate::kernel::services::ports::LspInlayHint],
     start_line: usize,
@@ -213,15 +197,6 @@ fn build_inlay_hint_lines_snapshot(
         lines.push(row.into_iter().map(|(_, text)| text).collect());
     }
     lines
-}
-
-fn hash_folding_ranges_payload(ranges: &[crate::kernel::services::ports::LspFoldingRange]) -> u64 {
-    let mut hasher = FxHasher::default();
-    for range in ranges {
-        range.start_line.hash(&mut hasher);
-        range.end_line.hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 pub(in crate::kernel::store) fn lsp_position_encoding(
@@ -783,84 +758,15 @@ impl super::super::Store {
             };
         }
 
-        let hint_count = hints.len();
-        let stamp = RangePayloadStamp {
-            version,
-            item_count: hints.len(),
-            start_line,
-            end_line_exclusive,
-            digest: hash_inlay_hints_payload(&hints),
-        };
-        if self
-            .state
-            .lsp
-            .payload_fingerprints
-            .inlay_range_by_path
-            .get(&path)
-            .copied()
-            == Some(stamp)
-        {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
-        }
-
-        let matched_tabs = self
-            .state
-            .editor
-            .panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .filter(|tab| tab.path.as_ref() == Some(&path) && tab.edit_version == version)
-            .count();
-        if matched_tabs == 0 {
-            tracing::debug!(
-                path = %path.display(),
-                version,
-                start_line,
-                end_line_exclusive,
-                hint_count,
-                "drop inlay hints (no matching tab/version)"
-            );
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
-        }
-
-        let mut snapshot: Option<Vec<Vec<String>>> = None;
+        let mut snapshot = None;
         let mut changed = false;
-
-        for pane in &mut self.state.editor.panes {
-            for tab in &mut pane.tabs {
-                if tab.path.as_ref() != Some(&path) || tab.edit_version != version {
-                    continue;
-                }
-
-                if snapshot.is_none() {
-                    snapshot = Some(build_inlay_hint_lines_snapshot(
-                        &hints,
-                        start_line,
-                        end_line_exclusive,
-                    ));
-                }
-
-                if let Some(lines) = snapshot.as_ref() {
-                    changed |= tab.set_inlay_hints_from_slice(
-                        version,
-                        start_line,
-                        end_line_exclusive,
-                        lines,
-                    );
-                }
-            }
+        for tab in self.state.editor.tabs_at_mut(&path, version) {
+            let lines = snapshot.get_or_insert_with(|| {
+                build_inlay_hint_lines_snapshot(&hints, start_line, end_line_exclusive)
+            });
+            changed |=
+                tab.set_inlay_hints_from_slice(version, start_line, end_line_exclusive, lines);
         }
-        self.state
-            .lsp
-            .payload_fingerprints
-            .inlay_range_by_path
-            .insert(path, stamp);
 
         super::super::DispatchResult {
             effects: Vec::new(),
@@ -874,57 +780,10 @@ impl super::super::Store {
         version: u64,
         ranges: Vec<crate::kernel::services::ports::LspFoldingRange>,
     ) -> super::super::DispatchResult {
-        let stamp = PayloadStamp {
-            version,
-            item_count: ranges.len(),
-            digest: hash_folding_ranges_payload(&ranges),
-        };
-        if self
-            .state
-            .lsp
-            .payload_fingerprints
-            .folding_by_path
-            .get(&path)
-            .copied()
-            == Some(stamp)
-        {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
-        }
-
-        let matched_tabs = self
-            .state
-            .editor
-            .panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .filter(|tab| tab.path.as_ref() == Some(&path) && tab.edit_version == version)
-            .count();
-        if matched_tabs == 0 {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
-        }
-
         let mut changed = false;
-
-        for pane in &mut self.state.editor.panes {
-            for tab in &mut pane.tabs {
-                if tab.path.as_ref() != Some(&path) || tab.edit_version != version {
-                    continue;
-                }
-
-                changed |= tab.set_folding_ranges_from_slice(version, &ranges);
-            }
+        for tab in self.state.editor.tabs_at_mut(&path, version) {
+            changed |= tab.set_folding_ranges_from_slice(version, &ranges);
         }
-        self.state
-            .lsp
-            .payload_fingerprints
-            .folding_by_path
-            .insert(path, stamp);
 
         super::super::DispatchResult {
             effects: Vec::new(),

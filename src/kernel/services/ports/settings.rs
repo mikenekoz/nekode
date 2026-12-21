@@ -44,28 +44,15 @@ pub struct LspServerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UiSettings {
-    #[serde(default = "default_worktree_bar_visible")]
-    pub worktree_bar: bool,
     /// 启动时是否在侧栏下方显示当前文件的大纲。
-    #[serde(default = "default_outline_visible")]
     pub outline: bool,
-}
-
-fn default_worktree_bar_visible() -> bool {
-    true
-}
-
-fn default_outline_visible() -> bool {
-    true
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
-        Self {
-            worktree_bar: default_worktree_bar_visible(),
-            outline: default_outline_visible(),
-        }
+        Self { outline: true }
     }
 }
 

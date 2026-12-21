@@ -1,6 +1,7 @@
 use super::interaction::LspDebouncePipeline;
 use super::settings_parse::{parse_settings, ParsedSettings};
-use super::{active_tab, IdleHoverTarget, Workbench};
+use super::state::IdleHoverTarget;
+use super::{active_tab, Workbench};
 use crate::core::Command;
 use crate::kernel::lsp_status::LspProgressUpdate;
 use crate::kernel::services::adapters::{

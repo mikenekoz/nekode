@@ -75,7 +75,8 @@ pub struct LspService {
     command_override: Option<(String, Vec<String>, Option<Value>)>,
     server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
     clients: FxHashMap<ClientKey, LspClient>,
-    warned_missing: FxHashSet<ClientKey>,
+    /// 找过但没找到的服务器，不再反复查找；重新加载设置时清空。
+    missing: FxHashSet<ClientKey>,
 }
 
 impl LspService {
@@ -86,7 +87,7 @@ impl LspService {
             command_override: None,
             server_command_overrides: FxHashMap::default(),
             clients: FxHashMap::default(),
-            warned_missing: FxHashSet::default(),
+            missing: FxHashSet::default(),
         }
     }
 
@@ -128,6 +129,7 @@ impl LspService {
         command_override: Option<(String, Vec<String>, Option<Value>)>,
         server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
     ) -> bool {
+        self.missing.clear();
         let changed = self.command_override != command_override
             || self.server_command_overrides != server_command_overrides;
         if !changed {
@@ -141,7 +143,6 @@ impl LspService {
             client.shutdown();
         }
         self.clients.clear();
-        self.warned_missing.clear();
         true
     }
 
@@ -164,7 +165,7 @@ impl LspService {
     }
 
     fn resolve_server_command(
-        &mut self,
+        &self,
         language: LanguageId,
         key: &ClientKey,
     ) -> Option<(String, Vec<String>, Option<Value>)> {
@@ -174,15 +175,12 @@ impl LspService {
 
         let per_server = self.server_command_overrides.get(&key.server);
         let default = self.default_launch_plan(language, key);
-
         let command = per_server
             .and_then(|cfg| cfg.command.clone())
             .or(default.command)?;
-
         let args = per_server
             .and_then(|cfg| cfg.args.clone())
             .unwrap_or(default.args);
-
         let initialization_options = per_server
             .and_then(|cfg| cfg.initialization_options.clone())
             .or(default.initialization_options);
@@ -193,22 +191,24 @@ impl LspService {
     fn client_for_path_mut(&mut self, path: &Path) -> Option<&mut LspClient> {
         let (language, key) = self.client_key_for_path(path)?;
         if !self.clients.contains_key(&key) {
-            let default_launch_plan = self.default_launch_plan(language, &key);
+            // 每次按键都会走到这里，而查找可能要启动子进程。
+            if self.missing.contains(&key) {
+                return None;
+            }
             let Some((command, args, initialization_options)) =
                 self.resolve_server_command(language, &key)
             else {
-                if self.warned_missing.insert(key.clone()) {
-                    tracing::warn!(
-                        language = language.display_name(),
-                        hint = default_launch_plan.install_hint,
-                        "lsp server not found"
-                    );
-                    self.ctx.dispatch(Action::LspServerPhase {
-                        server: key.server,
-                        root: key.root,
-                        phase: LspServerPhase::NotFound,
-                    });
-                }
+                tracing::warn!(
+                    language = language.display_name(),
+                    hint = self.default_launch_plan(language, &key).install_hint,
+                    "lsp server not found"
+                );
+                self.missing.insert(key.clone());
+                self.ctx.dispatch(Action::LspServerPhase {
+                    server: key.server,
+                    root: key.root,
+                    phase: LspServerPhase::NotFound,
+                });
                 return None;
             };
 

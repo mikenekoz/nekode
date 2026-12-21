@@ -1,3 +1,4 @@
+use super::super::state::CompletionDocState;
 use super::super::Workbench;
 use super::{
     classify_lsp_edit_trigger, lsp_debounce_duration, LspDebouncePipeline, LspDebounceTrigger,
@@ -75,7 +76,7 @@ impl Workbench {
             KeybindingContext::Editor => {
                 if self.store.state().ui.completion.visible {
                     let _ = self.dispatch_kernel(KernelAction::CompletionClose);
-                    self.reset_completion_doc_state();
+                    self.ui.completion_doc = CompletionDocState::default();
                 }
                 let pane = self.store.state().ui.editor_layout.active_pane;
                 let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::InsertText {

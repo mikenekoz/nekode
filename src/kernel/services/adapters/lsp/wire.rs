@@ -562,7 +562,7 @@ fn handle_server_request(
                 };
 
             let edit = workspace_edit_from_lsp(params.edit);
-            if !edit.changes.is_empty() {
+            if !edit.is_empty() {
                 ctx.dispatch(Action::LspApplyWorkspaceEdit { edit });
             }
 
@@ -1007,7 +1007,7 @@ pub(super) fn handle_response(kind: LspRequestKind, resp: Response, ctx: &Kernel
             };
 
             let edit = workspace_edit_from_lsp(edit);
-            if edit.changes.is_empty() {
+            if edit.is_empty() {
                 return;
             }
 

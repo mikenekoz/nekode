@@ -25,7 +25,6 @@ use crate::ui::core::color_support::{
     detect_terminal_color_support, TerminalColors, TerminalPalette,
 };
 use crate::ui::core::geom::Rect;
-use crate::views::doc::RenderCache as DocRenderCache;
 use crate::views::ExplorerView;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -146,26 +145,6 @@ fn lsp_command_override() -> Option<(String, Vec<String>)> {
     Some((command, args))
 }
 
-#[derive(Debug, Default)]
-struct HoverPopupRenderState {
-    last_request: Option<(PathBuf, u32, u32, u64)>,
-    last_anchor: Option<(u16, u16)>,
-    target: Option<IdleHoverTarget>,
-    scroll: usize,
-    total_lines: usize,
-    last_area: Option<Rect>,
-    render_cache: DocRenderCache,
-}
-
-#[derive(Debug, Default)]
-struct CompletionDocState {
-    scroll: usize,
-    total_lines: usize,
-    key: Option<CompletionDocKey>,
-    last_area: Option<Rect>,
-    render_cache: DocRenderCache,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EditorScrollbarDragState {
     pane: usize,
@@ -222,22 +201,6 @@ pub struct Workbench {
     outline: OutlineState,
     preview: PreviewState,
     recent_files: RecentFiles,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CompletionDocKey {
-    pane: usize,
-    path: PathBuf,
-    version: u64,
-    selected: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct IdleHoverTarget {
-    pane: usize,
-    row: usize,
-    col: usize,
-    anchor: (u16, u16),
 }
 
 impl Workbench {
@@ -334,7 +297,7 @@ impl Workbench {
             last_settings_check: Instant::now(),
             last_settings_modified,
             last_input_at: Instant::now(),
-            ui: UiDisplayState::new(),
+            ui: UiDisplayState::default(),
             lsp_sync: LspSyncState {
                 open_paths_version: lsp_open_paths_version,
                 file_watcher_open_paths_version,
@@ -406,82 +369,6 @@ impl Workbench {
         ) {
             self.store.clear_completion_ranker_dirty();
         }
-    }
-
-    fn hover_popup_view_height(&self) -> usize {
-        self.ui
-            .hover_popup
-            .last_area
-            .map(|a| a.h.saturating_sub(2) as usize)
-            .unwrap_or(0)
-    }
-
-    fn scroll_hover_popup_by(&mut self, delta_lines: isize) -> bool {
-        let view_h = self.hover_popup_view_height();
-        if view_h == 0 || self.ui.hover_popup.total_lines <= view_h {
-            return false;
-        }
-
-        let max_scroll = self.ui.hover_popup.total_lines.saturating_sub(view_h);
-        let next = if delta_lines < 0 {
-            self.ui
-                .hover_popup
-                .scroll
-                .saturating_sub(delta_lines.unsigned_abs())
-        } else {
-            (self.ui.hover_popup.scroll + delta_lines as usize).min(max_scroll)
-        };
-
-        if next == self.ui.hover_popup.scroll {
-            return false;
-        }
-        self.ui.hover_popup.scroll = next;
-        true
-    }
-
-    fn reset_hover_popup_scroll(&mut self) {
-        self.ui.hover_popup.scroll = 0;
-    }
-
-    fn completion_doc_view_height(&self) -> usize {
-        self.ui
-            .completion_doc
-            .last_area
-            .map(|a| a.h.saturating_sub(2) as usize)
-            .unwrap_or(0)
-    }
-
-    fn scroll_completion_doc_by(&mut self, delta_lines: isize) -> bool {
-        let view_h = self.completion_doc_view_height();
-        if view_h == 0 || self.ui.completion_doc.total_lines <= view_h {
-            return false;
-        }
-
-        let max_scroll = self.ui.completion_doc.total_lines.saturating_sub(view_h);
-        let next = if delta_lines < 0 {
-            self.ui
-                .completion_doc
-                .scroll
-                .saturating_sub(delta_lines.unsigned_abs())
-        } else {
-            (self.ui.completion_doc.scroll + delta_lines as usize).min(max_scroll)
-        };
-
-        if next == self.ui.completion_doc.scroll {
-            return false;
-        }
-        self.ui.completion_doc.scroll = next;
-        true
-    }
-
-    fn reset_completion_doc_scroll(&mut self) {
-        self.ui.completion_doc.scroll = 0;
-    }
-
-    /// 完整重置 completion-doc 浮层状态（滚动 / 行数 / 缓存键 / 区域 / 渲染缓存），
-    /// completion 会话结束时调用。等价整体赋 `CompletionDocState::default()`。
-    fn reset_completion_doc_state(&mut self) {
-        self.ui.completion_doc = CompletionDocState::default();
     }
 
     pub(super) fn open_settings(&mut self) {

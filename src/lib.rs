@@ -12,3 +12,7 @@ pub mod tui;
 pub mod ui;
 #[cfg(feature = "tui")]
 pub mod views;
+
+#[cfg(test)]
+#[path = "../tests/unit/support.rs"]
+mod test_support;

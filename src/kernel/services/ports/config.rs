@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub struct EditorConfig {
     pub tab_size: u8,
     pub default_viewport_height: usize,
-    pub double_click_ms: u64,
     pub triple_click_ms: u64,
     pub click_slop: u16,
     pub scroll_lines: usize,
@@ -13,24 +12,24 @@ pub struct EditorConfig {
     /// 标签栏下显示文件路径和光标所在的函数。
     pub breadcrumbs: bool,
     pub auto_indent: bool,
-    #[serde(default = "default_show_indent_guides", alias = "showIndentGuides")]
+    #[serde(alias = "showIndentGuides")]
     pub show_indent_guides: bool,
-    #[serde(default, alias = "lspInputTiming")]
+    #[serde(alias = "lspInputTiming")]
     pub lsp_input_timing: LspInputTimingConfig,
-    #[serde(default, alias = "lspHover")]
+    #[serde(alias = "lspHover")]
     pub lsp_hover: LspHoverConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LspInputTimingConfig {
-    #[serde(default = "default_boundary_chars", alias = "boundaryChars")]
+    #[serde(alias = "boundaryChars")]
     pub boundary_chars: String,
-    #[serde(default = "default_boundary_immediate", alias = "boundaryImmediate")]
+    #[serde(alias = "boundaryImmediate")]
     pub boundary_immediate: bool,
-    #[serde(default, alias = "identifierDebounceMs")]
+    #[serde(alias = "identifierDebounceMs")]
     pub identifier_debounce_ms: LspIdentifierDebounceMs,
-    #[serde(default, alias = "deleteDebounceMs")]
+    #[serde(alias = "deleteDebounceMs")]
     pub delete_debounce_ms: LspDeleteDebounceMs,
 }
 
@@ -53,26 +52,10 @@ pub struct LspDeleteDebounceMs {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LspHoverConfig {
-    #[serde(default, alias = "showDefinitionSource")]
+    #[serde(alias = "showDefinitionSource")]
     pub show_definition_source: bool,
-    #[serde(default = "default_definition_max_lines", alias = "definitionMaxLines")]
+    #[serde(alias = "definitionMaxLines")]
     pub definition_max_lines: usize,
-}
-
-fn default_show_indent_guides() -> bool {
-    true
-}
-
-fn default_boundary_chars() -> String {
-    " \t\n.,;:()[]{}".to_string()
-}
-
-fn default_boundary_immediate() -> bool {
-    true
-}
-
-fn default_definition_max_lines() -> usize {
-    400
 }
 
 impl Default for LspIdentifierDebounceMs {
@@ -98,8 +81,8 @@ impl Default for LspDeleteDebounceMs {
 impl Default for LspInputTimingConfig {
     fn default() -> Self {
         Self {
-            boundary_chars: default_boundary_chars(),
-            boundary_immediate: default_boundary_immediate(),
+            boundary_chars: " \t\n.,;:()[]{}".to_string(),
+            boundary_immediate: true,
             identifier_debounce_ms: LspIdentifierDebounceMs::default(),
             delete_debounce_ms: LspDeleteDebounceMs::default(),
         }
@@ -110,7 +93,7 @@ impl Default for LspHoverConfig {
     fn default() -> Self {
         Self {
             show_definition_source: true,
-            definition_max_lines: default_definition_max_lines(),
+            definition_max_lines: 400,
         }
     }
 }
@@ -126,14 +109,13 @@ impl Default for EditorConfig {
         Self {
             tab_size: 4,
             default_viewport_height: 20,
-            double_click_ms: 300,
             triple_click_ms: 450,
             click_slop: 2,
             scroll_lines: 1,
             show_line_numbers: true,
             breadcrumbs: true,
             auto_indent: true,
-            show_indent_guides: default_show_indent_guides(),
+            show_indent_guides: true,
             lsp_input_timing: LspInputTimingConfig::default(),
             lsp_hover: LspHoverConfig::default(),
         }

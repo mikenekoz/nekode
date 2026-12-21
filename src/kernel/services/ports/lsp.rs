@@ -252,6 +252,12 @@ pub struct LspWorkspaceEdit {
     pub resource_ops: Vec<LspResourceOp>,
 }
 
+impl LspWorkspaceEdit {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.resource_ops.is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LspInlayHint {
     pub position: LspPosition,

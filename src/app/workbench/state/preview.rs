@@ -111,12 +111,16 @@ fn lines_from_tab(tab: &EditorTabState, first: usize, count: usize) -> Vec<Strin
 
 fn lines_from_disk(path: &Path, first: usize, count: usize) -> std::io::Result<Vec<String>> {
     let mut reader = BufReader::new(File::open(path)?);
-    let mut skipped = 0;
+    let mut budget = MAX_SKIP_BYTES;
     let mut buf = Vec::new();
     for _ in 0..first {
         buf.clear();
-        skipped += reader.read_until(b'\n', &mut buf)?;
-        if skipped > MAX_SKIP_BYTES {
+        // 单行可能极长，读的时候就要限制，不能读完再检查。
+        budget -= reader
+            .by_ref()
+            .take(budget as u64)
+            .read_until(b'\n', &mut buf)?;
+        if budget == 0 {
             return Ok(Vec::new());
         }
     }
