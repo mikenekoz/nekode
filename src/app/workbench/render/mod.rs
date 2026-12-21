@@ -15,6 +15,7 @@ mod layout;
 mod minimap;
 mod outline;
 mod overlay;
+mod picture;
 mod sidebar;
 mod start_page;
 mod status;

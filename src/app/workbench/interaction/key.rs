@@ -81,6 +81,10 @@ impl Workbench {
             }
             return EventResult::Consumed;
         }
+        if self.pictures.viewing.is_some() && self.handle_picture_key(event) {
+            return EventResult::Consumed;
+        }
+        let ui = &self.store.state().ui;
         if ui.completion.visible && self.handle_completion_key(event) {
             return EventResult::Consumed;
         }

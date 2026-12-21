@@ -36,7 +36,11 @@ fn terminal_with(recorder: &Recorder, styled_underline: bool) -> RatatuiTerminal
         },
     )
     .unwrap();
-    RatatuiTerminal::with_parts(terminal, sink, Some(ImageTransport::Direct))
+    let features = TerminalFeatures {
+        images: Some(ImageTransport::Direct),
+        ..Default::default()
+    };
+    RatatuiTerminal::with_parts(terminal, sink, features)
 }
 
 fn text(x: u16, y: u16, text: &str) -> PaintCmd {

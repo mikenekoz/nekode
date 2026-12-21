@@ -22,6 +22,7 @@ impl Workbench {
         changed |= self.poll_definition_jump_highlight();
         changed |= self.poll_outline();
         changed |= self.minimap.poll();
+        changed |= self.pictures.poll();
         self.track_recent_file();
         self.poll_completion_rank_save();
 
@@ -92,7 +93,7 @@ impl Workbench {
 
     /// 后台有结果送到，主循环被叫醒时调用。
     pub fn poll_background(&mut self) -> bool {
-        self.poll_kernel_bus() | self.minimap.poll()
+        self.poll_kernel_bus() | self.minimap.poll() | self.pictures.poll()
     }
 
     fn poll_kernel_bus(&mut self) -> bool {

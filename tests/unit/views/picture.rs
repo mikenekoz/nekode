@@ -1,0 +1,58 @@
+use super::*;
+
+fn solid(width: u32, height: u32) -> DynamicImage {
+    RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255])).into()
+}
+
+fn grid(source: &DynamicImage, space: (u16, u16), cell: Option<(u16, u16)>) -> (u16, u16) {
+    let picture = Picture::fit(source, space, cell);
+    (picture.cols, picture.rows)
+}
+
+#[test]
+fn pictures_keep_their_shape_and_stay_inside_the_space() {
+    let cell = Some((10, 20));
+    // 又宽又扁的顶到左右，又高又窄的顶到上下。
+    assert_eq!(grid(&solid(1000, 200), (50, 40), cell), (50, 5));
+    assert_eq!(grid(&solid(200, 1000), (50, 40), cell), (16, 40));
+    // 小图最多放大一倍。
+    assert_eq!(grid(&solid(32, 32), (50, 40), cell), (7, 4));
+    assert_eq!(grid(&solid(1, 1), (50, 40), None), (1, 1));
+    for source in [solid(1, 5000), solid(5000, 1), solid(1, 1)] {
+        for cell in [cell, Some((16, 34)), None] {
+            let (cols, rows) = grid(&source, (3, 2), cell);
+            assert!((1..=3).contains(&cols) && (1..=2).contains(&rows));
+        }
+    }
+}
+
+#[test]
+fn without_images_each_cell_shows_two_pixels() {
+    let mut source = RgbaImage::new(2, 4);
+    source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+    source.put_pixel(1, 3, Rgba([0, 0, 255, 255]));
+    let source = source.into();
+    // 放大一倍是 4 × 8 像素，不到一格，缩成一格：上下各半。
+    let picture = Picture::fit(&source, (1, 1), None);
+    let PictureDrawing::Blocks(cells) = picture.drawing else {
+        panic!("blocks");
+    };
+    assert_eq!(cells.len(), 1);
+
+    let picture = Picture::fit(&solid(400, 400), (10, 10), None);
+    assert_eq!((picture.cols, picture.rows), (10, 5));
+    let PictureDrawing::Blocks(cells) = picture.drawing else {
+        panic!("blocks");
+    };
+    assert_eq!(cells, vec![[Some((10, 20, 30)); 2]; 50]);
+}
+
+#[test]
+fn huge_screens_do_not_send_huge_images() {
+    let picture = Picture::fit(&solid(3000, 3000), (400, 200), Some((20, 40)));
+    let PictureDrawing::Pixels(image) = picture.drawing else {
+        panic!("pixels");
+    };
+    let crate::ui::core::image::ImageData::Rgba { width, height, .. } = image.data();
+    assert!(f64::from(width * height) <= MAX_PIXELS * 1.01);
+}

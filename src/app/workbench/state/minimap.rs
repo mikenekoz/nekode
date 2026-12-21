@@ -1,10 +1,10 @@
 //! 小地图的图块：在后台线程生成，生成好之前先显示旧的。
 
+use super::Background;
 use crate::core::wakeup::WakeupSender;
 use crate::kernel::editor::TabId;
 use crate::views::{MinimapTile, TileSource};
 use rustc_hash::FxHashMap;
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
@@ -17,10 +17,7 @@ type TileKey = (TabId, usize);
 
 pub(in crate::app::workbench) struct MinimapState {
     tiles: FxHashMap<TileKey, Tile>,
-    finished: Receiver<FinishedTile>,
-    finished_tx: Sender<FinishedTile>,
-    executor: Handle,
-    wakeup: Option<WakeupSender>,
+    background: Background<FinishedTile>,
     /// 上次看到的标签页与编辑版本，以及它是什么时候变的。
     edited: Option<(TabId, u64, Instant)>,
     /// 还有块在等停止输入。
@@ -45,13 +42,9 @@ struct FinishedTile {
 
 impl MinimapState {
     pub(in crate::app::workbench) fn new(executor: Handle, wakeup: Option<WakeupSender>) -> Self {
-        let (finished_tx, finished) = channel();
         Self {
             tiles: FxHashMap::default(),
-            finished,
-            finished_tx,
-            executor,
-            wakeup,
+            background: Background::new(executor, wakeup),
             edited: None,
             is_waiting: false,
             clock: 0,
@@ -86,18 +79,10 @@ impl MinimapState {
             if is_settled || tile.content.is_none() {
                 tile.is_rendering = true;
                 let source = source();
-                let finished = self.finished_tx.clone();
-                let wakeup = self.wakeup.clone();
-                self.executor.spawn_blocking(move || {
-                    let content = MinimapTile::render(&source, key.1, cell_pixels);
-                    let _ = finished.send(FinishedTile {
-                        key,
-                        stamp,
-                        content,
-                    });
-                    if let Some(wakeup) = wakeup {
-                        wakeup.wake();
-                    }
+                self.background.spawn(move || FinishedTile {
+                    key,
+                    stamp,
+                    content: MinimapTile::render(&source, key.1, cell_pixels),
                 });
             } else {
                 self.is_waiting = true;
@@ -109,7 +94,7 @@ impl MinimapState {
     /// 收下生成好的块。返回要不要重画。
     pub(in crate::app::workbench) fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(finished) = self.finished.try_recv() {
+        for finished in self.background.finished() {
             let Some(tile) = self.tiles.get_mut(&finished.key) else {
                 continue;
             };

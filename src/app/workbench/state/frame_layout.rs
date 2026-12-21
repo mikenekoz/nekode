@@ -31,6 +31,10 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) breadcrumbs: Vec<(Rect, usize)>,
     pub(in crate::app::workbench) overlay_area: Option<Rect>,
     pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
+    /// 图片查看器的外框。
+    pub(in crate::app::workbench) picture_viewer: Option<Rect>,
+    /// 浮层预览里的图片，以及画在哪。
+    pub(in crate::app::workbench) preview_picture: Option<(PathBuf, Rect)>,
     /// 启动页各行的位置；不在启动页时为空。
     pub(in crate::app::workbench) start_page: Vec<(Rect, StartAction)>,
     /// 对话框的按钮，以及点它等于按哪个键。

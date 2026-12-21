@@ -77,18 +77,17 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
         let mut painter = Painter::new();
         workbench.paint_overlay(&mut painter, main_area);
         backend.draw(main_area, painter.cmds());
+        if let Some((path, area)) = workbench.frame_layout.preview_picture.take() {
+            workbench.render_picture(backend, &path, area);
+        }
     } else {
         workbench.close_overlay_frame();
     }
 
     render_drag_preview(workbench, backend, area);
+    workbench.render_picture_viewer(backend, area);
 
-    if !workbench.store.state().ui.command_line.active
-        && !workbench.store.state().ui.overlay.is_visible()
-        && !workbench.store.state().ui.input_dialog.visible
-        && workbench.store.state().ui.confirm_dialog.is_none()
-        && !workbench.store.state().ui.context_menu.visible
-    {
+    if workbench.shows_cursor_popups() {
         if workbench.store.state().ui.signature_help.visible {
             let mut painter = Painter::new();
             workbench.paint_signature_help_popup(&mut painter, area);
@@ -136,6 +135,20 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
         cursor_position(workbench)
     };
     backend.set_cursor(cursor.map(|(x, y)| Pos::new(x, y)));
+}
+
+impl Workbench {
+    /// 补全、悬停这类跟着光标的小窗，在别的东西盖住编辑区时不显示。
+    fn shows_cursor_popups(&self) -> bool {
+        let ui = &self.store.state().ui;
+        let is_covered = ui.command_line.active
+            || ui.overlay.is_visible()
+            || ui.input_dialog.visible
+            || ui.confirm_dialog.is_some()
+            || ui.context_menu.visible
+            || self.pictures.viewing.is_some();
+        !is_covered
+    }
 }
 
 /// 拖动时：指针旁边显示拖的是什么，松手会落在哪里也标出来。
@@ -260,7 +273,7 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
         return workbench.input_dialog_cursor();
     }
 
-    if workbench.store.state().ui.context_menu.visible {
+    if workbench.store.state().ui.context_menu.visible || workbench.pictures.viewing.is_some() {
         return None;
     }
 

@@ -48,7 +48,8 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
     }
 }
 
-fn map_color_for_support(color: Color, support: TerminalColorSupport) -> Color {
+/// 换成终端能显示的最接近的颜色。
+pub fn map_color_for_support(color: Color, support: TerminalColorSupport) -> Color {
     match (support, color) {
         (TerminalColorSupport::TrueColor, value) => value,
         (_, Color::Reset) => Color::Reset,

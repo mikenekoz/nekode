@@ -1,3 +1,4 @@
+use super::super::state::is_picture;
 use super::super::Workbench;
 use super::highlight_matches;
 use crate::core::text_window::keep_tail;
@@ -598,6 +599,12 @@ impl Workbench {
             area,
         );
 
+        let code = UiRect::new(area.x, area.y + 1, area.w, area.h - 1);
+        if is_picture(&target.path) {
+            self.frame_layout.preview_picture = Some((target.path, code));
+            return;
+        }
+
         let editor = &self.store.state().editor;
         let tab_size = editor.config.tab_size;
         let open_tab = editor
@@ -605,7 +612,6 @@ impl Workbench {
             .iter()
             .flat_map(|pane| &pane.tabs)
             .find(|tab| tab.path.as_deref() == Some(target.path.as_path()));
-        let code = UiRect::new(area.x, area.y + 1, area.w, area.h - 1);
         let (first, lines) = self.preview.lines_around(
             &target.path,
             target.line.unwrap_or(0),

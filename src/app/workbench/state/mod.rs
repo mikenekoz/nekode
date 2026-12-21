@@ -4,21 +4,25 @@
 //! 字段统一用 `pub(in crate::app::workbench)`，保持与原先"私有字段、由后代模块
 //! （render/interaction/...）直接访问"等价的可见性，不对外泄漏。
 
+mod background;
 mod frame_layout;
 mod interaction;
 mod lsp_sync;
 mod minimap;
 mod outline;
+mod picture;
 mod preview;
 mod render_cache;
 mod theme;
 mod ui_display;
 
+use background::Background;
 pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
 pub(in crate::app::workbench) use interaction::InteractionState;
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
 pub(in crate::app::workbench) use minimap::MinimapState;
 pub(in crate::app::workbench) use outline::OutlineState;
+pub(in crate::app::workbench) use picture::{is_picture, PictureState};
 pub(in crate::app::workbench) use preview::PreviewState;
 pub(in crate::app::workbench) use render_cache::RenderCache;
 pub(in crate::app::workbench) use theme::ThemeState;

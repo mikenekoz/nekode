@@ -46,8 +46,8 @@ mod tick;
 mod util;
 
 use state::{
-    FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState, PreviewState,
-    RenderCache, ThemeState, UiDisplayState,
+    is_picture, FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState,
+    PictureState, PreviewState, RenderCache, ThemeState, UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -194,6 +194,7 @@ pub struct Workbench {
     tab_row: TabRow,
     outline: OutlineState,
     minimap: MinimapState,
+    pictures: PictureState,
     preview: PreviewState,
     recent_files: RecentFiles,
 }
@@ -246,6 +247,7 @@ impl Workbench {
         };
 
         let minimap = MinimapState::new(runtime.tokio_handle(), wakeup.clone());
+        let pictures = PictureState::new(runtime.tokio_handle(), wakeup.clone());
         let mut kernel_services = KernelServiceHost::new();
         if let Some(wakeup) = wakeup {
             kernel_services.set_wakeup(wakeup);
@@ -326,6 +328,7 @@ impl Workbench {
             tab_row: TabRow::default(),
             outline: OutlineState::default(),
             minimap,
+            pictures,
             preview: PreviewState::default(),
             recent_files,
         };
@@ -363,6 +366,15 @@ impl Workbench {
             self.store.completion_ranker(),
         ) {
             self.store.clear_completion_ranker_dirty();
+        }
+    }
+
+    /// 打开文件：图片放进查看器，其余读进编辑器。
+    pub fn open_file(&mut self, path: PathBuf) {
+        if is_picture(&path) {
+            self.pictures.view(path);
+        } else {
+            self.runtime.load_file(path);
         }
     }
 

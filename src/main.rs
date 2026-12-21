@@ -12,6 +12,7 @@ use zcode::core::env::flag;
 use zcode::core::wakeup::{wakeup_pipe, WakeupSender};
 use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::input::{read_pending_input, wait_for_input};
+use zcode::tui::osc52::Osc52Env;
 use zcode::tui::window::WindowStatus;
 use zcode::tui::{self, terminal_guard::TerminationSignal};
 use zcode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
@@ -108,6 +109,7 @@ fn main() -> io::Result<()> {
     let features = TerminalFeatures {
         styled_underline: capabilities.styled_underline,
         images: images.filter(|_| !flag("ZCODE_DISABLE_IMAGES")),
+        is_remote: Osc52Env::detect().is_ssh,
     };
     let mut terminal = RatatuiTerminal::new(io::stdout(), features)
         .inspect_err(|e| tracing::error!(error = ?e, "terminal init failed"))?;
@@ -227,7 +229,7 @@ fn run_app(
     let (wakeup_tx, wakeup_rx) = wakeup_pipe()?;
     let mut session = Session::open(&startup.root, colors, wakeup_tx)?;
     if let Some(path) = startup.open_file {
-        session.workbench.runtime().load_file(path);
+        session.workbench.open_file(path);
     }
 
     let mut dirty = true;

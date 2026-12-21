@@ -5,7 +5,7 @@ use crate::kernel::ProblemSeverity;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Color, Style};
+use crate::ui::core::style::Style;
 use crate::ui::core::theme_adapter::color_to_rgb;
 use crate::views::{severity_color, EditorPaneLayout, MinimapInk, MinimapTile, MinimapView};
 use crate::views::{TileSource, MINIMAP_TILE_ROWS};
@@ -62,7 +62,7 @@ impl Workbench {
                     let shown = cells.chunks(crate::views::MINIMAP_COLS as usize);
                     for (y, row) in (area.y..area.bottom()).zip(shown.skip(first_row)) {
                         for (x, (dots, color)) in (area.x..).zip(row) {
-                            let color = Style::default().fg(Color::Rgb(color.0, color.1, color.2));
+                            let color = Style::default().fg(self.theme.show_rgb(*color));
                             painter.text_clipped(Pos::new(x, y), dots.to_string(), color, area);
                         }
                     }

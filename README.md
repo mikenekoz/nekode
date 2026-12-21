@@ -240,6 +240,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
   * **Minimap**: A thumbnail of the whole file on the right, with error and warning lines marked. Ghostty and kitty draw it with real pixels, other terminals with dot characters. It hides itself when the editor is narrower than 90 columns.
+  * **Pictures**: PNG, JPEG, GIF, WebP, BMP, and ICO files open in a viewer. `←` / `→` moves through the pictures in the same folder and `Esc` closes it. Quick open previews them too. Ghostty and kitty show the real picture; other terminals approximate it with colored blocks.
   * **Tab bar**: `●` marks unsaved changes and a red name marks errors. Files with the same name also show their folder, such as `mod.rs store` and `mod.rs editor`.
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.

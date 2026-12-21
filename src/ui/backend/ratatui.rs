@@ -177,6 +177,8 @@ pub struct TerminalFeatures {
     pub styled_underline: bool,
     /// 能显示图片，以及怎么把图片送过去。
     pub images: Option<ImageTransport>,
+    /// 隔着网络，图片要画得小些，由终端放大。
+    pub is_remote: bool,
 }
 
 /// Opaque terminal wrapper so the rest of the crate does not need to reference `ratatui` types.
@@ -184,6 +186,7 @@ pub struct RatatuiTerminal {
     terminal: Terminal<CellWriter<FrameSink>>,
     sink: FrameSink,
     images: Option<Images>,
+    is_remote: bool,
     area: Rect,
 }
 
@@ -192,15 +195,15 @@ impl RatatuiTerminal {
         let sink = FrameSink::new(Box::new(stdout));
         let writer = CellWriter::new(sink.clone(), features.styled_underline);
         let terminal = Terminal::new(writer)?;
-        Ok(Self::with_parts(terminal, sink, features.images))
+        Ok(Self::with_parts(terminal, sink, features))
     }
 
     fn with_parts(
         terminal: Terminal<CellWriter<FrameSink>>,
         sink: FrameSink,
-        images: Option<ImageTransport>,
+        features: TerminalFeatures,
     ) -> Self {
-        let images = images.map(|transport| Images {
+        let images = features.images.map(|transport| Images {
             store: ImageStore::new(transport),
             sink: sink.clone(),
             cell_pixels: TYPICAL_CELL,
@@ -209,6 +212,7 @@ impl RatatuiTerminal {
             terminal,
             sink,
             images,
+            is_remote: features.is_remote,
             area: Rect::default(),
         }
     }
@@ -225,7 +229,11 @@ impl RatatuiTerminal {
             images.store.begin_frame();
             if area != self.area {
                 images.store.forget_uploads();
-                images.cell_pixels = cell_pixels(self.terminal.backend_mut());
+                let (mut width, mut height) = cell_pixels(self.terminal.backend_mut());
+                while self.is_remote && width > TYPICAL_CELL.0 {
+                    (width, height) = (width / 2, height / 2);
+                }
+                images.cell_pixels = (width, height);
             }
         }
         self.area = area;

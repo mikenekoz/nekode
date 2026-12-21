@@ -122,7 +122,7 @@ impl Workbench {
 
     fn run_effect(&mut self, effect: KernelEffect) {
         match effect {
-            KernelEffect::LoadFile(path) => self.runtime.load_file(path),
+            KernelEffect::LoadFile(path) => self.open_file(path),
             KernelEffect::LoadDir(path) => self.runtime.load_dir(path),
             KernelEffect::ReloadFile(request) => self.runtime.reload_file(request),
             KernelEffect::CreateFile(path) => self.runtime.create_file(path),
