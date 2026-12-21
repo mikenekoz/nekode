@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::core::event::KeyCode;
 use crate::core::Command;
 use crate::kernel::language::{
     CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord, CompletionResolveState,
@@ -16,7 +17,7 @@ use crate::kernel::services::ports::{
 use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
 use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
 
-use super::editor::{EditorState, EditorTabState};
+use super::editor::{EditorState, EditorTabState, TabId};
 use super::effect::Effect;
 use super::lsp_registry::{client_key_for_path, is_lsp_source_path};
 use super::lsp_status::LspServerStatus;
@@ -138,16 +139,25 @@ pub struct PendingEditorNavigation {
     pub target: EditorTarget,
 }
 
+/// 需要用户点头，或要等别的事做完才能做的事。
 #[derive(Debug, Clone)]
 pub enum PendingAction {
-    CloseTab {
+    /// 关掉标签页，没保存的修改一并丢掉。
+    CloseTabs {
         pane: usize,
-        index: usize,
+        tab_ids: Vec<TabId>,
     },
-    CloseTabsBatch {
-        pane: usize,
-        tab_ids: Vec<u64>,
+    /// 保存标签页，全部写完后接着做 `then`。
+    SaveTabs {
+        tab_ids: Vec<TabId>,
+        /// 磁盘上的内容被别的程序改过也照样覆盖。
+        overwrite: bool,
+        then: Option<Box<PendingAction>>,
     },
+    /// 用磁盘上的内容换掉标签页里的，没保存的修改一并丢掉。
+    ReloadTab(TabId),
+    Quit,
+    Restart,
     DeletePath {
         path: PathBuf,
         is_dir: bool,
@@ -164,11 +174,34 @@ pub enum PendingAction {
     },
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ConfirmDialogState {
-    pub visible: bool,
+/// 确认框里的一个选项。
+#[derive(Debug, Clone)]
+pub struct DialogChoice {
+    pub key: KeyCode,
+    pub label: &'static str,
+    pub action: PendingAction,
+}
+
+/// 让用户选一件事来做；Esc 是什么都不做。
+#[derive(Debug, Clone)]
+pub struct ConfirmDialog {
     pub message: String,
-    pub on_confirm: Option<PendingAction>,
+    pub choices: Vec<DialogChoice>,
+}
+
+/// 写盘是异步的：等 `writing` 里的文件都写完，再做 `then`。
+#[derive(Debug, Clone)]
+pub struct AfterSave {
+    pub writing: Vec<PathBuf>,
+    pub tab_ids: Vec<TabId>,
+    pub then: PendingAction,
+}
+
+/// 状态栏上短暂显示的一句话，用来告诉用户刚才的操作没有成功。
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub text: String,
+    pub shown_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -471,7 +504,9 @@ pub struct UiState {
     pub pending_editor_nav: Option<PendingEditorNavigation>,
     pub should_quit: bool,
     pub hovered_tab: Option<(usize, usize)>,
-    pub confirm_dialog: ConfirmDialogState,
+    pub confirm_dialog: Option<ConfirmDialog>,
+    pub after_save: Option<AfterSave>,
+    pub notice: Option<Notice>,
     pub hover: HoverPopupState,
     pub signature_help: SignatureHelpPopupState,
     pub completion: CompletionPopupState,
@@ -492,7 +527,9 @@ impl Default for UiState {
             pending_editor_nav: None,
             should_quit: false,
             hovered_tab: None,
-            confirm_dialog: ConfirmDialogState::default(),
+            confirm_dialog: None,
+            after_save: None,
+            notice: None,
             hover: HoverPopupState::default(),
             signature_help: SignatureHelpPopupState::default(),
             completion: CompletionPopupState::default(),

@@ -293,7 +293,7 @@ impl Workbench {
         };
         let summary_row = UiRect::new(area.x, area.y + 1, area.w, 1).intersect(area);
         let muted = UiStyle::default().fg(theme.palette_muted_fg);
-        let hint = "Enter open · Space fold · Esc close ";
+        let hint = "Enter open · Tab fold · Esc close ";
         let needed = summary.width() + hint.width() + 3;
         painter.text_clipped(
             Pos::new(area.x + 1, summary_row.y),

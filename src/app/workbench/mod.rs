@@ -223,14 +223,18 @@ impl Workbench {
             .as_ref()
             .and_then(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
 
+        let mut settings_error = None;
         if settings_enabled() {
-            if let Some(settings) = crate::kernel::services::adapters::settings::load_settings() {
-                let parsed = settings_parse::parse_settings(settings);
-                keybindings = parsed.keybindings;
-                editor_config = parsed.editor_config;
-                lsp_settings_override = parsed.lsp_settings_override;
-                lsp_server_overrides = parsed.lsp_server_overrides;
-                outline_visible = parsed.outline_visible;
+            match crate::kernel::services::adapters::settings::load_settings() {
+                Ok(settings) => {
+                    let parsed = settings_parse::parse_settings(settings);
+                    keybindings = parsed.keybindings;
+                    editor_config = parsed.editor_config;
+                    lsp_settings_override = parsed.lsp_settings_override;
+                    lsp_server_overrides = parsed.lsp_server_overrides;
+                    outline_visible = parsed.outline_visible;
+                }
+                Err(error) => settings_error = Some(error),
             }
         }
 
@@ -322,6 +326,9 @@ impl Workbench {
         };
 
         workbench.maybe_warn_clipboard_unavailable();
+        if let Some(error) = settings_error {
+            workbench.notify(error);
+        }
         Ok(workbench)
     }
 
@@ -329,12 +336,15 @@ impl Workbench {
         std::mem::take(&mut self.palette_refresh_requested)
     }
 
-    /// 要求重启时返回新的工作区根目录。
-    pub fn take_pending_restart(&mut self) -> Option<PathBuf> {
-        if self.pending_restart.is_some() {
-            self.flush_completion_rank_save();
-        }
-        self.pending_restart.take()
+    /// 用户要退出或重启时，返回主循环该做的事。
+    pub fn take_exit(&mut self) -> Option<EventResult> {
+        let exit = if self.store.state().ui.should_quit {
+            EventResult::Quit
+        } else {
+            EventResult::Restart(self.pending_restart.take()?)
+        };
+        self.flush_completion_rank_save();
+        Some(exit)
     }
 
     fn flush_completion_rank_save(&mut self) {
@@ -360,6 +370,7 @@ impl Workbench {
             Ok(path) => path,
             Err(e) => {
                 tracing::error!(error = %e, "ensure_settings_file failed");
+                self.notify(format!("Could not open settings: {e}"));
                 return;
             }
         };
@@ -376,6 +387,7 @@ impl Workbench {
             }
             AppMessage::DirLoadError { path, error } => {
                 tracing::warn!(path = %path.display(), error = %error, "load_dir failed");
+                self.notify_failure("read", &path, &error);
                 self.dispatch_kernel(KernelAction::DirLoadError { path });
             }
             AppMessage::FileLoaded { path, content } => {
@@ -440,6 +452,7 @@ impl Workbench {
             }
             AppMessage::FileError { path, error } => {
                 tracing::error!(path = %path.display(), error = %error, "load_file failed");
+                self.notify_failure("open", &path, &error);
             }
             AppMessage::PathCreated { path, is_dir } => {
                 self.dispatch_kernel(KernelAction::ExplorerPathCreated { path, is_dir });
@@ -455,21 +468,18 @@ impl Workbench {
                 path,
                 to,
                 error,
-            } => match to {
-                Some(to) => tracing::warn!(
-                    op = %op,
-                    path = %path.display(),
-                    to = %to.display(),
-                    error = %error,
-                    "workbench.fs_op_failed"
-                ),
-                None => tracing::warn!(
-                    op = %op,
-                    path = %path.display(),
-                    error = %error,
-                    "workbench.fs_op_failed"
-                ),
-            },
+            } => {
+                tracing::warn!(op, path = %path.display(), ?to, error, "workbench.fs_op_failed");
+                let verb = match op {
+                    "write_file" => "save",
+                    "create_file" | "create_dir" | "apply_create_file" => "create",
+                    "rename_path" | "apply_rename_file" => "move",
+                    "copy_path" => "copy",
+                    "delete_path" | "apply_delete_file" => "delete",
+                    _ => "edit",
+                };
+                self.notify_failure(verb, &path, &error);
+            }
             AppMessage::FileReloaded { request, content } => {
                 self.dispatch_editor(EditorAction::FileReloaded { content, request });
             }
@@ -485,6 +495,16 @@ impl Workbench {
                 });
             }
         }
+    }
+
+    /// 在状态栏上说明一次操作没有成功。
+    fn notify_failure(&mut self, verb: &str, path: &Path, error: &str) {
+        let label = self.store.state().relative_label(path);
+        self.notify(format!("Could not {verb} {label}: {error}"));
+    }
+
+    fn notify(&mut self, text: String) {
+        self.dispatch_kernel(KernelAction::ShowNotice(text));
     }
 
     #[cfg(feature = "perf")]
@@ -607,14 +627,7 @@ impl Workbench {
     pub fn handle_input(&mut self, event: &InputEvent) -> EventResult {
         let _scope = perf::scope("view.input");
         let result = input::handle_input(self, event);
-        if matches!(result, EventResult::Quit) {
-            self.flush_completion_rank_save();
-            return result;
-        }
-        if let Some(root) = self.take_pending_restart() {
-            return EventResult::Restart(root);
-        }
-        result
+        self.take_exit().unwrap_or(result)
     }
 
     pub fn render(&mut self, backend: &mut dyn Backend, area: Rect) {

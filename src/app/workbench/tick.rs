@@ -16,7 +16,7 @@ impl Workbench {
         changed |= self.poll_global_search();
         changed |= self.poll_kernel_bus();
         changed |= self.poll_settings();
-        self.store.tick();
+        changed |= self.store.tick();
         self.poll_lsp_refresh();
         changed |= self.poll_idle_hover();
         changed |= self.poll_definition_jump_highlight();
@@ -168,8 +168,12 @@ impl Workbench {
             return false;
         }
 
-        let Some(settings) = crate::kernel::services::adapters::settings::load_settings() else {
-            return false;
+        let settings = match crate::kernel::services::adapters::settings::load_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.notify(error);
+                return true;
+            }
         };
 
         let ParsedSettings {

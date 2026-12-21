@@ -1,8 +1,5 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
 use super::super::Workbench;
-use super::dialogs::{
-    input_dialog_cursor, render_confirm_dialog, render_context_menu, render_input_dialog,
-};
 use crate::core::perf;
 use crate::kernel::editor::TabId;
 use crate::kernel::FocusTarget;
@@ -24,6 +21,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     workbench.frame_layout.outline_list_area = None;
     workbench.frame_layout.breadcrumbs.clear();
     workbench.frame_layout.start_page.clear();
+    workbench.frame_layout.dialog_buttons.clear();
 
     let (body_area, status_area) = area.split_bottom(super::super::STATUS_HEIGHT);
 
@@ -89,7 +87,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     if !workbench.store.state().ui.command_line.active
         && !workbench.store.state().ui.overlay.is_visible()
         && !workbench.store.state().ui.input_dialog.visible
-        && !workbench.store.state().ui.confirm_dialog.visible
+        && workbench.store.state().ui.confirm_dialog.is_none()
         && !workbench.store.state().ui.context_menu.visible
     {
         if workbench.store.state().ui.signature_help.visible {
@@ -110,7 +108,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
 
     if workbench.store.state().ui.context_menu.visible {
         let mut painter = Painter::new();
-        render_context_menu(workbench, &mut painter, area);
+        workbench.paint_context_menu(&mut painter, area);
         backend.draw(area, painter.cmds());
     }
 
@@ -124,13 +122,13 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
 
     if workbench.store.state().ui.input_dialog.visible {
         let mut painter = Painter::new();
-        render_input_dialog(workbench, &mut painter, area);
+        workbench.paint_input_dialog(&mut painter, area);
         backend.draw(area, painter.cmds());
     }
 
-    if workbench.store.state().ui.confirm_dialog.visible {
+    if workbench.store.state().ui.confirm_dialog.is_some() {
         let mut painter = Painter::new();
-        render_confirm_dialog(workbench, &mut painter, area);
+        workbench.paint_confirm_dialog(&mut painter, area);
         backend.draw(area, painter.cmds());
     }
 
@@ -266,7 +264,7 @@ fn paint_drag_chip(painter: &mut Painter, screen: Rect, mouse: Pos, label: &str,
 
 pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
     if workbench.store.state().ui.input_dialog.visible {
-        return input_dialog_cursor(workbench);
+        return workbench.input_dialog_cursor();
     }
 
     if workbench.store.state().ui.context_menu.visible {

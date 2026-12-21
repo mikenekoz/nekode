@@ -1,5 +1,5 @@
 use crate::core::{perf, text_input, Command};
-use crate::kernel::editor::ReloadCause;
+use crate::kernel::editor::DiskState;
 use crate::kernel::language::{
     adapter::{adapter_for_tab, SyntaxFacts},
     CompletionNormalizationSnapshot, LanguageId, LanguageRuntimeContext,
@@ -7,11 +7,12 @@ use crate::kernel::language::{
 use crate::kernel::services::ports::lsp::char_at_position;
 use crate::kernel::services::ports::{LspCompletionTriggerContext, LspPosition};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::palette;
 use super::state::{
-    CommandLineState, CompletionRequestContext, EditorTarget, InputDialogState,
-    PendingEditorNavigation,
+    CommandLineState, CompletionRequestContext, EditorTarget, InputDialogState, Notice,
+    PendingAction, PendingEditorNavigation,
 };
 use super::{Action, AppState, EditorAction, Effect, FocusTarget, InputDialogKind, OverlayKind};
 
@@ -26,11 +27,15 @@ pub(crate) mod intel;
 mod lsp_command;
 mod search;
 mod search_command;
+mod unsaved;
 mod util;
 
 use intel::completion::{language_runtime_context, should_close_completion_on_editor_action};
 pub use intel::completion_rank::CompletionRanker;
 use util::find_open_tab;
+
+/// 临时提示在状态栏上停留多久。
+const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
 /// 一次派发的结果：要执行的副作用，以及状态有没有变。
 pub struct DispatchResult {
@@ -321,17 +326,28 @@ impl Store {
         self.completion_ranker.clear_dirty();
     }
 
-    pub fn tick(&mut self) {
-        let now = std::time::Instant::now();
+    fn show_notice(&mut self, text: String) -> DispatchResult {
+        self.state.ui.notice = Some(Notice {
+            text,
+            shown_at: Instant::now(),
+        });
+        DispatchResult::changed(true)
+    }
+
+    /// 收起显示够久的临时提示；有变化时返回 `true`。
+    pub fn tick(&mut self) -> bool {
+        let is_expired = |shown_at: Instant| shown_at.elapsed() >= NOTICE_DURATION;
+        let notice = &mut self.state.ui.notice;
+        let mut changed = notice.take_if(|n| is_expired(n.shown_at)).is_some();
         for pane in &mut self.state.editor.panes {
             for tab in &mut pane.tabs {
-                if let crate::kernel::editor::DiskState::ReloadedFromDisk { at } = tab.disk_state {
-                    if now.duration_since(at) >= std::time::Duration::from_secs(3) {
-                        tab.disk_state = crate::kernel::editor::DiskState::InSync;
-                    }
+                if matches!(tab.disk_state, DiskState::ReloadedFromDisk { at } if is_expired(at)) {
+                    tab.disk_state = DiskState::InSync;
+                    changed = true;
                 }
             }
         }
+        changed
     }
 
     fn command_closes_completion(&self, cmd: &Command) -> bool {
@@ -412,6 +428,10 @@ impl Store {
                     false
                 };
 
+                let saved = match &editor_action {
+                    EditorAction::Saved { path, success, .. } => Some((path.clone(), *success)),
+                    _ => None,
+                };
                 let mut result = match editor_action {
                     EditorAction::OpenFile {
                         pane,
@@ -430,6 +450,11 @@ impl Store {
                     }
                 }
                 result.state_changed |= self.reconcile_signature_help_visibility();
+                if let Some((path, success)) = saved {
+                    let next = self.finish_save(&path, success);
+                    result.effects.extend(next.effects);
+                    result.state_changed |= next.state_changed;
+                }
                 result
             }
             Action::OpenPath(path) => DispatchResult {
@@ -550,9 +575,18 @@ impl Store {
                 let prev = self.state.ui.hovered_tab.take();
                 DispatchResult::changed(prev.is_some())
             }
-            action @ Action::ShowConfirmDialog { .. }
-            | action @ Action::ConfirmDialogAccept
-            | action @ Action::ConfirmDialogCancel => self.reduce_confirm_dialog_action(action),
+            Action::CloseTab { pane, index } => {
+                let pane_state = self.state.editor.pane(pane);
+                let tab = pane_state.and_then(|pane| pane.tabs.get(index));
+                self.close_tabs(pane, tab.map(|tab| tab.id).into_iter().collect())
+            }
+            Action::ShowConfirmDialog(dialog) => {
+                self.state.ui.confirm_dialog = Some(dialog);
+                DispatchResult::changed(true)
+            }
+            Action::ConfirmDialogChoose(index) => self.answer_confirm_dialog(Some(index)),
+            Action::ConfirmDialogCancel => self.answer_confirm_dialog(None),
+            Action::ShowNotice(text) => self.show_notice(text),
         }
     }
 
@@ -603,12 +637,14 @@ impl Store {
             .get(line.selected)
             .or(matches.last())
             .map(|item| item.command.clone())
-            .or_else(|| (!input.is_empty()).then(|| Command::from_name(&input)));
+            .or_else(|| (!input.is_empty()).then(|| Command::from_name(&input)))
+            .filter(|command| !matches!(command, Command::Custom(_)));
         self.close_command_line();
 
         let mut result = match command {
             Some(command) => self.dispatch_command(command),
-            None => DispatchResult::changed(true),
+            None if input.is_empty() => DispatchResult::changed(true),
+            None => self.show_notice(format!("No such command: {input}")),
         };
         result.state_changed = true;
         result
@@ -617,29 +653,20 @@ impl Store {
     fn dispatch_command(&mut self, command: Command) -> DispatchResult {
         match command {
             Command::Escape => self.escape(),
-            Command::Quit => {
-                self.state.ui.should_quit = true;
-                DispatchResult {
-                    effects: vec![Effect::LspShutdown],
-                    state_changed: true,
-                }
+            Command::Quit => self.leave(PendingAction::Quit),
+            Command::HardReload => self.leave(PendingAction::Restart),
+            Command::CloseTab => {
+                let pane = self.state.ui.editor_layout.active_pane;
+                let tab = self.state.active_tab().map(|tab| tab.id);
+                self.close_tabs(pane, tab.into_iter().collect())
+            }
+            Command::Save => {
+                let tab = self.state.active_tab().map(|tab| tab.id);
+                self.save_tabs(tab.into_iter().collect(), false, None)
             }
             Command::ReloadSettings => Effect::ReloadSettings.into(),
             Command::OpenSettings => Effect::OpenSettings.into(),
-            Command::HardReload => Effect::Restart {
-                root: self.state.workspace_root.clone(),
-            }
-            .into(),
-            Command::ReloadFromDisk => {
-                let pane = self.state.ui.editor_layout.active_pane;
-                self.state
-                    .editor
-                    .pane_mut(pane)
-                    .and_then(|pane| pane.active_tab_mut())
-                    .and_then(|tab| tab.issue_reload_request(pane, ReloadCause::ManualCommand))
-                    .map(Effect::ReloadFile)
-                    .into()
-            }
+            Command::ReloadFromDisk => self.reload_active_tab(),
             Command::ToggleSidebar => {
                 self.state.ui.sidebar_visible = !self.state.ui.sidebar_visible;
                 if !self.state.ui.sidebar_visible && self.state.ui.focus == FocusTarget::Explorer {

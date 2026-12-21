@@ -5,6 +5,7 @@
 //! 布局——render 与其后输入之间终端不会 resize（resize 会先触发重渲染再处理输入），
 //! 因此读到的几何与屏幕一致。除 render 外不得写入。
 
+use crate::core::event::KeyCode;
 use crate::core::Command;
 use crate::ui::core::geom::Rect;
 use std::path::PathBuf;
@@ -31,5 +32,7 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
     /// 启动页各行的位置；不在启动页时为空。
     pub(in crate::app::workbench) start_page: Vec<(Rect, StartAction)>,
+    /// 对话框的按钮，以及点它等于按哪个键。
+    pub(in crate::app::workbench) dialog_buttons: Vec<(Rect, KeyCode)>,
     pub(in crate::app::workbench) editor_area: Option<Rect>,
 }

@@ -15,7 +15,7 @@ use super::{viewport, HighlightSpan, LanguageId};
 
 type SharedSyntaxHighlightLines = Arc<Vec<Arc<Vec<HighlightSpan>>>>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskState {
     InSync,
     ReloadedFromDisk { at: Instant },
@@ -1172,38 +1172,19 @@ impl EditorPaneState {
         true
     }
 
-    pub fn close_active_tab(&mut self) -> bool {
-        if self.tabs.is_empty() {
-            return false;
-        }
-
-        let index = self.active.min(self.tabs.len().saturating_sub(1));
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            self.active = 0;
-        } else if self.active >= self.tabs.len() {
-            self.active = self.tabs.len().saturating_sub(1);
-        }
-        true
-    }
-
-    pub fn close_tab_at(&mut self, index: usize) -> bool {
-        if index >= self.tabs.len() {
-            return false;
-        }
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            self.active = 0;
-        } else if self.active >= self.tabs.len() {
-            self.active = self.tabs.len().saturating_sub(1);
-        } else if self.active > index {
-            self.active = self.active.saturating_sub(1);
-        }
-        true
-    }
-
-    pub fn is_tab_dirty(&self, index: usize) -> bool {
-        self.tabs.get(index).is_some_and(|t| t.dirty)
+    /// 关掉这些标签页。当前标签页也关掉时，换到它右边那个；右边没有就换到最后一个。
+    pub fn close_tabs(&mut self, tab_ids: &[TabId]) -> bool {
+        let before = self.tabs.len();
+        let closing = |tab: &EditorTabState| tab_ids.contains(&tab.id);
+        let shift = self
+            .tabs
+            .iter()
+            .take(self.active)
+            .filter(|tab| closing(tab))
+            .count();
+        self.tabs.retain(|tab| !closing(tab));
+        self.active = (self.active - shift).min(self.tabs.len().saturating_sub(1));
+        self.tabs.len() != before
     }
 
     pub fn next_tab(&mut self) -> bool {

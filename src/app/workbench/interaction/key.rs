@@ -68,12 +68,17 @@ impl Workbench {
             }
             return EventResult::Consumed;
         }
-        if ui.confirm_dialog.visible {
-            match event.code {
-                KeyCode::Enter => self.dispatch_kernel(KernelAction::ConfirmDialogAccept),
-                KeyCode::Esc => self.dispatch_kernel(KernelAction::ConfirmDialogCancel),
-                _ => false,
+        if let Some(dialog) = &ui.confirm_dialog {
+            let key = match event.code {
+                KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
+                key => key,
             };
+            let chosen = dialog.choices.iter().position(|choice| choice.key == key);
+            if let Some(index) = chosen {
+                self.dispatch_kernel(KernelAction::ConfirmDialogChoose(index));
+            } else if key == KeyCode::Esc {
+                self.dispatch_kernel(KernelAction::ConfirmDialogCancel);
+            }
             return EventResult::Consumed;
         }
         if ui.completion.visible && self.handle_completion_key(event) {
@@ -87,11 +92,7 @@ impl Workbench {
             .and_then(|service| service.resolve(context, &(*event).into()).cloned());
         if let Some(command) = command {
             self.run_key_command(command);
-            return if self.store.state().ui.should_quit {
-                EventResult::Quit
-            } else {
-                EventResult::Consumed
-            };
+            return EventResult::Consumed;
         }
 
         let Some(ch) = typed_char(event) else {

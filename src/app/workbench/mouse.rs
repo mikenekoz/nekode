@@ -1,7 +1,7 @@
 use super::util::{clamp_sidebar_width, rect_contains};
 use super::Workbench;
 use crate::app::EventResult;
-use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
+use crate::core::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::{Action as KernelAction, FocusTarget};
@@ -14,6 +14,7 @@ use crate::ui::core::tree::{NodeKind, Sense};
 /// 一次鼠标事件归哪个部件处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MouseTarget {
+    Dialog,
     ContextMenu,
     CommandLine,
     Overlay,
@@ -28,6 +29,9 @@ pub(super) enum MouseTarget {
 impl Workbench {
     pub(super) fn mouse_target(&self, event: &MouseEvent) -> MouseTarget {
         let ui = &self.store.state().ui;
+        if ui.confirm_dialog.is_some() || ui.input_dialog.visible {
+            return MouseTarget::Dialog;
+        }
         if ui.context_menu.visible {
             return MouseTarget::ContextMenu;
         }
@@ -65,6 +69,7 @@ impl Workbench {
         ui_out: &UiRuntimeOutput,
     ) -> EventResult {
         match target {
+            MouseTarget::Dialog => self.handle_dialog_mouse(event),
             MouseTarget::ContextMenu => self.handle_context_menu_mouse(ui_out),
             MouseTarget::CommandLine => EventResult::Ignored,
             MouseTarget::Overlay => self.handle_overlay_mouse(event),
@@ -105,6 +110,18 @@ impl Workbench {
         self.run_command(command)
     }
 
+    /// 对话框开着时，除了它的按钮，别处都点不了。
+    fn handle_dialog_mouse(&mut self, event: &MouseEvent) -> EventResult {
+        let at = Pos::new(event.column, event.row);
+        let mut buttons = self.frame_layout.dialog_buttons.iter();
+        match buttons.find(|(area, _)| area.contains(at)) {
+            Some(&(_, key)) if event.kind == MouseEventKind::Down(MouseButton::Left) => {
+                self.handle_key_event(&KeyEvent::press(key))
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+
     fn handle_context_menu_mouse(&mut self, ui_out: &UiRuntimeOutput) -> EventResult {
         let backdrop = IdPath::root("workbench")
             .push_str("context_menu")
@@ -143,7 +160,7 @@ impl Workbench {
 
     fn menu_item(&self, id: Id) -> Option<usize> {
         match self.ui_tree.node(id)?.kind {
-            NodeKind::MenuItem { index, .. } => Some(index),
+            NodeKind::MenuItem { index } => Some(index),
             _ => None,
         }
     }

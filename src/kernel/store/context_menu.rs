@@ -1,8 +1,7 @@
 use crate::core::Command;
-use crate::kernel::editor::EditorAction;
 use crate::kernel::state::{
     ContextMenuAction, ContextMenuEntry, ContextMenuRequest, ContextMenuState,
-    ExplorerClipboardMode, ExplorerMenuAction, PendingAction, TabMenuAction,
+    ExplorerClipboardMode, ExplorerMenuAction, TabMenuAction,
 };
 use crate::kernel::{Action, Effect, FocusTarget};
 use std::path::{Path, PathBuf};
@@ -290,38 +289,6 @@ impl super::Store {
         ]
     }
 
-    fn close_tabs_with_unsaved_guard(&mut self, pane: usize, tab_ids: Vec<u64>) -> DispatchResult {
-        if tab_ids.is_empty() {
-            return DispatchResult::changed(false);
-        }
-
-        let has_dirty = self.state.editor.pane(pane).is_some_and(|pane_state| {
-            pane_state
-                .tabs
-                .iter()
-                .any(|tab| tab_ids.contains(&tab.id.raw()) && tab.dirty)
-        });
-
-        if has_dirty {
-            self.state.ui.confirm_dialog.visible = true;
-            self.state.ui.confirm_dialog.message = if tab_ids.len() == 1 {
-                "Unsaved changes. Close anyway?".to_string()
-            } else {
-                format!("Unsaved changes. Close {} tabs anyway?", tab_ids.len())
-            };
-            self.state.ui.confirm_dialog.on_confirm =
-                Some(PendingAction::CloseTabsBatch { pane, tab_ids });
-            return DispatchResult::changed(true);
-        }
-
-        let mut result = self.dispatch(Action::Editor(EditorAction::CloseTabsById {
-            pane,
-            tab_ids,
-        }));
-        result.state_changed = true;
-        result
-    }
-
     fn dispatch_tab_menu_action(
         &mut self,
         action: TabMenuAction,
@@ -339,13 +306,7 @@ impl super::Store {
             .state
             .editor
             .pane(pane)
-            .map(|pane_state| {
-                pane_state
-                    .tabs
-                    .iter()
-                    .map(|tab| tab.id.raw())
-                    .collect::<Vec<_>>()
-            })
+            .map(|pane_state| pane_state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>())
             .unwrap_or_default();
 
         let tab_count = tab_ids.len();
@@ -356,7 +317,7 @@ impl super::Store {
                 let Some(index) = target_index else {
                     return DispatchResult::changed(false);
                 };
-                self.close_tabs_with_unsaved_guard(pane, vec![tab_ids[index]])
+                self.close_tabs(pane, vec![tab_ids[index]])
             }
             TabMenuAction::CloseOthers => {
                 let Some(index) = target_index else {
@@ -368,7 +329,7 @@ impl super::Store {
                     .enumerate()
                     .filter_map(|(idx, tab_id)| (idx != index).then_some(*tab_id))
                     .collect::<Vec<_>>();
-                self.close_tabs_with_unsaved_guard(pane, close_ids)
+                self.close_tabs(pane, close_ids)
             }
             TabMenuAction::CloseToRight => {
                 let Some(index) = target_index else {
@@ -380,9 +341,9 @@ impl super::Store {
                     .enumerate()
                     .filter_map(|(idx, tab_id)| (idx > index).then_some(*tab_id))
                     .collect::<Vec<_>>();
-                self.close_tabs_with_unsaved_guard(pane, close_ids)
+                self.close_tabs(pane, close_ids)
             }
-            TabMenuAction::CloseAll => self.close_tabs_with_unsaved_guard(pane, tab_ids),
+            TabMenuAction::CloseAll => self.close_tabs(pane, tab_ids),
         }
     }
 
@@ -452,7 +413,7 @@ impl super::Store {
             Action::ContextMenuOpen { request, x, y } => {
                 if self.state.ui.command_line.active
                     || self.state.ui.input_dialog.visible
-                    || self.state.ui.confirm_dialog.visible
+                    || self.state.ui.confirm_dialog.is_some()
                 {
                     return DispatchResult::changed(false);
                 }

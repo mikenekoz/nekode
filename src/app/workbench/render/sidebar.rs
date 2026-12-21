@@ -49,7 +49,7 @@ impl Workbench {
         }
 
         // 头部：工作区名，焦点在文件列表时点亮，下方留一空行。
-        let (header, below_header) = inner.split_bottom(inner.h.saturating_sub(2));
+        let (header, below_header) = inner.split_top(2);
         let state = self.store.state();
         let root = &state.workspace_root;
         let name = root.file_name().unwrap_or(root.as_os_str());

@@ -199,8 +199,8 @@ impl Session {
         while let Ok(message) = self.messages.try_recv() {
             self.workbench.handle_message(message);
             changed = true;
-            if let Some(root) = self.workbench.take_pending_restart() {
-                return Ok(EventResult::Restart(root));
+            if let Some(exit) = self.workbench.take_exit() {
+                return Ok(exit);
             }
         }
 

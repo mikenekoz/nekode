@@ -50,3 +50,15 @@ fn compute_window_start_with_combining_marks() {
     assert!(text.is_char_boundary(e));
     assert!(s <= cursor && cursor <= text.len());
 }
+
+#[test]
+fn wrap_breaks_at_spaces_when_it_can() {
+    assert_eq!(wrap("save the file now", 9), ["save the", "file now"]);
+    assert_eq!(wrap("abcdefgh ij", 4), ["abcd", "efgh", "ij"]);
+    assert_eq!(wrap("中文没有空格", 5), ["中文", "没有", "空格"]);
+    assert!(wrap("  ", 4).is_empty());
+    assert!(
+        wrap("中", 1).is_empty(),
+        "a cell too narrow for the character"
+    );
+}

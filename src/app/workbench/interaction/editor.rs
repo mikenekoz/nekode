@@ -7,7 +7,7 @@ use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::state::ContextMenuRequest;
-use crate::kernel::{Action as KernelAction, EditorAction, PendingAction};
+use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::models::Granularity;
 use crate::ui::core::geom::Pos;
 use crate::ui::core::id::Id;
@@ -48,7 +48,7 @@ impl Workbench {
             MouseEventKind::Down(MouseButton::Middle) => {
                 let tab = self.tab_at(&layout, event);
                 if let Some(index) = tab {
-                    self.close_tab_or_ask(index);
+                    self.close_tab(index);
                 }
                 tab.is_some()
             }
@@ -126,17 +126,9 @@ impl Workbench {
         )
     }
 
-    fn close_tab_or_ask(&mut self, index: usize) {
+    fn close_tab(&mut self, index: usize) {
         let pane = self.active_editor_pane();
-        let pane_state = self.store.state().editor.pane(pane);
-        if pane_state.is_some_and(|pane| pane.is_tab_dirty(index)) {
-            self.dispatch_kernel(KernelAction::ShowConfirmDialog {
-                message: "Unsaved changes. Close anyway?".to_string(),
-                on_confirm: PendingAction::CloseTab { pane, index },
-            });
-        } else {
-            self.dispatch_editor(EditorAction::CloseTabAt { pane, index });
-        }
+        self.dispatch_kernel(KernelAction::CloseTab { pane, index });
     }
 
     fn press_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
@@ -158,7 +150,7 @@ impl Workbench {
         if let Some(hit) = hit_test_editor_tab(layout, pane, x, y, self.hovered_tab_index()) {
             // 点标题要等松开时才切换，这样拖动标签页不会先切过去。
             if let TabHitResult::CloseButton(index) = hit {
-                self.close_tab_or_ask(index);
+                self.close_tab(index);
             }
             return true;
         }

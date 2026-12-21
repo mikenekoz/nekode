@@ -34,10 +34,15 @@ pub fn ensure_settings_file() -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn load_settings() -> Option<Settings> {
-    let path = get_settings_path()?;
-    let data = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&data).ok()
+/// 读设置文件；还没有就用默认值。读不了或格式不对时，返回能给用户看的原因。
+pub fn load_settings() -> Result<Settings, String> {
+    let Some(path) = get_settings_path().filter(|path| path.exists()) else {
+        return Ok(Settings::default());
+    };
+    std::fs::read_to_string(path)
+        .map_err(|error| error.to_string())
+        .and_then(|data| serde_json::from_str(&data).map_err(|error| error.to_string()))
+        .map_err(|error| format!("{SETTINGS_FILE} ignored: {error}"))
 }
 
 pub fn parse_keybinding(value: &str) -> Option<Key> {

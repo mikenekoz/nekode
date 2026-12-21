@@ -87,7 +87,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 
 | Key | Action |
 | --- | --- |
-| `Ctrl + q` | Quit |
+| `Ctrl + q` | Quit (asks first if there are unsaved changes) |
 | `Ctrl + s` | Save current file |
 | `F1` / `Ctrl + Shift + p` | Open the command line (see [Command Line](#command-line)) |
 | `Ctrl + ,` | Open `setting.json` |
@@ -102,7 +102,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 
 | Key | Action |
 | --- | --- |
-| `Ctrl + w` | Close current tab |
+| `Ctrl + w` | Close current tab (asks first if it has unsaved changes) |
 | `Ctrl + Tab` | Next tab |
 | `Ctrl + Shift + Tab` | Previous tab |
 
@@ -192,7 +192,7 @@ Signature help and Format Document / Selection have no default key; run them fro
 | --- | --- |
 | `↑` / `↓` | Move selection |
 | `Enter` | Open selected item |
-| `Space` | Expand / collapse group |
+| `Tab` | Expand / collapse group |
 | `PageUp` / `PageDown` | Page up / down |
 | `Esc` | Close overlay |
 
@@ -211,7 +211,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
 * **Outline**: Click an entry to jump to it; the wheel scrolls the list.
 * **Breadcrumbs**: Click a type or function name to jump to where it starts.
 * **Tabs**:
-  * Left-click switches tabs; middle-click or clicking `x` closes a tab (you are asked to confirm if it has unsaved changes).
+  * Left-click switches tabs; middle-click or clicking `x` closes a tab (it asks first if there are unsaved changes).
   * Drag tabs to reorder them.
   * Right-click menu: Close, Close Others, Close to the Right, Close All.
 * **Editor**:
@@ -230,6 +230,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
+  * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.
   * **Window title**: Shows the current file and workspace. In Ghostty 1.2 or later, background work such as indexing also gets a native progress bar.
 * **Colors follow your terminal**: At startup zcode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while zcode is running, run `Settings: Reload` to pick up the new one.
 * **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
@@ -241,7 +242,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
 * **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. In-file find supports regex, case sensitivity, and replace.
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
 * **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
-* **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting and are not overwritten. Deleted files are marked too. You can also reload from disk manually from the command line.
+* **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
 * **Terminal capability detection**: At startup zcode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.

@@ -21,5 +21,5 @@ pub use panel::locations::LocationItem;
 pub use panel::problems::{ProblemItem, ProblemRange, ProblemSeverity, ProblemsState};
 pub use panel::symbols::SymbolItem;
 pub use search::SearchResultItem;
-pub use state::{AppState, FocusTarget, InputDialogKind, OverlayKind, PendingAction};
+pub use state::{AppState, DialogChoice, FocusTarget, InputDialogKind, OverlayKind, PendingAction};
 pub use store::Store;

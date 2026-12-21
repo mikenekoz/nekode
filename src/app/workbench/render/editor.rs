@@ -1,5 +1,6 @@
 use super::super::state::{CompletionDocKey, CompletionDocState};
 use super::super::Workbench;
+use crate::core::text_window::wrap;
 use crate::kernel::editor::EditorPaneState;
 use crate::kernel::language::adapter::expand_snippet;
 use crate::kernel::FocusTarget;
@@ -235,15 +236,10 @@ impl Workbench {
             return;
         }
 
-        let wrapped = wrap_lines(&lines, inner.w, inner.h as usize);
         let text_style = UiStyle::default().fg(self.theme.core.palette_fg);
-        for (idx, line) in wrapped.into_iter().enumerate() {
-            let y = inner.y.saturating_add(idx.min(u16::MAX as usize) as u16);
-            if y >= inner.bottom() {
-                break;
-            }
-            let row_clip = UiRect::new(inner.x, y, inner.w, 1);
-            painter.text_clipped(Pos::new(inner.x, y), line, text_style, row_clip);
+        let wrapped = lines.iter().flat_map(|line| wrap(line, inner.w as usize));
+        for (y, line) in (inner.y..inner.bottom()).zip(wrapped) {
+            painter.text_clipped(Pos::new(inner.x, y), line, text_style, inner);
         }
     }
 
@@ -572,29 +568,6 @@ impl Workbench {
         }
         backend.draw(layout.area, painter.cmds());
     }
-}
-
-fn wrap_lines(lines: &[&str], width: u16, max_lines: usize) -> Vec<String> {
-    if width == 0 || max_lines == 0 {
-        return Vec::new();
-    }
-
-    let mut out = Vec::new();
-    for line in lines {
-        let mut s = line.trim();
-        while !s.is_empty() && out.len() < max_lines {
-            let end = crate::core::text_window::truncate_to_width(s, width as usize);
-            if end == 0 {
-                break;
-            }
-            out.push(s[..end].to_string());
-            s = s[end..].trim_start();
-        }
-        if out.len() >= max_lines {
-            break;
-        }
-    }
-    out
 }
 
 fn completion_doc_area(

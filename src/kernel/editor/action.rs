@@ -125,13 +125,9 @@ pub enum EditorAction {
         // head：发起写盘那一刻的 HEAD，标识落盘内容；驱动保存后脏标记的重算。
         head: OpId,
     },
-    CloseTabAt {
+    CloseTabs {
         pane: usize,
-        index: usize,
-    },
-    CloseTabsById {
-        pane: usize,
-        tab_ids: Vec<u64>,
+        tab_ids: Vec<TabId>,
     },
     MoveTab {
         pane: usize,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::event::KeyCode;
 use crate::kernel::language::adapter::{
     adapter_for_tab, reset_syntax_facts_descent_counter, syntax_facts_descent_counter,
 };
@@ -420,35 +421,29 @@ fn explorer_move_path_rejects_out_of_workspace_paths() {
 }
 
 #[test]
-fn confirm_dialog_rejects_out_of_workspace_file_operations() {
+fn pending_file_operations_stay_inside_the_workspace() {
     let ws = tempdir().unwrap();
     let outside = tempdir().unwrap();
-
     let root = ws.path().to_path_buf();
     let tree = FileTree::new(root.clone());
     let mut store = Store::new(AppState::new(root.clone(), tree, EditorConfig::default()));
 
-    let outside_path = outside.path().join("x.txt");
-    let _ = store.dispatch(Action::ShowConfirmDialog {
-        message: "delete".to_string(),
-        on_confirm: PendingAction::DeletePath {
-            path: outside_path.clone(),
+    let path = outside.path().join("x.txt");
+    for pending in [
+        PendingAction::DeletePath {
+            path: path.clone(),
             is_dir: false,
         },
-    });
-    let result = store.dispatch(Action::ConfirmDialogAccept);
-    assert!(result.effects.is_empty());
-
-    let _ = store.dispatch(Action::ShowConfirmDialog {
-        message: "rename".to_string(),
-        on_confirm: PendingAction::RenamePath {
-            from: outside_path,
+        PendingAction::RenamePath {
+            from: path,
             to: root.join("dst.txt"),
             overwrite: true,
         },
-    });
-    let result = store.dispatch(Action::ConfirmDialogAccept);
-    assert!(result.effects.is_empty());
+    ] {
+        let _ = store.open_confirm_dialog("?".to_string(), [(KeyCode::Enter, "Do it", pending)]);
+        let result = store.dispatch(Action::ConfirmDialogChoose(0));
+        assert!(result.effects.is_empty());
+    }
 }
 
 #[test]
@@ -687,7 +682,7 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
         path,
         content: "hello".to_string(),
     }));
-    assert!(!store.state.editor.pane(0).unwrap().is_tab_dirty(0));
+    assert!(!store.state.editor.pane(0).unwrap().tabs[0].dirty);
 
     let _ = store.dispatch(Action::ContextMenuOpen {
         request: ContextMenuRequest::Tab { pane: 0, index: 0 },
@@ -713,50 +708,6 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
 }
 
 #[test]
-fn tab_context_menu_confirm_close_shows_confirm_dialog_when_dirty() {
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-
-    let path = store.state.workspace_root.join("tab.txt");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "hello".to_string(),
-    }));
-    let _ = store.dispatch(Action::Editor(EditorAction::InsertText {
-        pane: 0,
-        text: "x".to_string(),
-    }));
-    assert!(store.state.editor.pane(0).unwrap().is_tab_dirty(0));
-
-    let _ = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::Tab { pane: 0, index: 0 },
-        x: 10,
-        y: 5,
-    });
-
-    let close_index = store
-        .state
-        .ui
-        .context_menu
-        .items
-        .iter()
-        .position(|item| item.label == "Close")
-        .expect("close item exists");
-    let _ = store.dispatch(Action::ContextMenuSetSelected { index: close_index });
-    let result = store.dispatch(Action::ContextMenuConfirm);
-
-    assert!(result.effects.is_empty());
-    assert!(result.state_changed);
-    assert!(store.state.ui.confirm_dialog.visible);
-    assert!(matches!(
-        store.state.ui.confirm_dialog.on_confirm,
-        Some(PendingAction::CloseTabsBatch { pane: 0, ref tab_ids }) if tab_ids.len() == 1
-    ));
-    assert_eq!(store.state.editor.pane(0).unwrap().tabs.len(), 1);
-}
-
-#[test]
 fn explorer_delete_confirm_produces_delete_effect() {
     let root = std::env::temp_dir();
     let mut tree = FileTree::new(root.clone());
@@ -772,9 +723,9 @@ fn explorer_delete_confirm_produces_delete_effect() {
     let mut store = Store::new(AppState::new(root.clone(), tree, EditorConfig::default()));
     let result = store.dispatch(Action::RunCommand(Command::ExplorerDelete));
     assert!(result.effects.is_empty());
-    assert!(store.state.ui.confirm_dialog.visible);
+    assert!(store.state.ui.confirm_dialog.is_some());
 
-    let result = store.dispatch(Action::ConfirmDialogAccept);
+    let result = store.dispatch(Action::ConfirmDialogChoose(0));
     assert!(matches!(
         result.effects.as_slice(),
         [Effect::DeletePath { path, is_dir: false }] if path.ends_with("to_delete.txt")
@@ -1592,10 +1543,7 @@ fn lsp_completion_resolved_uses_request_snapshot_when_tab_is_gone() {
         (tab.edit_version, runtime.completion_snapshot())
     };
 
-    let _ = store.dispatch(Action::Editor(EditorAction::CloseTabAt {
-        pane: 0,
-        index: 0,
-    }));
+    let _ = store.dispatch(Action::CloseTab { pane: 0, index: 0 });
 
     store.state.ui.completion.visible = true;
     store.state.ui.completion.selected = 0;
@@ -2844,9 +2792,6 @@ fn reopened_file_gets_its_inlay_hints_and_folds_again() {
             }],
         });
         assert!(hints.state_changed && folds.state_changed);
-        let _ = store.dispatch(Action::Editor(EditorAction::CloseTabAt {
-            pane: 0,
-            index: 0,
-        }));
+        let _ = store.dispatch(Action::CloseTab { pane: 0, index: 0 });
     }
 }

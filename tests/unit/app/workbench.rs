@@ -170,11 +170,11 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
             pane.tabs
                 .iter()
                 .find(|tab| tab.path.as_ref() == Some(&close_path))
-                .map(|tab| tab.id.raw())
+                .map(|tab| tab.id)
         })
         .expect("close tab id");
 
-    workbench.dispatch_editor(EditorAction::CloseTabsById {
+    workbench.dispatch_editor(EditorAction::CloseTabs {
         pane: 0,
         tab_ids: vec![close_tab_id],
     });
@@ -685,7 +685,7 @@ fn dragging_a_file_onto_empty_space_moves_it_to_the_root() {
 fn dragging_onto_an_existing_file_asks_before_overwriting() {
     let mut drag = ExplorerDrag::new(&[("src/a.txt", "FROM"), ("dst/a.txt", "TO")]);
     drag.expand("dst");
-    let asking = |drag: &ExplorerDrag| drag.workbench.store.state().ui.confirm_dialog.visible;
+    let asking = |drag: &ExplorerDrag| drag.workbench.store.state().ui.confirm_dialog.is_some();
 
     drag.drop_on(drag.row_of("dst"));
     assert!(asking(&drag));
@@ -701,6 +701,33 @@ fn dragging_onto_an_existing_file_asks_before_overwriting() {
     press(&mut drag.workbench, KeyCode::Enter);
     drag.assert_moved("dst/a.txt");
     assert_eq!(drag.read("dst/a.txt"), "FROM");
+}
+
+#[test]
+fn dialog_buttons_can_be_clicked_and_block_everything_else() {
+    let mut drag = ExplorerDrag::new(&[("src/a.txt", "a")]);
+    let row = drag.row_of("src/a.txt");
+    drag.workbench.run_command(Command::ExplorerNewFile);
+    render_once(&mut drag.workbench, 120, 40);
+    let is_open = |drag: &ExplorerDrag| drag.workbench.store.state().ui.input_dialog.visible;
+    let click = |drag: &mut ExplorerDrag, at| {
+        drag.mouse(MouseEventKind::Down(MouseButton::Left), at);
+        drag.mouse(MouseEventKind::Up(MouseButton::Left), at);
+    };
+
+    let selected = drag.workbench.store.state().explorer.selected();
+    click(&mut drag, row);
+    assert!(is_open(&drag));
+    assert_eq!(drag.workbench.store.state().explorer.selected(), selected);
+
+    let buttons = &drag.workbench.frame_layout.dialog_buttons;
+    let (cancel, _) = buttons
+        .iter()
+        .find(|(_, key)| *key == KeyCode::Esc)
+        .unwrap();
+    let at = (cancel.x, cancel.y);
+    click(&mut drag, at);
+    assert!(!is_open(&drag));
 }
 
 #[test]
@@ -1128,7 +1155,7 @@ fn test_explorer_delete_file_runs_async_fs_and_updates_tree() {
     });
 
     workbench.run_command(Command::ExplorerDelete);
-    workbench.dispatch_kernel(KernelAction::ConfirmDialogAccept);
+    workbench.dispatch_kernel(KernelAction::ConfirmDialogChoose(0));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         !file_path.exists()

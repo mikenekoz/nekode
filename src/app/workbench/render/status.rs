@@ -36,7 +36,14 @@ impl Workbench {
         painter.fill_rect(area, base.fg(theme.palette_fg));
 
         let tab = self.active_editor_tab();
-        let mut left = self.status_left(tab);
+        let mut left = match &self.store.state().ui.notice {
+            Some(notice) => vec![Segment {
+                text: notice.text.clone(),
+                color: theme.error_fg,
+                rank: 0,
+            }],
+            None => self.status_left(tab),
+        };
         let mut right = self.status_right(tab);
         while segments_width(&left) + segments_width(&right) + 1 > area.w as usize {
             let rank = left.iter().chain(&right).map(|segment| segment.rank).max();

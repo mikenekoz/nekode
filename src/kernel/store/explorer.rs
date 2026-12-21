@@ -20,7 +20,7 @@ impl super::Store {
             }
             Action::ExplorerMovePath { from, to } => {
                 if self.state.ui.input_dialog.visible
-                    || self.state.ui.confirm_dialog.visible
+                    || self.state.ui.confirm_dialog.is_some()
                     || from == to
                     || !self.state.is_workspace_entry(&from)
                     || !self.state.is_workspace_entry(&to)

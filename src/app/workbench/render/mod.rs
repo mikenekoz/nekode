@@ -7,6 +7,7 @@ use std::time::Instant;
 
 mod breadcrumbs;
 mod command_line;
+mod context_menu;
 mod dialogs;
 mod editor;
 mod layout;

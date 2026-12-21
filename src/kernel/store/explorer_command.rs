@@ -1,3 +1,4 @@
+use crate::core::event::KeyCode;
 use crate::core::Command;
 use crate::kernel::state::ExplorerClipboardMode;
 use crate::kernel::{FocusTarget, InputDialogKind, PendingAction};
@@ -74,7 +75,7 @@ impl super::Store {
         let Some((path, is_dir)) = self.state.explorer.selected_path_and_kind() else {
             return DispatchResult::changed(false);
         };
-        if self.state.ui.confirm_dialog.visible || !self.state.is_workspace_entry(&path) {
+        if self.state.ui.confirm_dialog.is_some() || !self.state.is_workspace_entry(&path) {
             return DispatchResult::changed(false);
         }
 
@@ -84,6 +85,7 @@ impl super::Store {
         } else {
             format!("Delete file \"{label}\"?")
         };
-        self.open_confirm_dialog(message, PendingAction::DeletePath { path, is_dir })
+        let delete = PendingAction::DeletePath { path, is_dir };
+        self.open_confirm_dialog(message, [(KeyCode::Enter, "Delete", delete)])
     }
 }

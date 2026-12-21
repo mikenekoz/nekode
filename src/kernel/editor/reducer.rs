@@ -177,8 +177,7 @@ impl EditorState {
                 success,
                 head,
             } => self.saved(pane, path, success, head),
-            EditorAction::CloseTabAt { pane, index } => self.close_tab_at(pane, index),
-            EditorAction::CloseTabsById { pane, tab_ids } => self.close_tabs_by_id(pane, &tab_ids),
+            EditorAction::CloseTabs { pane, tab_ids } => self.close_tabs(pane, &tab_ids),
             EditorAction::MoveTab {
                 pane,
                 tab_id,
@@ -202,12 +201,10 @@ impl EditorState {
         let (mut changed, mut effects) = match command {
             Command::NextTab => self.next_tab(pane),
             Command::PrevTab => self.prev_tab(pane),
-            Command::CloseTab => self.close_tab(pane),
             Command::Find => self.toggle_search_bar(pane),
             Command::Replace => self.show_replace(pane),
             Command::FindNext => self.find_next(pane),
             Command::FindPrev => self.find_prev(pane),
-            Command::Save => self.save(pane),
             Command::EditorSearchBarClose => self.close_search_bar(pane),
             Command::EditorSearchBarSwitchField => {
                 self.dispatch_action(EditorAction::SearchBarSwitchField { pane })
@@ -406,106 +403,19 @@ impl EditorState {
         (true, effects)
     }
 
-    fn close_tab(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let should_bump = self
-            .panes
-            .get(pane)
-            .and_then(|pane_state| pane_state.active_tab())
-            .and_then(|tab| tab.path.as_ref())
-            .is_some_and(|path| {
-                let count = self
-                    .panes
-                    .iter()
-                    .flat_map(|pane_state| pane_state.tabs.iter())
-                    .filter(|tab| tab.path.as_ref() == Some(path))
-                    .count();
-                count <= 1
-            });
-
+    fn close_tabs(&mut self, pane: usize, tab_ids: &[TabId]) -> (bool, Vec<Effect>) {
         let Some(pane_state) = self.panes.get_mut(pane) else {
             return (false, Vec::new());
         };
-        let changed = pane_state.close_active_tab();
-        if !changed {
+        if !pane_state.close_tabs(tab_ids) {
             return (false, Vec::new());
         }
-        if should_bump {
-            self.open_paths_version = self.open_paths_version.saturating_add(1);
-        }
-        let mut effects = Vec::new();
-        if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
-    }
+        self.open_paths_version = self.open_paths_version.saturating_add(1);
 
-    pub fn close_tab_at(&mut self, pane: usize, index: usize) -> (bool, Vec<Effect>) {
-        let should_bump = self
-            .panes
-            .get(pane)
-            .and_then(|pane_state| pane_state.tabs.get(index))
-            .and_then(|tab| tab.path.as_ref())
-            .is_some_and(|path| {
-                let count = self
-                    .panes
-                    .iter()
-                    .flat_map(|pane_state| pane_state.tabs.iter())
-                    .filter(|tab| tab.path.as_ref() == Some(path))
-                    .count();
-                count <= 1
-            });
-
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let changed = pane_state.close_tab_at(index);
-        if !changed {
-            return (false, Vec::new());
-        }
-        if should_bump {
-            self.open_paths_version = self.open_paths_version.saturating_add(1);
-        }
-        let mut effects = Vec::new();
-        if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
-    }
-
-    fn close_tabs_by_id(&mut self, pane: usize, tab_ids: &[u64]) -> (bool, Vec<Effect>) {
-        if tab_ids.is_empty() {
-            return (false, Vec::new());
-        }
-
-        let Some(pane_state) = self.panes.get(pane) else {
-            return (false, Vec::new());
-        };
-
-        let mut indices = pane_state
-            .tabs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, tab)| tab_ids.contains(&tab.id.raw()).then_some(index))
-            .collect::<Vec<_>>();
-        if indices.is_empty() {
-            return (false, Vec::new());
-        }
-
-        indices.sort_unstable();
-
-        let mut changed = false;
-        let mut effects = Vec::new();
-        for index in indices.into_iter().rev() {
-            let (closed, mut close_effects) = self.close_tab_at(pane, index);
-            changed |= closed;
-            effects.append(&mut close_effects);
-        }
-
-        (changed, effects)
+        // 搜索栏开着时，换到前面来的标签页要重新搜一遍。
+        let search = pane_state.search_bar.visible && pane_state.search_bar.begin_search();
+        let effect = search.then(|| pane_state.trigger_search(pane)).flatten();
+        (true, Vec::from_iter(effect))
     }
 
     fn move_tab(&mut self, pane: usize, tab_id: TabId, to_index: usize) -> (bool, Vec<Effect>) {
@@ -639,29 +549,6 @@ impl EditorState {
 
         goto_match(tab, &m, tab_size);
         (true, Vec::new())
-    }
-
-    fn save(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab() else {
-            return (false, Vec::new());
-        };
-        let Some(path) = tab.path.clone() else {
-            return (false, Vec::new());
-        };
-        let version = tab.edit_version;
-        let head = tab.history.head();
-        (
-            false,
-            vec![Effect::WriteFile {
-                pane,
-                path,
-                version,
-                head,
-            }],
-        )
     }
 
     fn forward_to_active_tab(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {

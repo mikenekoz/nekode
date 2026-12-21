@@ -48,6 +48,11 @@ impl Rect {
         (rest, bottom)
     }
 
+    pub fn split_top(self, h: u16) -> (Rect, Rect) {
+        let (top, rest) = self.split_bottom(self.h.saturating_sub(h));
+        (top, rest)
+    }
+
     pub fn split_left(self, w: u16) -> (Rect, Rect) {
         let left_w = w.min(self.w);
         let left = Rect::new(self.x, self.y, left_w, self.h);

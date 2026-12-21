@@ -21,6 +21,7 @@ use crate::kernel::services::ports::LspSignatureHelpPayload;
 use crate::kernel::services::ports::LspTextEdit;
 use crate::kernel::services::ports::LspWorkspaceEdit;
 use crate::kernel::services::ports::{LspHoverPayload, LspHoverPreviewPayload};
+use crate::kernel::state::ConfirmDialog;
 use crate::kernel::state::OverlayKind;
 
 #[derive(Debug, Clone)]
@@ -184,12 +185,16 @@ pub enum Action {
         index: usize,
     },
     ClearHoveredTab,
-    ShowConfirmDialog {
-        message: String,
-        on_confirm: crate::kernel::state::PendingAction,
+    /// 关掉标签页；有没保存的修改时先问。
+    CloseTab {
+        pane: usize,
+        index: usize,
     },
-    ConfirmDialogAccept,
+    ShowConfirmDialog(ConfirmDialog),
+    /// 选了确认框里的第几项。
+    ConfirmDialogChoose(usize),
     ConfirmDialogCancel,
+    ShowNotice(String),
     ExplorerPathCreated {
         path: PathBuf,
         is_dir: bool,

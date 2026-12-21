@@ -1,19 +1,5 @@
 use crate::ui::core::geom::{Pos, Rect};
 
-pub(super) fn centered_rect(width_percent: u16, height: u16, area: Rect) -> Rect {
-    let width = area.w.saturating_mul(width_percent).saturating_div(100);
-    let min_width = 10.min(area.w);
-    let width = width.max(min_width).min(area.w);
-
-    let min_height = 3.min(area.h);
-    let height = height.max(min_height).min(area.h);
-
-    let x = area.x + (area.w.saturating_sub(width) / 2);
-    let y = area.y + (area.h.saturating_sub(height) / 2);
-
-    Rect::new(x, y, width, height)
-}
-
 pub(super) fn rect_contains(area: Rect, x: u16, y: u16) -> bool {
     area.contains(Pos::new(x, y))
 }

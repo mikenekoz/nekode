@@ -30,7 +30,7 @@ impl Workbench {
             }
             return EventResult::Consumed;
         }
-        if ui.confirm_dialog.visible {
+        if ui.confirm_dialog.is_some() {
             return EventResult::Consumed;
         }
 
@@ -88,6 +88,7 @@ impl Workbench {
                     Err(osc52_err) => {
                         self.push_log_line(&format!("[clipboard] {err}"));
                         self.push_log_line(&format!("[clipboard:osc52] {osc52_err}"));
+                        self.notify(format!("Could not copy: {err}"));
                     }
                 }
             }

@@ -70,6 +70,17 @@ pub struct KeyEvent {
     pub kind: KeyEventKind,
 }
 
+impl KeyEvent {
+    /// 按下一个键，不带修饰键。
+    pub fn press(code: KeyCode) -> Self {
+        Self {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseButton {
     Left,

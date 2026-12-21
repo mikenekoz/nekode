@@ -1,7 +1,8 @@
 use super::{SearchJob, Workbench};
+use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
 use crate::kernel::services::adapters::{ClipboardService, GlobalSearchService, SearchService};
-use crate::kernel::state::PendingAction;
+use crate::kernel::state::{ConfirmDialog, DialogChoice, PendingAction};
 use crate::kernel::{Action as KernelAction, EditorAction, Effect as KernelEffect};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -80,7 +81,7 @@ impl Workbench {
             } else {
                 format!("Overwrite file \"{label}\"?")
             };
-            let on_confirm = if copy {
+            let action = if copy {
                 PendingAction::CopyPath {
                     from,
                     to,
@@ -93,10 +94,13 @@ impl Workbench {
                     overwrite: true,
                 }
             };
-            self.dispatch_kernel(KernelAction::ShowConfirmDialog {
-                message,
-                on_confirm,
-            });
+            let choices = vec![DialogChoice {
+                key: KeyCode::Enter,
+                label: "Overwrite",
+                action,
+            }];
+            let dialog = ConfirmDialog { message, choices };
+            self.dispatch_kernel(KernelAction::ShowConfirmDialog(dialog));
         } else if copy {
             self.runtime.copy_path(from, to, overwrite);
         } else {

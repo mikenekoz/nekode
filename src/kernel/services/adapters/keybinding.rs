@@ -373,7 +373,7 @@ fn default_overlay_keybindings() -> FxHashMap<Key, Command> {
         Command::SearchResultsOpenSelected,
     );
     bindings.insert(
-        Key::simple(KeyCode::Char(' ')),
+        Key::simple(KeyCode::Tab),
         Command::SearchResultsToggleExpand,
     );
     bindings.insert(Key::simple(KeyCode::PageUp), Command::SearchResultsScrollUp);

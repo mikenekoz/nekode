@@ -1,5 +1,6 @@
-use crate::kernel::state::ConfirmDialogState;
-use crate::kernel::{Action, EditorAction, Effect, PendingAction};
+use crate::core::event::KeyCode;
+use crate::kernel::state::ConfirmDialog;
+use crate::kernel::{Action, DialogChoice, EditorAction, Effect, PendingAction};
 
 use super::DispatchResult;
 
@@ -7,52 +8,48 @@ impl super::Store {
     pub(super) fn open_confirm_dialog(
         &mut self,
         message: String,
-        on_confirm: PendingAction,
+        choices: impl IntoIterator<Item = (KeyCode, &'static str, PendingAction)>,
     ) -> DispatchResult {
-        self.state.ui.confirm_dialog = ConfirmDialogState {
-            visible: true,
-            message,
-            on_confirm: Some(on_confirm),
-        };
+        let choices = choices
+            .into_iter()
+            .map(|(key, label, action)| DialogChoice { key, label, action })
+            .collect();
+        self.state.ui.confirm_dialog = Some(ConfirmDialog { message, choices });
         DispatchResult::changed(true)
     }
 
-    pub(super) fn reduce_confirm_dialog_action(&mut self, action: Action) -> DispatchResult {
-        if let Action::ShowConfirmDialog {
-            message,
-            on_confirm,
-        } = action
-        {
-            return self.open_confirm_dialog(message, on_confirm);
-        }
-        if !self.state.ui.confirm_dialog.visible {
+    /// 关掉确认框，做选中的那件事；`index` 是空的就什么都不做。
+    pub(super) fn answer_confirm_dialog(&mut self, index: Option<usize>) -> DispatchResult {
+        let Some(mut dialog) = self.state.ui.confirm_dialog.take() else {
             return DispatchResult::changed(false);
-        }
-
-        let dialog = std::mem::take(&mut self.state.ui.confirm_dialog);
-        let mut result = match action {
-            Action::ConfirmDialogAccept => match dialog.on_confirm {
-                Some(pending) => self.run_pending(pending),
-                None => DispatchResult::changed(true),
-            },
-            Action::ConfirmDialogCancel => DispatchResult::changed(true),
-            _ => unreachable!("non-confirm-dialog action passed to reduce_confirm_dialog_action"),
+        };
+        let chosen = index.filter(|index| *index < dialog.choices.len());
+        let mut result = match chosen.map(|index| dialog.choices.swap_remove(index).action) {
+            Some(action) => self.run_pending(action),
+            None => DispatchResult::changed(true),
         };
         result.state_changed = true;
         result
     }
 
-    fn run_pending(&mut self, pending: PendingAction) -> DispatchResult {
+    pub(super) fn run_pending(&mut self, pending: PendingAction) -> DispatchResult {
         let effect = match pending {
-            PendingAction::CloseTab { pane, index } => {
-                return self.dispatch(Action::Editor(EditorAction::CloseTabAt { pane, index }));
+            PendingAction::CloseTabs { pane, tab_ids } => {
+                return self.dispatch(Action::Editor(EditorAction::CloseTabs { pane, tab_ids }));
             }
-            PendingAction::CloseTabsBatch { pane, tab_ids } => {
-                return self.dispatch(Action::Editor(EditorAction::CloseTabsById {
-                    pane,
-                    tab_ids,
-                }));
+            PendingAction::SaveTabs {
+                tab_ids,
+                overwrite,
+                then,
+            } => return self.save_tabs(tab_ids, overwrite, then),
+            PendingAction::ReloadTab(id) => return self.reload_tab(id),
+            PendingAction::Quit => {
+                self.state.ui.should_quit = true;
+                return (true, vec![Effect::LspShutdown]).into();
             }
+            PendingAction::Restart => Some(Effect::Restart {
+                root: self.state.workspace_root.clone(),
+            }),
             PendingAction::DeletePath { path, is_dir } => self
                 .state
                 .is_workspace_entry(&path)

@@ -135,7 +135,7 @@ impl Workbench {
         ui.focus == FocusTarget::Editor
             && !ui.command_line.active
             && !ui.input_dialog.visible
-            && !ui.confirm_dialog.visible
+            && ui.confirm_dialog.is_none()
     }
 
     pub(super) fn sync_lsp(&mut self) {

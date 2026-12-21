@@ -40,7 +40,7 @@ pub enum NodeKind {
     ExplorerRow { node_id: u64 },
     ExplorerFolderDrop { node_id: u64 },
     EditorArea { pane: usize },
-    MenuItem { menu_id: u32, index: usize },
+    MenuItem { index: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

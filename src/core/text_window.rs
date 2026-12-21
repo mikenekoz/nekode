@@ -90,6 +90,26 @@ pub fn truncate_to_width(s: &str, max_width: usize) -> usize {
     end
 }
 
+/// 折成每行不超过 `width` 格，尽量在空格处断开。
+pub fn wrap(text: &str, width: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let fits = truncate_to_width(rest, width);
+        if fits == 0 {
+            break;
+        }
+        let at_space = rest[..fits].rfind(' ').filter(|_| fits < rest.len());
+        let end = match at_space {
+            Some(space) if !rest[fits..].starts_with(' ') => space,
+            _ => fits,
+        };
+        lines.push(rest[..end].trim_end());
+        rest = rest[end..].trim_start();
+    }
+    lines
+}
+
 /// 太宽时截掉前面、补上省略号。用于路径：文件名总在末尾。
 pub fn keep_tail(text: &str, width: usize) -> String {
     let excess = text.width().saturating_sub(width);

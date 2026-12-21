@@ -6,5 +6,3 @@
 pub mod core;
 
 pub mod backend;
-
-pub mod widgets;

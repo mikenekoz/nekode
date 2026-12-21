@@ -22,5 +22,3 @@ pub mod theme;
 pub mod theme_adapter;
 #[path = "scene/tree.rs"]
 pub mod tree;
-#[path = "scene/widget.rs"]
-pub mod widget;
