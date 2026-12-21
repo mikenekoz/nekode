@@ -3,17 +3,14 @@ use crate::models::{
     EditHistory, EditOp, Granularity, OpId, OpKind, SecondaryCursor, Selection, TextBuffer,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 use unicode_xid::UnicodeXID;
 
 use super::diagnostics::TabDiagnostics;
-use super::syntax::SyntaxDocument;
-use super::syntax_highlight_cache::AsyncSyntaxHighlightCache;
+use super::syntax::{highlight_lines, ParseJob, ParsedSyntax, SyntaxDocument};
 use super::{viewport, HighlightSpan, LanguageId};
-
-type SharedSyntaxHighlightLines = Arc<Vec<Arc<Vec<HighlightSpan>>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskState {
@@ -205,10 +202,6 @@ pub struct EditorTabState {
     folding: Option<FoldingState>,
     pub(super) diagnostics: TabDiagnostics,
     syntax: Option<SyntaxDocument>,
-    pub(super) syntax_highlight_cache: Option<AsyncSyntaxHighlightCache>,
-    pub(super) syntax_highlight_last_requested_version: u64,
-    pub(super) syntax_highlight_inflight_version: Option<u64>,
-    pub(super) syntax_highlight_pending_version: Option<u64>,
 }
 
 impl std::fmt::Debug for EditorTabState {
@@ -234,9 +227,6 @@ impl EditorTabState {
         let buffer = TextBuffer::from_text(content);
         let history = EditHistory::new();
         let syntax = SyntaxDocument::for_path(&path, buffer.rope());
-        let syntax_highlight_cache = syntax
-            .as_ref()
-            .map(|_| AsyncSyntaxHighlightCache::new_for_rope(buffer.rope()));
 
         Self {
             id,
@@ -261,10 +251,6 @@ impl EditorTabState {
             folding: None,
             diagnostics: TabDiagnostics::default(),
             syntax,
-            syntax_highlight_cache,
-            syntax_highlight_last_requested_version: u64::MAX,
-            syntax_highlight_inflight_version: None,
-            syntax_highlight_pending_version: None,
         }
     }
 
@@ -275,13 +261,6 @@ impl EditorTabState {
             .unwrap_or_else(|| "Untitled".to_string());
         self.path = Some(path.clone());
         self.syntax = SyntaxDocument::for_path(&path, self.buffer.rope());
-        self.syntax_highlight_cache = self
-            .syntax
-            .as_ref()
-            .map(|_| AsyncSyntaxHighlightCache::new_for_rope(self.buffer.rope()));
-        self.syntax_highlight_last_requested_version = u64::MAX;
-        self.syntax_highlight_inflight_version = None;
-        self.syntax_highlight_pending_version = None;
         self.inlay_hints = None;
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
@@ -593,57 +572,21 @@ impl EditorTabState {
         syntax.is_in_string_or_comment(byte_offset)
     }
 
-    pub fn highlight_lines_shared(
-        &self,
-        start_line: usize,
-        end_line_exclusive: usize,
-    ) -> Option<SharedSyntaxHighlightLines> {
+    /// 第 `lines` 行各自的高亮；没有这种语言的语法时返回 `None`。
+    pub fn highlight_lines(&self, lines: Range<usize>) -> Option<Vec<Vec<HighlightSpan>>> {
         let syntax = self.syntax.as_ref()?;
-        let cache = self.syntax_highlight_cache.as_ref()?;
+        let rope = self.buffer.rope();
+        Some(highlight_lines(
+            syntax.language(),
+            syntax.trees(),
+            rope,
+            lines,
+        ))
+    }
 
-        if start_line >= end_line_exclusive {
-            return Some(Arc::new(Vec::new()));
-        }
-
-        let total_lines = self.buffer.len_lines().max(1);
-        let start_line = start_line.min(total_lines);
-        let end_line_exclusive = end_line_exclusive.min(total_lines);
-        if start_line >= end_line_exclusive {
-            return Some(Arc::new(Vec::new()));
-        }
-
-        let any_dirty = (start_line..end_line_exclusive).any(|line| cache.is_line_dirty(line));
-        let full_fallback_lines = any_dirty.then(|| {
-            super::syntax::highlight_lines_for_range(
-                syntax.language(),
-                syntax.tree(),
-                self.buffer.rope(),
-                start_line,
-                end_line_exclusive,
-            )
-        });
-
-        let empty: Arc<Vec<HighlightSpan>> = Arc::new(Vec::new());
-        let mut out: Vec<Arc<Vec<HighlightSpan>>> =
-            Vec::with_capacity(end_line_exclusive - start_line);
-        for (idx, line) in (start_line..end_line_exclusive).enumerate() {
-            let cached = cache
-                .line(line)
-                .map(Arc::clone)
-                .unwrap_or_else(|| Arc::clone(&empty));
-            if !cache.is_line_dirty(line) {
-                out.push(cached);
-                continue;
-            }
-
-            let fallback = full_fallback_lines
-                .as_ref()
-                .and_then(|lines| lines.get(idx))
-                .cloned()
-                .unwrap_or_default();
-            out.push(Arc::new(fallback));
-        }
-        Some(Arc::new(out))
+    /// 语法树每更新一次就变，和 `edit_version` 一起判断高亮、大纲要不要重算。
+    pub fn syntax_revision(&self) -> u64 {
+        self.syntax.as_ref().map_or(0, SyntaxDocument::revision)
     }
 
     pub fn diagnostics(&self) -> &TabDiagnostics {
@@ -910,41 +853,26 @@ impl EditorTabState {
         self.folding = None;
     }
 
-    pub(super) fn apply_syntax_edit(&mut self, op: &EditOp) {
-        let Some(syntax) = self.syntax.as_mut() else {
-            return;
-        };
-        let rope = self.buffer.rope();
-        let delta = syntax.apply_edit(rope, op);
-
-        let cache = self
-            .syntax_highlight_cache
-            .get_or_insert_with(|| AsyncSyntaxHighlightCache::new_for_rope(rope));
-
-        if delta.reparsed || delta.input_edit.is_none() {
-            cache.reset_for_rope(rope);
-            return;
+    /// `change` 已经作用在正文上；语法树和诊断标记跟着更新。
+    pub(super) fn follow_change(&mut self, change: &OpKind) {
+        if let Some(syntax) = &mut self.syntax {
+            syntax.apply_change(self.buffer.rope(), change);
         }
+        self.diagnostics.apply_edit(change);
+    }
 
-        if let Some(edit) = delta.input_edit.as_ref() {
-            cache.apply_edit_shape_shift(rope, edit);
-        }
-        cache.mark_dirty_from_changed_ranges(rope, &delta.changed_ranges);
+    pub(super) fn next_parse_job(&mut self) -> Option<ParseJob> {
+        self.syntax.as_mut()?.next_parse_job(self.buffer.rope())
+    }
+
+    pub(super) fn accept_parsed(&mut self, parsed: ParsedSyntax) -> bool {
+        self.syntax
+            .as_mut()
+            .is_some_and(|syntax| syntax.accept(parsed))
     }
 
     pub(super) fn bump_version(&mut self) {
         self.edit_version = self.edit_version.saturating_add(1);
-        self.syntax_highlight_pending_version = None;
-    }
-
-    pub(super) fn reparse_syntax(&mut self) {
-        let Some(syntax) = self.syntax.as_mut() else {
-            return;
-        };
-        syntax.reparse(self.buffer.rope());
-        if let Some(cache) = self.syntax_highlight_cache.as_mut() {
-            cache.reset_for_rope(self.buffer.rope());
-        }
     }
 
     pub fn reload_from_content(&mut self, content: &str, config: &EditorConfig) {
@@ -961,13 +889,6 @@ impl EditorTabState {
             .path
             .as_ref()
             .and_then(|p| SyntaxDocument::for_path(p, self.buffer.rope()));
-        self.syntax_highlight_cache = self
-            .syntax
-            .as_ref()
-            .map(|_| AsyncSyntaxHighlightCache::new_for_rope(self.buffer.rope()));
-        self.syntax_highlight_last_requested_version = u64::MAX;
-        self.syntax_highlight_inflight_version = None;
-        self.syntax_highlight_pending_version = None;
         self.inlay_hints = None;
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();

@@ -11,7 +11,6 @@ mod reducer;
 mod search;
 mod state;
 pub(crate) mod syntax;
-mod syntax_highlight_cache;
 mod viewport;
 
 pub use crate::kernel::language::LanguageId;
@@ -25,7 +24,9 @@ pub use state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState, ReloadCause,
     ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
-pub use syntax::compute_highlight_patches;
-pub use syntax::{highlight_snippet, HighlightKind, HighlightSpan, SyntaxHighlightPatch};
+pub use syntax::{
+    highlight_lines, highlight_snippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax,
+    SyntaxTrees,
+};
 pub(crate) use viewport::clamp_and_follow;
 pub use viewport::cursor_display_x_abs;

@@ -2,8 +2,8 @@ use crate::kernel::services::ports::SearchMessage;
 use crate::models::{Granularity, OpId};
 use std::path::PathBuf;
 
+use super::ParsedSyntax;
 use super::ReloadRequest;
-use super::SyntaxHighlightPatch;
 use super::TabId;
 
 #[derive(Debug, Clone)]
@@ -139,10 +139,10 @@ pub enum EditorAction {
         content: String,
         request: ReloadRequest,
     },
-    ApplySyntaxHighlightPatches {
+    /// 后台解析完成。
+    SyntaxParsed {
         tab_id: TabId,
-        version: u64,
-        patches: Vec<SyntaxHighlightPatch>,
+        parsed: ParsedSyntax,
     },
     FileExternallyModified {
         path: PathBuf,

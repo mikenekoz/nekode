@@ -13,7 +13,7 @@ fn source(text: &str) -> TileSource {
     syntax[SyntaxColorGroup::Keyword as usize] = KEYWORD;
     let document = SyntaxDocument::for_path(Path::new("a.rs"), &rope);
     TileSource {
-        syntax: document.map(|doc| (doc.language(), doc.tree().clone())),
+        syntax: document.map(|doc| (doc.language(), doc.trees().clone())),
         rope,
         marks: BTreeMap::new(),
         ink: MinimapInk {

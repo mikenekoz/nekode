@@ -23,7 +23,7 @@ pub(in crate::kernel::store) fn should_close_completion_on_editor_action(
         EditorAction::SetViewportSize { .. }
             | EditorAction::SearchStarted { .. }
             | EditorAction::SearchMessage { .. }
-            | EditorAction::ApplySyntaxHighlightPatches { .. }
+            | EditorAction::SyntaxParsed { .. }
     )
 }
 

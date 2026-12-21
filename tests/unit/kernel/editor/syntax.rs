@@ -1,3 +1,4 @@
+use super::highlight::normalize_overlapping_highlight_spans;
 use super::*;
 use crate::models::{EditOp, OpId};
 use compact_str::CompactString;
@@ -10,16 +11,8 @@ fn highlight_lines(
     start_line: usize,
     end_line_exclusive: usize,
 ) -> Vec<Vec<HighlightSpan>> {
-    compute_highlight_patches(
-        doc.language(),
-        doc.tree(),
-        rope,
-        &[(start_line, end_line_exclusive)],
-    )
-    .into_iter()
-    .next()
-    .map(|p| p.lines)
-    .unwrap_or_default()
+    let lines = start_line..end_line_exclusive;
+    super::highlight_lines(doc.language(), doc.trees(), rope, lines)
 }
 
 #[test]
@@ -169,8 +162,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_single_line() 
         (0, 0),
     );
     op.kind.apply(&mut rope);
-    let delta = doc.apply_edit(&rope, &op);
-    assert!(!delta.reparsed);
+    doc.apply_change(&rope, &op.kind);
 
     let after = highlight_lines(&doc, &rope, 1, 2);
     let line = rope.line(1).to_string();
@@ -195,8 +187,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_multiline_bloc
         (0, 0),
     );
     op.kind.apply(&mut rope);
-    let delta = doc.apply_edit(&rope, &op);
-    assert!(!delta.reparsed);
+    doc.apply_change(&rope, &op.kind);
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = rope.line(2).to_string();
@@ -1143,37 +1134,6 @@ fn test_highlight_line_spans_are_sorted_and_non_overlapping() {
 }
 
 #[test]
-fn test_apply_edit_invalidates_highlight_cache_and_updates_result() {
-    let src = "fn main() { let value = 1; }\n";
-    let mut rope = Rope::from_str(src);
-    let mut doc = SyntaxDocument::for_path(Path::new("cache_edit.rs"), &rope).expect("rust syntax");
-
-    let before = highlight_lines(&doc, &rope, 0, 1);
-    assert!(!before[0]
-        .iter()
-        .any(|span| span.kind == HighlightKind::Comment));
-
-    let insert_at = src.find("let").expect("insert position");
-    let op = EditOp::insert(
-        OpId::root(),
-        insert_at,
-        CompactString::new("// note "),
-        (0, 0),
-        (0, 0),
-    );
-    op.kind.apply(&mut rope);
-    let delta = doc.apply_edit(&rope, &op);
-    assert!(!delta.reparsed);
-    assert!(delta.input_edit.is_some());
-    assert!(!delta.changed_ranges.is_empty());
-
-    let after = highlight_lines(&doc, &rope, 0, 1);
-    assert!(after[0]
-        .iter()
-        .any(|span| span.kind == HighlightKind::Comment));
-}
-
-#[test]
 fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
     let mut rope = Rope::from_str("");
     let mut doc =
@@ -1188,8 +1148,7 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
             (0, 0),
         );
         op.kind.apply(&mut rope);
-        let delta = doc.apply_edit(&rope, &op);
-        assert!(!delta.reparsed);
+        doc.apply_change(&rope, &op.kind);
     }
 
     let src = rope.to_string();
@@ -1210,37 +1169,6 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
         .descendant_for_byte_range(use_start, use_end)
         .expect("use node after incremental parse");
     assert_eq!(use_node_incremental.kind(), "use");
-}
-
-#[test]
-fn test_apply_edit_batch_falls_back_to_reparse() {
-    let src = "fn main() { let value = 1; }\n";
-    let mut rope = Rope::from_str(src);
-    let mut doc =
-        SyntaxDocument::for_path(Path::new("cache_edit_batch.rs"), &rope).expect("rust syntax");
-
-    let insert_at = src.find("let").expect("insert position");
-    let op = EditOp {
-        id: OpId::new(),
-        parent: OpId::root(),
-        kind: crate::models::OpKind::Batch {
-            edits: vec![crate::models::edit_op::BatchEdit {
-                start: insert_at,
-                end: insert_at,
-                deleted: CompactString::new(""),
-                inserted: CompactString::new("/* note */ "),
-            }],
-        },
-        cursor_before: (0, 0),
-        cursor_after: (0, 0),
-        extra_cursors_before: None,
-        extra_cursors_after: None,
-    };
-
-    op.kind.apply(&mut rope);
-    let delta = doc.apply_edit(&rope, &op);
-    assert!(delta.reparsed);
-    assert!(delta.input_edit.is_none());
 }
 
 #[test]
@@ -1673,14 +1601,13 @@ func main() {}
 #[test]
 fn syntax_identifier_bounds_and_member_access_queries_follow_cursor() {
     let rope = Rope::from_str("foo::bar");
-    let doc = SyntaxDocument::for_path(Path::new("test.rs"), &rope).expect("rust syntax");
 
     assert_eq!(
-        doc.member_access_context_at(&rope, "foo::".chars().count()),
+        member_access_context_at(&rope, "foo::".chars().count()),
         Some(SyntaxMemberAccessKind::Scope)
     );
     assert_eq!(
-        doc.identifier_bounds_at(&rope, "foo::bar".chars().count()),
+        identifier_bounds_at(&rope, "foo::bar".chars().count()),
         Some((5, 8))
     );
 }
@@ -1689,10 +1616,9 @@ fn syntax_identifier_bounds_and_member_access_queries_follow_cursor() {
 fn syntax_line_directive_context_tracks_c_include_bounds() {
     let src = "#include <vec";
     let rope = Rope::from_str(src);
-    let doc = SyntaxDocument::for_path(Path::new("test.cpp"), &rope).expect("cpp syntax");
 
     assert_eq!(
-        doc.line_directive_context_at(&rope, src.chars().count()),
+        line_directive_context_at(Some(LanguageId::Cpp), &rope, src.chars().count()),
         SyntaxDirectiveContext::Include {
             bounds: Some((10, 13)),
             delimiter: Some(SyntaxIncludeDelimiter::Angle),
@@ -1704,10 +1630,9 @@ fn syntax_line_directive_context_tracks_c_include_bounds() {
 fn syntax_line_directive_context_tracks_hash_and_include_without_delimiter() {
     let hash = "#";
     let hash_rope = Rope::from_str(hash);
-    let doc = SyntaxDocument::for_path(Path::new("test.cpp"), &hash_rope).expect("cpp syntax");
 
     assert_eq!(
-        doc.line_directive_context_at(&hash_rope, hash.chars().count()),
+        line_directive_context_at(Some(LanguageId::Cpp), &hash_rope, hash.chars().count()),
         SyntaxDirectiveContext::Directive
     );
 
@@ -1715,10 +1640,115 @@ fn syntax_line_directive_context_tracks_hash_and_include_without_delimiter() {
     let include_rope = Rope::from_str(include);
 
     assert_eq!(
-        doc.line_directive_context_at(&include_rope, include.chars().count()),
+        line_directive_context_at(
+            Some(LanguageId::Cpp),
+            &include_rope,
+            include.chars().count()
+        ),
         SyntaxDirectiveContext::Include {
             bounds: None,
             delimiter: None,
         }
     );
+}
+
+/// 随便编辑一通，每步都和从头解析的结果比较。
+#[test]
+fn incremental_highlights_always_match_a_fresh_parse() {
+    use crate::models::edit_op::BatchEdit;
+
+    let samples = [
+        ("a.rs", "fn a() {\n    let s = \"x\"; // é中\n}\n/* b */ fn b() {}\n"),
+        ("a.html", "<p>x</p>\n<style>\na { color: red; }\n</style>\n<script>\nlet x = 1;\n</script>\n<script>\nlet y = `z`;\n</script>\n"),
+        ("a.py", "def f(x):\n    \"\"\"doc\"\"\"\n    return f\"{x}\"\n"),
+    ];
+    let pieces = [
+        "\"",
+        "// é\n",
+        "/*",
+        "*/",
+        "x",
+        "\n",
+        "中 = 1;\n",
+        "<script>",
+        "</script>",
+        "",
+    ];
+    let mut seed = 7u32;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % limit.max(1)
+    };
+    for (name, text) in samples {
+        let mut rope = Rope::from_str(text);
+        let mut doc = SyntaxDocument::for_path(Path::new(name), &rope).unwrap();
+        for step in 0..120 {
+            // 每处改动的位置以前面几处已经改完为准。
+            let mut edits = Vec::new();
+            for _ in 0..=random(3) {
+                let start = random(rope.len_chars() + 1);
+                let end = (start + random(4)).min(rope.len_chars());
+                let edit = BatchEdit {
+                    start,
+                    end,
+                    deleted: rope.slice(start..end).to_string().into(),
+                    inserted: pieces[random(pieces.len())].into(),
+                };
+                rope.remove(start..end);
+                rope.insert(start, &edit.inserted);
+                edits.push(edit);
+            }
+            doc.apply_change(&rope, &OpKind::Batch { edits });
+            let fresh = SyntaxDocument::for_path(Path::new(name), &rope).unwrap();
+            let lines = rope.len_lines();
+            assert_eq!(
+                highlight_lines(&doc, &rope, 0, lines),
+                highlight_lines(&fresh, &rope, 0, lines),
+                "{name} step {step}:\n{rope}"
+            );
+        }
+    }
+}
+
+#[test]
+fn large_files_are_parsed_in_the_background_and_catch_up_with_edits() {
+    let line = "fn name() { let value = 1; }\n";
+    let mut rope = Rope::from_str(&line.repeat(BACKGROUND_PARSE_BYTES / line.len() + 10));
+    let mut doc = SyntaxDocument::for_path(Path::new("a.rs"), &rope).unwrap();
+    let kind_at_start = |doc: &SyntaxDocument, rope: &Rope| {
+        let spans = highlight_lines(doc, rope, 0, 1);
+        spans[0].first().map(|span| (span.kind, span.start))
+    };
+    assert_eq!(kind_at_start(&doc, &rope), None);
+
+    let job = doc.next_parse_job(&rope).expect("a new file needs parsing");
+    assert!(doc.next_parse_job(&rope).is_none(), "one job at a time");
+
+    // 解析期间又输入了内容：结果回来后先挪好位置，再解析一次。
+    let insert = |doc: &mut SyntaxDocument, rope: &mut Rope, text: &str| {
+        let change = OpKind::Insert {
+            char_offset: 0,
+            text: text.into(),
+        };
+        change.apply(rope);
+        doc.apply_change(rope, &change);
+    };
+    insert(&mut doc, &mut rope, "  ");
+    let revision = doc.revision();
+    assert!(doc.accept(job.clone().run().unwrap()));
+    assert!(doc.revision() > revision);
+    assert_eq!(
+        kind_at_start(&doc, &rope),
+        Some((HighlightKind::Keyword, 2))
+    );
+    assert!(!doc.accept(job.run().unwrap()), "already taken");
+
+    insert(&mut doc, &mut rope, "//");
+    let job = doc.next_parse_job(&rope).expect("edits made it stale");
+    assert!(doc.accept(job.run().unwrap()));
+    assert_eq!(
+        kind_at_start(&doc, &rope),
+        Some((HighlightKind::Comment, 0))
+    );
+    assert!(doc.next_parse_job(&rope).is_none());
 }

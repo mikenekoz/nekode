@@ -13,7 +13,6 @@ use crate::views::doc::{self, DocLine, DocSpan, DocSpanKind};
 use crate::views::markdown::{self, MarkdownDocument};
 use crate::views::severity_color;
 use memchr::memchr;
-use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -320,7 +319,7 @@ fn paint_editor_body(
         return;
     }
 
-    let syntax = build_syntax_highlights(tab, &visible_lines);
+    let highlight_lines = highlight_visible_lines(tab, &visible_lines);
 
     paint_content(
         painter,
@@ -330,7 +329,7 @@ fn paint_editor_body(
             visible_lines: &visible_lines,
             diagnostics: &diagnostics,
             horiz_offset,
-            highlight_lines: syntax.as_ref(),
+            highlight_lines: highlight_lines.as_deref(),
             tab_size: config.tab_size,
             theme,
             show_indent_guides: config.show_indent_guides,
@@ -346,62 +345,16 @@ fn paint_editor_body(
     }
 }
 
-#[derive(Debug, Clone)]
-enum SyntaxHighlightLines {
-    Shared(Arc<Vec<Arc<Vec<HighlightSpan>>>>),
-    // Keep `Owned` as `Arc` per-line spans so stitching multiple segments stays cheap (no deep copy).
-    Owned(Vec<Arc<Vec<HighlightSpan>>>),
-}
-
-impl SyntaxHighlightLines {
-    fn line(&self, index: usize) -> Option<&[HighlightSpan]> {
-        match self {
-            Self::Shared(lines) => lines.get(index).map(|line| line.as_slice()),
-            Self::Owned(lines) => lines.get(index).map(|line| line.as_slice()),
-        }
-    }
-}
-
-fn build_syntax_highlights(
+/// 每个可见行的高亮。折叠会让可见行不连续，连着的一起算。
+fn highlight_visible_lines(
     tab: &EditorTabState,
     visible_lines: &[usize],
-) -> Option<SyntaxHighlightLines> {
-    if visible_lines.is_empty() {
-        return Some(SyntaxHighlightLines::Owned(Vec::new()));
+) -> Option<Vec<Vec<HighlightSpan>>> {
+    let mut highlights = Vec::with_capacity(visible_lines.len());
+    for run in visible_lines.chunk_by(|line, next| line + 1 == *next) {
+        highlights.extend(tab.highlight_lines(run[0]..run[0] + run.len())?);
     }
-
-    let first_start = visible_lines[0];
-    let mut first_end = first_start.saturating_add(1);
-    let mut next = 1usize;
-    while next < visible_lines.len() && visible_lines[next] == first_end {
-        first_end = first_end.saturating_add(1);
-        next = next.saturating_add(1);
-    }
-
-    let first = tab.highlight_lines_shared(first_start, first_end)?;
-    if next == visible_lines.len() {
-        return Some(SyntaxHighlightLines::Shared(first));
-    }
-
-    let mut out: Vec<Arc<Vec<HighlightSpan>>> = Vec::with_capacity(visible_lines.len());
-    out.extend(first.iter().cloned());
-
-    let mut idx = next;
-    while idx < visible_lines.len() {
-        let start = visible_lines[idx];
-        let mut end = start.saturating_add(1);
-        let mut segment_end_idx = idx.saturating_add(1);
-        while segment_end_idx < visible_lines.len() && visible_lines[segment_end_idx] == end {
-            end = end.saturating_add(1);
-            segment_end_idx = segment_end_idx.saturating_add(1);
-        }
-
-        let segment = tab.highlight_lines_shared(start, end)?;
-        out.extend(segment.iter().cloned());
-        idx = segment_end_idx;
-    }
-
-    Some(SyntaxHighlightLines::Owned(out))
+    Some(highlights)
 }
 
 fn paint_gutter(
@@ -519,7 +472,7 @@ struct ContentPaintCtx<'a> {
     visible_lines: &'a [usize],
     diagnostics: &'a LineDiagnostics<'a>,
     horiz_offset: u32,
-    highlight_lines: Option<&'a SyntaxHighlightLines>,
+    highlight_lines: Option<&'a [Vec<HighlightSpan>]>,
     tab_size: u8,
     theme: &'a Theme,
     show_indent_guides: bool,
@@ -627,7 +580,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         let highlight_spans = if is_markdown {
             None // We'll use md_source_spans below
         } else {
-            highlight_lines.and_then(|lines| lines.line(screen_row))
+            highlight_lines.and_then(|lines| lines.get(screen_row).map(Vec::as_slice))
         };
 
         let md_source_spans: Vec<HighlightSpan>;

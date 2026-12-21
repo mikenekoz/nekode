@@ -45,10 +45,11 @@ impl Workbench {
             let marks = marks.range(first_line..first_line + lines_per_tile);
             let marks: BTreeMap<usize, Rgb> = marks.map(|(line, color)| (*line, *color)).collect();
             let mut stamp = FxHasher::default();
-            (tab.edit_version, &marks, &ink, cell_pixels).hash(&mut stamp);
+            let revision = (tab.edit_version, tab.syntax_revision());
+            (revision, &marks, &ink, cell_pixels).hash(&mut stamp);
             let source = || TileSource {
                 rope: tab.buffer.rope().clone(),
-                syntax: tab.syntax().map(|s| (s.language(), s.tree().clone())),
+                syntax: tab.syntax().map(|s| (s.language(), s.trees().clone())),
                 marks: marks.clone(),
                 ink: ink.clone(),
             };

@@ -504,16 +504,8 @@ impl Workbench {
             AppMessage::FileReloaded { request, content } => {
                 self.dispatch_editor(EditorAction::FileReloaded { content, request });
             }
-            AppMessage::SyntaxHighlightsComputed {
-                tab_id,
-                version,
-                patches,
-            } => {
-                self.dispatch_editor(EditorAction::ApplySyntaxHighlightPatches {
-                    tab_id,
-                    version,
-                    patches,
-                });
+            AppMessage::SyntaxParsed { tab_id, parsed } => {
+                self.dispatch_editor(EditorAction::SyntaxParsed { tab_id, parsed });
             }
         }
     }

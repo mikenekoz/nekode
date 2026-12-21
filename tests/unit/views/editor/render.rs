@@ -599,31 +599,13 @@ fn highlight_kind_cached_matches_uncached_lookup() {
 }
 
 #[test]
-fn build_syntax_highlights_returns_shared_for_contiguous_visible_lines() {
+fn folded_lines_do_not_shift_the_highlights_below_them() {
     let config = EditorConfig::default();
-    let tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
-        &config,
-    );
-    let visible = vec![0usize, 1usize, 2usize];
+    let text = "fn alpha() {}\n// hidden\n\nstruct Gamma;\n";
+    let tab = EditorTabState::from_file(TabId::new(1), "test.rs".into(), text, &config);
 
-    let syntax = build_syntax_highlights(&tab, &visible).expect("syntax available");
-    assert!(matches!(syntax, SyntaxHighlightLines::Shared(_)));
-}
-
-#[test]
-fn build_syntax_highlights_returns_owned_for_sparse_visible_lines() {
-    let config = EditorConfig::default();
-    let tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
-        &config,
-    );
-    let visible = vec![0usize, 2usize];
-
-    let syntax = build_syntax_highlights(&tab, &visible).expect("syntax available");
-    assert!(matches!(syntax, SyntaxHighlightLines::Owned(_)));
+    let highlights = highlight_visible_lines(&tab, &[0, 3]).expect("syntax available");
+    let all = highlight_visible_lines(&tab, &[0, 1, 2, 3]).expect("syntax available");
+    assert_eq!(highlights, [all[0].clone(), all[3].clone()]);
+    assert!(!highlights[1].is_empty());
 }

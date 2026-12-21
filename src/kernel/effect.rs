@@ -1,10 +1,8 @@
 use ropey::Rope;
 use serde_json::Value;
 use std::path::PathBuf;
-use tree_sitter::Tree;
 
-use crate::kernel::editor::{ReloadRequest, TabId};
-use crate::kernel::language::LanguageId;
+use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::services::ports::{
     LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding, LspRange,
     LspResourceOp, LspWorkspaceFileEdit,
@@ -51,13 +49,9 @@ pub enum Effect {
         use_regex: bool,
     },
     CancelEditorSearch,
-    ComputeSyntaxHighlights {
+    ParseSyntax {
         tab_id: TabId,
-        version: u64,
-        language: LanguageId,
-        rope: Rope,
-        tree: Tree,
-        segments: Vec<(usize, usize)>,
+        job: ParseJob,
     },
     WriteFile {
         pane: usize,

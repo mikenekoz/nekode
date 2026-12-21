@@ -4,13 +4,12 @@
 //! 不用动。
 
 use crate::core::color::{Rgb, SyntaxColorGroup};
-use crate::kernel::editor::{compute_highlight_patches, HighlightSpan, LanguageId};
+use crate::kernel::editor::{highlight_lines, HighlightSpan, LanguageId, SyntaxTrees};
 use crate::ui::core::geom::Rect;
 use crate::ui::core::image::Image;
 use ropey::Rope;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use tree_sitter::Tree;
 use unicode_width::UnicodeWidthChar;
 
 /// 图占的列数。
@@ -103,7 +102,7 @@ impl MinimapView {
 /// 生成一块图需要的内容，可以搬到后台线程。
 pub struct TileSource {
     pub rope: Rope,
-    pub syntax: Option<(LanguageId, Tree)>,
+    pub syntax: Option<(LanguageId, SyntaxTrees)>,
     /// 有问题的行和标记颜色，以整行着色标出。
     pub marks: BTreeMap<usize, Rgb>,
     pub ink: MinimapInk,
@@ -166,15 +165,11 @@ struct LineInk {
 fn sample_lines(source: &TileSource, lines: Range<usize>) -> Vec<LineInk> {
     let end = lines.end.min(source.rope.len_lines());
     let start = lines.start.min(end);
-    let segments = [(start, end)];
-    let highlights = source.syntax.as_ref().map(|(language, tree)| {
-        compute_highlight_patches(*language, tree, &source.rope, &segments)
-    });
-    let spans: Vec<Vec<HighlightSpan>> = highlights
-        .into_iter()
-        .flatten()
-        .flat_map(|patch| patch.lines)
-        .collect();
+    let highlights = source
+        .syntax
+        .as_ref()
+        .map(|(language, trees)| highlight_lines(*language, trees, &source.rope, start..end));
+    let spans: Vec<Vec<HighlightSpan>> = highlights.unwrap_or_default();
 
     let sample = |line: usize| LineInk {
         cols: sample_line(

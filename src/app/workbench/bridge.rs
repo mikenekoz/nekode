@@ -166,16 +166,7 @@ impl Workbench {
             } => self
                 .runtime
                 .apply_file_edits(position_encoding, resource_ops, edits),
-            KernelEffect::ComputeSyntaxHighlights {
-                tab_id,
-                version,
-                language,
-                rope,
-                tree,
-                segments,
-            } => self
-                .runtime
-                .compute_syntax_highlights(tab_id, version, language, rope, tree, segments),
+            KernelEffect::ParseSyntax { tab_id, job } => self.runtime.parse_syntax(tab_id, job),
 
             KernelEffect::ReloadSettings => {
                 self.reload_settings();

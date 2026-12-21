@@ -43,25 +43,17 @@ impl SyntaxBehavior for SyntaxBridge {
         let rope = tab.buffer.rope();
         let char_offset = crate::kernel::language::adapter::cursor_char_offset(tab);
         let (in_string, in_comment) = token_context(tab, rope, char_offset);
-        let syntax = tab.syntax();
 
         SyntaxFacts {
             in_string,
             in_comment,
-            identifier_bounds: syntax
-                .and_then(|syntax| syntax.identifier_bounds_at(rope, char_offset))
-                .or_else(|| identifier_bounds_at(rope, char_offset)),
-            member_access_kind: syntax
-                .and_then(|syntax| syntax.member_access_context_at(rope, char_offset))
-                .or_else(|| member_access_context_at(rope, char_offset))
-                .map(map_member_access),
-            line_context: map_line_context(
-                syntax
-                    .map(|syntax| syntax.line_directive_context_at(rope, char_offset))
-                    .unwrap_or_else(|| {
-                        line_directive_context_at(tab.language(), rope, char_offset)
-                    }),
-            ),
+            identifier_bounds: identifier_bounds_at(rope, char_offset),
+            member_access_kind: member_access_context_at(rope, char_offset).map(map_member_access),
+            line_context: map_line_context(line_directive_context_at(
+                tab.language(),
+                rope,
+                char_offset,
+            )),
         }
     }
 }

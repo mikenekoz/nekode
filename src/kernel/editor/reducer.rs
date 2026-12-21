@@ -8,9 +8,8 @@ use super::state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, ReloadCause, ReloadRequest,
     SearchBarMode, TabId,
 };
-use super::syntax_highlight_cache::AsyncSyntaxHighlightCache;
 use super::viewport;
-use super::SyntaxHighlightPatch;
+use super::ParsedSyntax;
 
 #[derive(Clone, Copy, Debug)]
 struct SecondaryCursorSnapshot {
@@ -100,7 +99,7 @@ fn apply_secondary_cursors_after_edit(
 
 impl EditorState {
     pub fn dispatch_action(&mut self, action: EditorAction) -> (bool, Vec<Effect>) {
-        let (mut changed, mut effects) = match action {
+        let (changed, mut effects) = match action {
             EditorAction::OpenFile {
                 pane,
                 path,
@@ -177,21 +176,17 @@ impl EditorState {
                 to_index,
             } => self.move_tab(pane, tab_id, to_index),
             EditorAction::FileReloaded { content, request } => self.file_reloaded(request, content),
-            EditorAction::ApplySyntaxHighlightPatches {
-                tab_id,
-                version,
-                patches,
-            } => self.apply_syntax_highlight_patches(tab_id, version, patches),
+            EditorAction::SyntaxParsed { tab_id, parsed } => self.syntax_parsed(tab_id, parsed),
             EditorAction::FileExternallyModified { path } => self.file_externally_modified(path),
             EditorAction::FileExternallyDeleted { path } => self.file_externally_deleted(path),
         };
 
-        changed |= self.maybe_schedule_syntax_highlights(&mut effects);
+        effects.extend(self.next_parse_jobs());
         (changed, effects)
     }
 
     pub fn apply_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
-        let (mut changed, mut effects) = match command {
+        let (changed, mut effects) = match command {
             Command::NextTab => self.next_tab(pane),
             Command::PrevTab => self.prev_tab(pane),
             Command::Find => self.toggle_search_bar(pane),
@@ -238,7 +233,7 @@ impl EditorState {
             cmd => self.forward_to_active_tab(pane, cmd),
         };
 
-        changed |= self.maybe_schedule_syntax_highlights(&mut effects);
+        effects.extend(self.next_parse_jobs());
         (changed, effects)
     }
 
@@ -1136,110 +1131,25 @@ impl EditorState {
         (true, Vec::new())
     }
 
-    fn apply_syntax_highlight_patches(
-        &mut self,
-        tab_id: TabId,
-        version: u64,
-        patches: Vec<SyntaxHighlightPatch>,
-    ) -> (bool, Vec<Effect>) {
-        let mut state_changed = false;
-        for pane_state in &mut self.panes {
-            for tab in &mut pane_state.tabs {
-                if tab.id != tab_id {
-                    continue;
-                }
-
-                if tab.syntax_highlight_inflight_version == Some(version) {
-                    tab.syntax_highlight_inflight_version = None;
-                    state_changed = true;
-                }
-
-                if tab.edit_version != version {
-                    return (state_changed, Vec::new());
-                }
-
-                let Some(cache) = tab.syntax_highlight_cache.as_mut() else {
-                    return (state_changed, Vec::new());
-                };
-
-                for patch in patches {
-                    cache.apply_patch(patch.start_line, patch.lines);
-                }
-
-                if cache.has_dirty_lines() {
-                    tab.syntax_highlight_pending_version = Some(version);
-                } else {
-                    tab.syntax_highlight_pending_version = None;
-                }
-
-                state_changed = true;
-                return (state_changed, Vec::new());
-            }
-        }
-        (false, Vec::new())
+    fn syntax_parsed(&mut self, tab_id: TabId, parsed: ParsedSyntax) -> (bool, Vec<Effect>) {
+        let mut tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let tab = tabs.find(|tab| tab.id == tab_id);
+        (tab.is_some_and(|tab| tab.accept_parsed(parsed)), Vec::new())
     }
 
-    fn maybe_schedule_syntax_highlights(&mut self, effects: &mut Vec<Effect>) -> bool {
-        let mut state_changed = false;
-        for pane_state in &mut self.panes {
-            let Some(tab) = pane_state.active_tab_mut() else {
-                continue;
-            };
-            state_changed |= Self::maybe_schedule_syntax_highlights_for_tab(tab, effects);
-        }
-        state_changed
-    }
-
-    fn maybe_schedule_syntax_highlights_for_tab(
-        tab: &mut EditorTabState,
-        effects: &mut Vec<Effect>,
-    ) -> bool {
-        if tab.syntax().is_none() {
-            return false;
-        }
-
-        let version = tab.edit_version;
-        let same_version_reschedule = tab.syntax_highlight_pending_version == Some(version);
-        if tab.syntax_highlight_inflight_version == Some(version)
-            || (tab.syntax_highlight_last_requested_version == version && !same_version_reschedule)
-        {
-            return false;
-        }
-
-        let rope = tab.buffer.rope();
-        if tab.syntax_highlight_cache.is_none() {
-            tab.syntax_highlight_cache = Some(AsyncSyntaxHighlightCache::new_for_rope(rope));
-        }
-        let Some(cache) = tab.syntax_highlight_cache.as_ref() else {
-            return false;
-        };
-        const MAX_SYNTAX_HIGHLIGHT_LINES_PER_REQUEST: usize = 400;
-        let cursor_row = tab.buffer.cursor().0;
-        let segments =
-            cache.dirty_segments_with_budget(cursor_row, MAX_SYNTAX_HIGHLIGHT_LINES_PER_REQUEST);
-        if segments.is_empty() {
-            if same_version_reschedule {
-                tab.syntax_highlight_pending_version = None;
-                return true;
-            }
-            return false;
-        }
-
-        let Some(syntax) = tab.syntax() else {
-            return false;
-        };
-        effects.push(Effect::ComputeSyntaxHighlights {
-            tab_id: tab.id,
-            version,
-            language: syntax.language(),
-            rope: rope.clone(),
-            tree: syntax.tree().clone(),
-            segments,
-        });
-        tab.syntax_highlight_inflight_version = Some(version);
-        tab.syntax_highlight_last_requested_version = version;
-        tab.syntax_highlight_pending_version = None;
-        true
+    /// 正在看的标签页如果语法树落后了，交给后台去解析。
+    fn next_parse_jobs(&mut self) -> impl Iterator<Item = Effect> + '_ {
+        let tabs = self
+            .panes
+            .iter_mut()
+            .filter_map(|pane| pane.active_tab_mut());
+        tabs.filter_map(|tab| {
+            let job = tab.next_parse_job()?;
+            Some(Effect::ParseSyntax {
+                tab_id: tab.id,
+                job,
+            })
+        })
     }
 
     fn file_externally_modified(&mut self, path: std::path::PathBuf) -> (bool, Vec<Effect>) {

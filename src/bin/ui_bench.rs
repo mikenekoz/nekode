@@ -53,7 +53,7 @@ fn main() -> std::io::Result<()> {
     let explorer_files = explorer_files.max(tabs_per_pane);
 
     let root = create_fixture_dir(explorer_files)?;
-    let (tx, _rx) = mpsc::channel();
+    let (tx, messages) = mpsc::channel();
     let runtime = AsyncRuntime::new(tx)?;
     let mut workbench = Workbench::new(&root, runtime, None)?;
 
@@ -83,6 +83,11 @@ fn main() -> std::io::Result<()> {
         modifiers: KeyModifiers::NONE,
         kind: KeyEventKind::Press,
     }));
+
+    // 大文件在后台解析，等它有了高亮再开始量。
+    while let Ok(message) = messages.recv_timeout(Duration::from_millis(500)) {
+        workbench.handle_message(message);
+    }
 
     let mut backend = TestBackend::new(width, height);
     let area = Rect::new(0, 0, width, height);
@@ -116,6 +121,9 @@ fn main() -> std::io::Result<()> {
             kind: KeyEventKind::Press,
         };
         let _ = workbench.handle_input(&InputEvent::Key(key_event));
+        for message in messages.try_iter() {
+            workbench.handle_message(message);
+        }
         if render_on_input {
             workbench.render(&mut backend, area);
             let _ = workbench.flush_post_render_sync();

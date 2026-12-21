@@ -1,7 +1,5 @@
 use super::message::AppMessage;
-use crate::kernel::editor::ReloadRequest;
-use crate::kernel::editor::TabId;
-use crate::kernel::language::LanguageId;
+use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::services::adapters::search::list_files;
 use crate::kernel::services::ports::lsp::{char_at_position, edits_back_to_front};
 use crate::kernel::services::ports::DirEntryInfo;
@@ -13,7 +11,6 @@ use ropey::Rope;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use tree_sitter::Tree;
 
 pub struct AsyncRuntime {
     runtime: tokio::runtime::Runtime,
@@ -42,24 +39,12 @@ impl AsyncRuntime {
         self.runtime.handle().clone()
     }
 
-    pub fn compute_syntax_highlights(
-        &self,
-        tab_id: TabId,
-        version: u64,
-        language: LanguageId,
-        rope: Rope,
-        tree: Tree,
-        segments: Vec<(usize, usize)>,
-    ) {
+    pub fn parse_syntax(&self, tab_id: TabId, job: ParseJob) {
         let tx = self.tx.clone();
         self.runtime.spawn_blocking(move || {
-            let patches =
-                crate::kernel::editor::compute_highlight_patches(language, &tree, &rope, &segments);
-            let _ = tx.send(AppMessage::SyntaxHighlightsComputed {
-                tab_id,
-                version,
-                patches,
-            });
+            if let Some(parsed) = job.run() {
+                let _ = tx.send(AppMessage::SyntaxParsed { tab_id, parsed });
+            }
         });
     }
 

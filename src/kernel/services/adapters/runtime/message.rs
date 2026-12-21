@@ -1,5 +1,4 @@
-use crate::kernel::editor::ReloadRequest;
-use crate::kernel::editor::{SyntaxHighlightPatch, TabId};
+use crate::kernel::editor::{ParsedSyntax, ReloadRequest, TabId};
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::models::OpId;
 use std::path::PathBuf;
@@ -52,9 +51,8 @@ pub enum AppMessage {
         request: ReloadRequest,
         content: String,
     },
-    SyntaxHighlightsComputed {
+    SyntaxParsed {
         tab_id: TabId,
-        version: u64,
-        patches: Vec<SyntaxHighlightPatch>,
+        parsed: ParsedSyntax,
     },
 }
