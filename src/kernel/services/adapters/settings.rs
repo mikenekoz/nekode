@@ -53,15 +53,8 @@ pub fn parse_keybinding(value: &str) -> Option<Key> {
             _ => key_part = Some(part),
         }
     }
-    let key_part = key_part?;
-    let mut code = parse_key_code(key_part)?;
-    if let KeyCode::Char(ch) = code {
-        if ch.is_ascii_uppercase() {
-            code = KeyCode::Char(ch.to_ascii_lowercase());
-            modifiers |= KeyModifiers::SHIFT;
-        }
-    }
-    Some(Key::new(code, modifiers))
+    let code = parse_key_code(key_part?)?;
+    Some(Key::new(code, modifiers).normalized())
 }
 
 pub fn parse_command(value: &str) -> Command {

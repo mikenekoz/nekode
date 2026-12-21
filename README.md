@@ -233,7 +233,8 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
 * **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting and are not overwritten. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
-* **Clipboard integration**: Uses the system clipboard; if it is unavailable (for example over SSH), copying falls back to OSC 52.
+* **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
+* **Terminal capability detection**: At startup zcode asks the terminal itself about true color and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
 * **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.
 
 ## Configuration
@@ -332,6 +333,24 @@ Install one of the following:
 
 * Wayland: `wl-clipboard` (`wl-copy` / `wl-paste`)
 * X11: `xclip` or `xsel`
+
+### Some key combinations do nothing
+
+* **Ghostty** uses `Ctrl + Tab` / `Ctrl + Shift + Tab` for its own tabs by default. To use them in zcode, add this to your Ghostty config:
+
+  ```
+  keybind = ctrl+tab=unbind
+  keybind = ctrl+shift+tab=unbind
+  ```
+
+* **tmux** (3.5 or later) does not forward combinations such as `Ctrl + Shift + F`, or copy requests, by default. Add this to `~/.tmux.conf`:
+
+  ```tmux
+  set -s extended-keys on
+  set -s extended-keys-format csi-u
+  set -s set-clipboard on
+  set -as terminal-features 'xterm*:extkeys:clipboard'
+  ```
 
 ### LSP server not found
 

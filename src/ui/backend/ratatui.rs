@@ -9,7 +9,9 @@ use ratatui::style::{Color as RColor, Modifier as RModifier, Style as RStyle};
 use ratatui::widgets::Widget;
 use ratatui::Frame;
 use ratatui::Terminal;
-use std::io;
+use std::cell::RefCell;
+use std::io::{self, Write};
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -64,28 +66,107 @@ impl Backend for RatatuiBackend<'_, '_> {
     }
 }
 
+/// DEC 私有模式 2026：终端攒齐这一对标记之间的内容再一次性上屏。不认识的终端会忽略它。
+const BEGIN_SYNC: &[u8] = b"\x1b[?2026h";
+const END_SYNC: &[u8] = b"\x1b[?2026l";
+
+/// 终端输出口：一帧期间只攒不写，画完整帧一次写出。
+///
+/// ratatui 在一帧里会多次 flush（清屏、光标显隐、移动光标），直接接 stdout 时终端可能
+/// 显示画到一半的画面。帧外的写入（例如 `Terminal` 析构时恢复光标）照常立即写出。
+#[derive(Clone)]
+struct FrameSink(Rc<RefCell<FrameSinkState>>);
+
+struct FrameSinkState {
+    out: Box<dyn Write>,
+    pending: Vec<u8>,
+    in_frame: bool,
+}
+
+impl FrameSink {
+    fn new(out: Box<dyn Write>) -> Self {
+        Self(Rc::new(RefCell::new(FrameSinkState {
+            out,
+            pending: Vec::with_capacity(64 * 1024),
+            in_frame: false,
+        })))
+    }
+
+    fn begin_frame(&self) {
+        let mut state = self.0.borrow_mut();
+        state.pending.clear();
+        state.pending.extend_from_slice(BEGIN_SYNC);
+        state.in_frame = true;
+    }
+
+    fn commit_frame(&self) -> io::Result<()> {
+        let mut state = self.0.borrow_mut();
+        state.in_frame = false;
+        state.pending.extend_from_slice(END_SYNC);
+        state.write_pending()
+    }
+
+    fn discard_frame(&self) {
+        let mut state = self.0.borrow_mut();
+        state.in_frame = false;
+        state.pending.clear();
+    }
+}
+
+impl FrameSinkState {
+    fn write_pending(&mut self) -> io::Result<()> {
+        let written = self.out.write_all(&self.pending);
+        self.pending.clear();
+        written?;
+        self.out.flush()
+    }
+}
+
+impl Write for FrameSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().pending.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut state = self.0.borrow_mut();
+        if state.in_frame {
+            return Ok(());
+        }
+        state.write_pending()
+    }
+}
+
 /// Opaque terminal wrapper so the rest of the crate does not need to reference `ratatui` types.
 pub struct RatatuiTerminal {
-    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: Terminal<CrosstermBackend<FrameSink>>,
+    sink: FrameSink,
 }
 
 impl RatatuiTerminal {
     pub fn new(stdout: io::Stdout) -> io::Result<Self> {
-        let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
+        let sink = FrameSink::new(Box::new(stdout));
+        let terminal = Terminal::new(CrosstermBackend::new(sink.clone()))?;
+        Ok(Self { terminal, sink })
     }
 
     pub fn draw<F>(&mut self, f: F) -> io::Result<()>
     where
         F: FnOnce(&mut dyn Backend, Rect),
     {
-        self.terminal.draw(|frame| {
+        self.sink.begin_frame();
+        let drawn = self.terminal.draw(|frame| {
             let area: Rect = frame.area().into();
             let mut backend = RatatuiBackend::new(frame);
             f(&mut backend, area);
-        })?;
-        Ok(())
+        });
+        match drawn {
+            Ok(_) => self.sink.commit_frame(),
+            Err(err) => {
+                self.sink.discard_frame();
+                Err(err)
+            }
+        }
     }
 }
 
@@ -214,6 +295,16 @@ fn draw_text(buf: &mut Buffer, pos: Pos, text: &str, style: Style, clip: Option<
         return;
     }
     for g in text.graphemes(true) {
+        // 控制字符绝不能进 cell：cell 内容会原样写给终端，文件里的 ESC 序列就会被终端执行
+        // （改标题、改写剪贴板……）。换行不占格；其余画成同为一格宽的可见符号，不影响列对齐。
+        if matches!(g, "\n" | "\r" | "\r\n") {
+            continue;
+        }
+        let mut picture = [0u8; 4];
+        let g = match g.chars().next().and_then(control_picture) {
+            Some(ch) => &*ch.encode_utf8(&mut picture),
+            None => g,
+        };
         let w = UnicodeWidthStr::width(g) as u16;
         if w == 0 {
             continue;
@@ -255,6 +346,17 @@ fn draw_text(buf: &mut Buffer, pos: Pos, text: &str, style: Style, clip: Option<
             cell.set_char(' ').set_style(style);
         }
         x = x.saturating_add(w);
+    }
+}
+
+/// 控制字符对应的可见符号；普通字符返回 `None`。
+fn control_picture(ch: char) -> Option<char> {
+    match ch {
+        '\t' => Some(' '),
+        '\0'..='\x1f' => char::from_u32(0x2400 + ch as u32),
+        '\x7f' => Some('\u{2421}'),
+        _ if ch.is_control() => Some('\u{fffd}'),
+        _ => None,
     }
 }
 
@@ -307,4 +409,6 @@ fn draw_border(buf: &mut Buffer, rect: Rect, style: Style, kind: BorderKind) {
     }
 }
 
-// Backend-specific tests live under `tests/unit/ui/backend/test.rs` to avoid depending on `ratatui`.
+#[cfg(test)]
+#[path = "../../../tests/unit/ui/backend/ratatui.rs"]
+mod tests;

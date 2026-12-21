@@ -233,7 +233,8 @@ zcode
 * **统一硬 Tab 缩进**：Tab 键、换行自动缩进、括号展开都使用 `\t`，避免 tab / 空格混用；C/C++/CUDA 一级缩进为两个 Tab，其他语言为一个 Tab。`tab_size` 只决定 Tab 的显示宽度。
 * **文件监听**：文件被外部修改时，没有未保存修改的标签页会自动重新加载；有未保存修改的标签页会标记为冲突，不会被覆盖；文件被删除时也会标记出来。也可以通过命令行手动从磁盘重新加载。
 * **键位映射**：所有快捷键都可以在 `setting.json` 中按上下文重新绑定或解绑。
-* **剪贴板集成**：与系统剪贴板互通；系统剪贴板不可用时（例如通过 SSH 使用），复制会自动退回到 OSC 52。
+* **剪贴板集成**：与系统剪贴板互通；通过 SSH 或在 tmux 里使用时，复制还会用 OSC 52 送到你面前这台机器的剪贴板。
+* **终端能力自动探测**：启动时直接询问终端是否支持真彩色和增强键盘协议，不依赖环境变量，SSH 下同样有效。设置 `ZCODE_DISABLE_TERM_PROBE=1` 可跳过，用 `ZCODE_COLOR_SUPPORT=truecolor|256|16` 可手动指定颜色。
 * **设置热重载**：修改并保存 `setting.json` 后会自动生效，无需重启。
 
 ## 配置
@@ -332,6 +333,24 @@ zcode
 
 * Wayland: `wl-clipboard`（`wl-copy` / `wl-paste`）
 * X11: `xclip` 或 `xsel`
+
+### 部分组合键没有反应
+
+* **Ghostty**：默认占用了 `Ctrl + Tab` / `Ctrl + Shift + Tab` 来切换它自己的标签页。想在 zcode 里使用，请在 Ghostty 配置中加入：
+
+  ```
+  keybind = ctrl+tab=unbind
+  keybind = ctrl+shift+tab=unbind
+  ```
+
+* **tmux**（3.5 及以上）：默认不转发 `Ctrl + Shift + F` 这类组合键，也不转发复制请求。请在 `~/.tmux.conf` 中加入：
+
+  ```tmux
+  set -s extended-keys on
+  set -s extended-keys-format csi-u
+  set -s set-clipboard on
+  set -as terminal-features 'xterm*:extkeys:clipboard'
+  ```
 
 ### LSP server 找不到
 

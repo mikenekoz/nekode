@@ -141,6 +141,21 @@ impl Key {
         Self { code, modifiers }
     }
 
+    /// 同一个按键在不同终端协议下写法不一，统一成绑定表使用的写法：大写字母记作
+    /// Shift + 小写；`Shift+Tab` 记作 `BackTab`，再带其他修饰键则记作 `Tab` + 修饰键。
+    pub fn normalized(self) -> Self {
+        let shifted = self.modifiers | KeyModifiers::SHIFT;
+        match self.code {
+            KeyCode::Char(ch) if ch.is_ascii_uppercase() => {
+                Self::new(KeyCode::Char(ch.to_ascii_lowercase()), shifted)
+            }
+            KeyCode::Tab if self.modifiers == KeyModifiers::SHIFT => Self::simple(KeyCode::BackTab),
+            KeyCode::BackTab if shifted == KeyModifiers::SHIFT => Self::simple(KeyCode::BackTab),
+            KeyCode::BackTab => Self::new(KeyCode::Tab, shifted),
+            _ => self,
+        }
+    }
+
     pub fn simple(code: KeyCode) -> Self {
         Self::new(code, KeyModifiers::NONE)
     }
@@ -164,17 +179,7 @@ impl Key {
 
 impl From<KeyEvent> for Key {
     fn from(event: KeyEvent) -> Self {
-        let mut code = event.code;
-        let mut modifiers = event.modifiers;
-
-        if let KeyCode::Char(ch) = code {
-            if ch.is_ascii_uppercase() {
-                code = KeyCode::Char(ch.to_ascii_lowercase());
-                modifiers |= KeyModifiers::SHIFT;
-            }
-        }
-
-        Self::new(code, modifiers)
+        Self::new(event.code, event.modifiers).normalized()
     }
 }
 

@@ -6,7 +6,7 @@ use crate::core::Command;
 use crate::kernel::lsp_registry;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::KeybindingContext;
-use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget};
+use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, OverlayKind};
 use crate::tui::view::EventResult;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -16,6 +16,16 @@ use std::time::Instant;
 pub(super) struct LspEditContext {
     pub pane: usize,
     pub path: PathBuf,
+}
+
+/// 粘贴到单行输入框的内容：第一个非空行，去掉控制字符。
+fn single_line_paste(text: &str) -> String {
+    text.split(['\r', '\n'])
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect()
 }
 
 impl Workbench {
@@ -46,13 +56,32 @@ impl Workbench {
 
     pub(in super::super) fn handle_paste(&mut self, text: &str) -> EventResult {
         let _scope = perf::scope("input.paste");
+        if self.store.state().ui.context_menu.visible {
+            let _ = self.dispatch_kernel(KernelAction::ContextMenuClose);
+        }
+        // 弹窗盖在编辑器上面：粘贴给弹窗里的输入框，绝不能漏进下面的文件。
+        if self.store.state().ui.input_dialog.visible {
+            for ch in single_line_paste(text).chars() {
+                let _ = self.dispatch_kernel(KernelAction::InputDialogAppend(ch));
+            }
+            return EventResult::Consumed;
+        }
+        if self.store.state().ui.confirm_dialog.visible {
+            return EventResult::Consumed;
+        }
+
         let context = self.keybinding_context();
         match context {
             KeybindingContext::Editor => {
+                if self.store.state().ui.completion.visible {
+                    let _ = self.dispatch_kernel(KernelAction::CompletionClose);
+                    self.reset_completion_doc_state();
+                }
                 let pane = self.store.state().ui.editor_layout.active_pane;
                 let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::InsertText {
                     pane,
-                    text: text.to_string(),
+                    // 不少终端在粘贴内容里用 `\r` 表示换行。
+                    text: text.replace("\r\n", "\n").replace('\r', "\n"),
                 }));
                 let refresh = Command::Paste;
                 self.maybe_schedule_inlay_hints_debounce(&refresh);
@@ -61,7 +90,7 @@ impl Workbench {
             }
             KeybindingContext::EditorSearchBar => {
                 let pane = self.store.state().ui.editor_layout.active_pane;
-                for ch in text.chars() {
+                for ch in single_line_paste(text).chars() {
                     let _ =
                         self.dispatch_kernel(KernelAction::Editor(EditorAction::SearchBarAppend {
                             pane,
@@ -71,9 +100,18 @@ impl Workbench {
                 EventResult::Consumed
             }
             KeybindingContext::CommandLine => {
-                for ch in text.chars() {
+                for ch in single_line_paste(text).chars() {
                     let _ = self.dispatch_kernel(KernelAction::CommandLineAppend(ch));
                 }
+                EventResult::Consumed
+            }
+            KeybindingContext::Overlay
+                if self.store.state().ui.overlay.active == Some(OverlayKind::Search) =>
+            {
+                for ch in single_line_paste(text).chars() {
+                    let _ = self.dispatch_kernel(KernelAction::SearchAppend(ch));
+                }
+                let _ = self.dispatch_kernel(KernelAction::RunCommand(Command::GlobalSearchStart));
                 EventResult::Consumed
             }
             _ => EventResult::Ignored,
@@ -106,7 +144,13 @@ impl Workbench {
             .map(|svc| svc.set_text(text));
 
         match set_result {
-            Some(Ok(())) => {}
+            Some(Ok(())) => {
+                if crate::tui::osc52::Osc52Env::detect().clipboard_may_be_remote() {
+                    if let Err(err) = crate::tui::osc52::copy_to_clipboard(text) {
+                        self.push_log_line(format!("[clipboard:osc52] {err}"));
+                    }
+                }
+            }
             Some(Err(err)) => {
                 self.maybe_warn_clipboard_unavailable();
 

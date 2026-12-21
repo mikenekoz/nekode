@@ -56,7 +56,14 @@ impl KeybindingService {
         }
     }
 
+    /// 查找按键对应的命令。没有绑定时再按传统终端编码下的等价键查一次，见
+    /// [`legacy_equivalent`]。
     pub fn resolve(&self, context: KeybindingContext, key: &Key) -> Option<&Command> {
+        self.lookup(context, key)
+            .or_else(|| self.lookup(context, &legacy_equivalent(key)?))
+    }
+
+    fn lookup(&self, context: KeybindingContext, key: &Key) -> Option<&Command> {
         match context {
             KeybindingContext::Global => self.global.get(key),
             KeybindingContext::Editor => self.editor.get(key).or_else(|| self.global.get(key)),
@@ -105,6 +112,21 @@ impl KeybindingService {
             KeybindingContext::Overlay => &mut self.overlay,
         }
     }
+}
+
+/// 传统终端编码里和 `key` 发送同样字节的键。
+///
+/// 新键盘协议能把它们区分开，但用户的手感来自旧编码：`Shift+Enter` 仍应换行，`Ctrl+[`
+/// 仍应等于 Esc。
+fn legacy_equivalent(key: &Key) -> Option<Key> {
+    let code = match key.code {
+        KeyCode::Enter | KeyCode::Backspace | KeyCode::Esc if !key.modifiers.is_empty() => key.code,
+        KeyCode::Char('[') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Esc,
+        KeyCode::Char('i') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Tab,
+        KeyCode::Char('m') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Enter,
+        _ => return None,
+    };
+    Some(Key::simple(code))
 }
 
 impl Default for KeybindingService {

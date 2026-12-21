@@ -1,5 +1,5 @@
 use super::Workbench;
-use crate::core::event::{InputEvent, MouseEventKind};
+use crate::core::event::{InputEvent, KeyEventKind, MouseEventKind};
 use crate::kernel::Action as KernelAction;
 use crate::tui::view::EventResult;
 use crate::ui::core::id::IdPath;
@@ -44,6 +44,11 @@ fn dispatch_by_target(
 }
 
 pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
+    // 所有按键处理都只关心按下；放行松开事件会让每个键生效两次。
+    if matches!(event, InputEvent::Key(key) if key.kind == KeyEventKind::Release) {
+        return EventResult::Ignored;
+    }
+
     // Intercept mouse events within the hover popup before any other processing.
     // This prevents record_user_input from clearing the hover state.
     if let InputEvent::Mouse(me) = event {

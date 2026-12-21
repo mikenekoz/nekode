@@ -17,6 +17,7 @@ use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::view::{EventResult, View};
 use zcode::tui::{self, terminal_guard::TerminationSignal};
 use zcode::ui::backend::terminal::RatatuiTerminal;
+use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColorSupport};
 
 #[derive(Debug)]
 struct StartupPaths {
@@ -92,6 +93,17 @@ fn main() -> io::Result<()> {
         let _ = term_tx;
     }
 
+    let capabilities = if env_truthy("ZCODE_DISABLE_TERM_PROBE") {
+        Default::default()
+    } else {
+        tui::probe::probe_terminal()
+    };
+    let keyboard = tui::probe::select_keyboard_protocol(&capabilities);
+    tracing::info!(?capabilities, ?keyboard, "terminal capabilities");
+    if let Err(e) = guard.enable_keyboard(keyboard) {
+        tracing::warn!(error = ?e, "keyboard protocol setup failed");
+    }
+
     let mut terminal = RatatuiTerminal::new(io::stdout())
         .inspect_err(|e| tracing::error!(error = ?e, "terminal init failed"))?;
     let result = run_app(
@@ -99,6 +111,7 @@ fn main() -> io::Result<()> {
         startup.root.as_path(),
         startup.open_file,
         &term_rx,
+        resolve_terminal_color_support(capabilities.true_color),
     );
     drop(terminal);
     let _ = restorer
@@ -133,9 +146,11 @@ fn env_truthy(key: &str) -> bool {
 fn restart_workbench(
     root: &Path,
     wakeup_tx: &WakeupSender,
+    color_support: TerminalColorSupport,
 ) -> io::Result<(Workbench, mpsc::Receiver<AppMessage>)> {
     let (tx, rx) = mpsc::channel();
-    let workbench = Workbench::new(root, AsyncRuntime::new(tx)?, Some(wakeup_tx.clone()))?;
+    let mut workbench = Workbench::new(root, AsyncRuntime::new(tx)?, Some(wakeup_tx.clone()))?;
+    workbench.set_color_support(color_support);
     Ok((workbench, rx))
 }
 
@@ -144,10 +159,12 @@ fn run_app(
     path: &Path,
     startup_file: Option<PathBuf>,
     term_rx: &mpsc::Receiver<TerminationSignal>,
+    color_support: TerminalColorSupport,
 ) -> io::Result<()> {
     let mut root_path = path.to_path_buf();
     let (wakeup_tx, wakeup_rx) = zcode::core::wakeup::wakeup_pipe()?;
-    let (mut workbench, mut rx) = restart_workbench(root_path.as_path(), &wakeup_tx)?;
+    let (mut workbench, mut rx) =
+        restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
     if let Some(path) = startup_file {
         workbench.runtime().load_file(path);
     }
@@ -185,7 +202,7 @@ fn run_app(
                     EventResult::Restart { path, hard } => {
                         root_path = path;
                         let (new_workbench, new_rx) =
-                            restart_workbench(root_path.as_path(), &wakeup_tx)?;
+                            restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
                         workbench = new_workbench;
                         rx = new_rx;
                         dirty = true;
@@ -214,7 +231,8 @@ fn run_app(
             dirty = true;
             if let Some((path, hard)) = workbench.take_pending_restart() {
                 root_path = path;
-                let (new_workbench, new_rx) = restart_workbench(root_path.as_path(), &wakeup_tx)?;
+                let (new_workbench, new_rx) =
+                    restart_workbench(root_path.as_path(), &wakeup_tx, color_support)?;
                 workbench = new_workbench;
                 rx = new_rx;
                 dirty = true;

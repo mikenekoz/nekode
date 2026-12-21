@@ -34,13 +34,23 @@ impl std::error::Error for Osc52Error {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Osc52Env {
     pub is_tmux: bool,
+    pub is_ssh: bool,
 }
 
 impl Osc52Env {
     pub fn detect() -> Self {
         Self {
             is_tmux: std::env::var_os("TMUX").is_some(),
+            is_ssh: ["SSH_TTY", "SSH_CONNECTION"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some()),
         }
+    }
+
+    /// 本机剪贴板是否可能不是用户面前的那一个：SSH 登录时写到的是远端机器的剪贴板；
+    /// tmux 会话可能是在本机建立、再从别处连上来的，环境变量看不出来。
+    pub fn clipboard_may_be_remote(self) -> bool {
+        self.is_ssh || self.is_tmux
     }
 }
 
@@ -51,11 +61,13 @@ pub fn build_sequence(text: &str, env: Osc52Env) -> Result<String, Osc52Error> {
     }
 
     let b64 = base64_encode(bytes);
+    let mut seq = format!("{OSC52_PREFIX}{b64}{OSC52_SUFFIX_BEL}");
     if env.is_tmux {
-        Ok(format!("{TMUX_PREFIX}{b64}{TMUX_SUFFIX}"))
-    } else {
-        Ok(format!("{OSC52_PREFIX}{b64}{OSC52_SUFFIX_BEL}"))
+        // 直发需要 `set-clipboard on`，透传需要 `allow-passthrough on`，两者默认都关；
+        // 都发一遍，用户开了哪个都能用。
+        seq.push_str(&format!("{TMUX_PREFIX}{b64}{TMUX_SUFFIX}"));
     }
+    Ok(seq)
 }
 
 pub fn write_sequence<W: Write>(mut w: W, text: &str, env: Osc52Env) -> Result<(), Osc52Error> {

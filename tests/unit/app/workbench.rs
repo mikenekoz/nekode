@@ -2668,3 +2668,77 @@ fn click_cursor_alignment_tab_splits_symmetrically() {
         "Tab 右半应落到终点（光标偏右），实际 {first_tab:?}"
     );
 }
+
+fn paste(workbench: &mut Workbench, text: &str) {
+    let _ = workbench.handle_input(&InputEvent::Paste(text.to_string()));
+}
+
+/// 打开一个内容为 `content` 的文件并返回 workbench；`TempDir` 一并返回以保持目录存活。
+fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, content).unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let _ = workbench.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path,
+        content: content.to_string(),
+    }));
+    (dir, workbench)
+}
+
+fn active_text(workbench: &Workbench) -> String {
+    let pane = workbench.store.state().editor.pane(0).unwrap();
+    pane.active_tab().unwrap().buffer.text()
+}
+
+#[test]
+fn paste_is_one_verbatim_edit_with_unix_newlines() {
+    let (_dir, mut workbench) = workbench_with_file("end");
+    paste(&mut workbench, "if (a) {\r\n    b(\"x\");\r}\r\n");
+    assert_eq!(
+        active_text(&workbench),
+        "if (a) {\n    b(\"x\");\n}\nend",
+        "不能触发自动缩进或括号、引号补全"
+    );
+
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::Undo));
+    assert_eq!(active_text(&workbench), "end", "一次撤销就回到粘贴前");
+}
+
+#[test]
+fn paste_goes_to_the_dialog_not_the_file_behind_it() {
+    let (_dir, mut workbench) = workbench_with_file("untouched");
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerNewFile));
+    assert!(workbench.store.state().ui.input_dialog.visible);
+
+    paste(&mut workbench, "new_name.rs\r\nsecond line");
+
+    assert_eq!(workbench.store.state().ui.input_dialog.value, "new_name.rs");
+    assert!(workbench.store.state().ui.input_dialog.visible);
+    assert_eq!(active_text(&workbench), "untouched");
+}
+
+#[test]
+fn paste_into_command_line_keeps_first_line_and_does_not_run_it() {
+    let (_dir, mut workbench) = workbench_with_file("");
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenCommandLine));
+    paste(&mut workbench, "\ndiagnostics\x1b\nquit\n");
+    let line = &workbench.store.state().ui.command_line;
+    assert!(line.active);
+    assert_eq!(line.input, "diagnostics");
+}
+
+#[test]
+fn key_release_events_do_nothing() {
+    let (_dir, mut workbench) = workbench_with_file("");
+    for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
+            code: KeyCode::Char('a'),
+            modifiers: KeyModifiers::NONE,
+            kind,
+        }));
+    }
+    assert_eq!(active_text(&workbench), "a");
+}

@@ -19,7 +19,7 @@ use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, Store};
 use crate::models::build_file_tree;
 use crate::tui::view::{EventResult, View};
 use crate::ui::backend::Backend;
-use crate::ui::core::color_support::detect_terminal_color_support;
+use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColorSupport};
 use crate::ui::core::geom::Rect;
 use crate::views::doc::RenderCache as DocRenderCache;
 use crate::views::ExplorerView;
@@ -600,6 +600,11 @@ impl Workbench {
             path,
             content,
         }));
+    }
+
+    /// 按终端的实际色彩能力重新派生配色；`new` 只能根据环境变量猜。
+    pub fn set_color_support(&mut self, support: TerminalColorSupport) {
+        self.theme = ThemeState::new(support);
     }
 
     pub fn runtime(&self) -> &AsyncRuntime {

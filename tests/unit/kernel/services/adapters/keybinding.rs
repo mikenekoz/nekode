@@ -51,3 +51,35 @@ fn searchbar_overrides_backspace() {
         Some(&Command::EditorSearchBarBackspace)
     );
 }
+
+#[test]
+fn modified_enter_and_backspace_keep_their_legacy_meaning_when_unbound() {
+    let service = KeybindingService::new();
+    let resolve = |context, key: Key| service.resolve(context, &key).cloned();
+    let editor = KeybindingContext::Editor;
+
+    assert_eq!(
+        resolve(editor, Key::shift(KeyCode::Enter)),
+        Some(Command::InsertNewline)
+    );
+    assert_eq!(
+        resolve(editor, Key::shift(KeyCode::Backspace)),
+        Some(Command::DeleteBackward)
+    );
+    assert_eq!(
+        resolve(editor, Key::ctrl(KeyCode::Char('['))),
+        Some(Command::Escape)
+    );
+    // 显式绑定优先于等价键。
+    assert_eq!(
+        resolve(editor, Key::alt(KeyCode::Enter)),
+        Some(Command::LspCodeAction)
+    );
+    assert_eq!(
+        resolve(
+            KeybindingContext::EditorSearchBar,
+            Key::shift(KeyCode::Enter)
+        ),
+        Some(Command::FindPrev)
+    );
+}

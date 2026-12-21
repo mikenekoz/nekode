@@ -1,0 +1,114 @@
+use super::*;
+use ratatui::{TerminalOptions, Viewport};
+
+/// 记录每一次底层 write，用来断言“一帧只写一次”。
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<Vec<u8>>>>);
+
+impl Recorder {
+    fn writes(&self) -> Vec<Vec<u8>> {
+        self.0.borrow().clone()
+    }
+}
+
+impl Write for Recorder {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().push(buf.to_vec());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 固定视口，不查询真实终端尺寸，测试环境没有 tty 也能跑。
+fn terminal(recorder: &Recorder) -> RatatuiTerminal {
+    let sink = FrameSink::new(Box::new(recorder.clone()));
+    let terminal = Terminal::with_options(
+        CrosstermBackend::new(sink.clone()),
+        TerminalOptions {
+            viewport: Viewport::Fixed(RRect::new(0, 0, 20, 3)),
+        },
+    )
+    .unwrap();
+    RatatuiTerminal { terminal, sink }
+}
+
+fn text(x: u16, y: u16, text: &str) -> PaintCmd {
+    PaintCmd::Text {
+        pos: Pos::new(x, y),
+        text: text.into(),
+        style: Style::default(),
+        clip: None,
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn frame_reaches_terminal_as_one_synchronized_write() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    let before = recorder.writes().len();
+
+    term.draw(|backend, area| {
+        backend.draw(area, &[text(0, 0, "hello"), text(0, 2, "world")]);
+        backend.set_cursor(Some(Pos::new(3, 1)));
+    })
+    .unwrap();
+
+    let writes = recorder.writes();
+    assert_eq!(writes.len(), before + 1);
+    let frame = writes.last().unwrap();
+    assert!(frame.starts_with(BEGIN_SYNC));
+    assert!(frame.ends_with(END_SYNC));
+    assert!(contains(frame, b"hello"));
+    assert!(contains(frame, b"world"));
+}
+
+#[test]
+fn writes_outside_a_frame_are_not_held_back() {
+    let recorder = Recorder::default();
+    let mut sink = FrameSink::new(Box::new(recorder.clone()));
+    sink.write_all(b"now").unwrap();
+    sink.flush().unwrap();
+    assert_eq!(recorder.writes(), vec![b"now".to_vec()]);
+}
+
+#[test]
+fn control_characters_never_reach_the_terminal() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    term.draw(|backend, area| {
+        backend.draw(
+            area,
+            &[text(0, 0, "a\x1b]2;x\x07b"), text(0, 1, "c\u{9b}d\r\n")],
+        );
+    })
+    .unwrap();
+
+    let frame = recorder.writes().concat();
+    assert!(!contains(&frame, b"\x1b]2;"));
+    assert!(!frame.contains(&0x07));
+    assert!(!contains(&frame, "\u{9b}".as_bytes()));
+    assert!(contains(&frame, "a\u{241b}]2;x\u{2407}b".as_bytes()));
+    assert!(contains(&frame, "c\u{fffd}d".as_bytes()));
+}
+
+#[test]
+fn wide_and_combining_graphemes_keep_their_columns() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    let mut symbols = Vec::new();
+    term.terminal
+        .draw(|frame| {
+            let buf = frame.buffer_mut();
+            draw_text(buf, Pos::new(0, 0), "中e\u{301}x", Style::default(), None);
+            symbols = (0..4).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        })
+        .unwrap();
+    assert_eq!(symbols, ["中", " ", "e\u{301}", "x"]);
+}

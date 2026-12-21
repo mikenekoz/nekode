@@ -16,6 +16,11 @@ impl TerminalOps for MockOps {
         self.calls.lock().unwrap().push("restore");
         Ok(())
     }
+
+    fn enable_keyboard(&self, _protocol: KeyboardProtocol) -> std::io::Result<()> {
+        self.calls.lock().unwrap().push("keyboard");
+        Ok(())
+    }
 }
 
 #[test]

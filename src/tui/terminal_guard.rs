@@ -1,20 +1,59 @@
-use std::io;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub trait TerminalOps: Send + Sync + 'static {
     fn setup(&self) -> io::Result<()>;
     fn restore(&self) -> io::Result<()>;
+    fn enable_keyboard(&self, protocol: KeyboardProtocol) -> io::Result<()>;
+}
+
+/// 按键上报方式。传统编码分不清 `Ctrl+Shift+F` 与 `Ctrl+F`，另两种可以。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardProtocol {
+    #[default]
+    Legacy,
+    /// kitty 键盘协议，只开第 1 级（消歧义）：普通文字与输入法照旧，也不上报按键松开。
+    Kitty,
+    /// xterm modifyOtherKeys，tmux 只认这种。
+    ModifyOtherKeys,
+}
+
+impl KeyboardProtocol {
+    fn enable_sequence(self) -> &'static str {
+        match self {
+            Self::Legacy => "",
+            Self::Kitty => "\x1b[>1u",
+            Self::ModifyOtherKeys => "\x1b[>4;2m",
+        }
+    }
+
+    fn disable_sequence(self) -> &'static str {
+        match self {
+            Self::Legacy => "",
+            Self::Kitty => "\x1b[<1u",
+            Self::ModifyOtherKeys => "\x1b[>4;0m",
+        }
+    }
 }
 
 #[derive(Debug, Default)]
-pub struct CrosstermTerminalOps;
+pub struct CrosstermTerminalOps {
+    keyboard: Mutex<KeyboardProtocol>,
+}
+
+impl CrosstermTerminalOps {
+    fn swap_keyboard(&self, protocol: KeyboardProtocol) -> KeyboardProtocol {
+        let mut current = self.keyboard.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut current, protocol)
+    }
+}
 
 impl TerminalOps for CrosstermTerminalOps {
     fn setup(&self) -> io::Result<()> {
         use crossterm::{
             cursor,
-            event::EnableMouseCapture,
+            event::{EnableBracketedPaste, EnableMouseCapture},
             execute,
             terminal::{enable_raw_mode, EnterAlternateScreen},
         };
@@ -24,6 +63,7 @@ impl TerminalOps for CrosstermTerminalOps {
             io::stdout(),
             EnterAlternateScreen,
             EnableMouseCapture,
+            EnableBracketedPaste,
             cursor::SetCursorStyle::BlinkingBar
         )?;
         Ok(())
@@ -32,9 +72,10 @@ impl TerminalOps for CrosstermTerminalOps {
     fn restore(&self) -> io::Result<()> {
         use crossterm::{
             cursor,
-            event::DisableMouseCapture,
+            event::{DisableBracketedPaste, DisableMouseCapture},
             execute,
-            terminal::{disable_raw_mode, LeaveAlternateScreen},
+            style::Print,
+            terminal::{disable_raw_mode, EndSynchronizedUpdate, LeaveAlternateScreen},
         };
 
         // Best-effort restore: try all steps even if one fails.
@@ -43,8 +84,13 @@ impl TerminalOps for CrosstermTerminalOps {
         if let Err(err) = disable_raw_mode() {
             first_err.get_or_insert(err);
         }
+        // 键盘协议的状态按屏幕保存，必须在离开备用屏幕之前撤销。
+        let keyboard = self.swap_keyboard(KeyboardProtocol::Legacy);
         if let Err(err) = execute!(
             io::stdout(),
+            EndSynchronizedUpdate,
+            Print(keyboard.disable_sequence()),
+            DisableBracketedPaste,
             LeaveAlternateScreen,
             DisableMouseCapture,
             cursor::SetCursorStyle::DefaultUserShape
@@ -56,6 +102,13 @@ impl TerminalOps for CrosstermTerminalOps {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    fn enable_keyboard(&self, protocol: KeyboardProtocol) -> io::Result<()> {
+        self.swap_keyboard(protocol);
+        let mut stdout = io::stdout();
+        stdout.write_all(protocol.enable_sequence().as_bytes())?;
+        stdout.flush()
     }
 }
 
@@ -80,7 +133,7 @@ pub struct TerminalGuard {
 
 impl TerminalGuard {
     pub fn new() -> io::Result<Self> {
-        Self::with_ops(Arc::new(CrosstermTerminalOps))
+        Self::with_ops(Arc::new(CrosstermTerminalOps::default()))
     }
 
     pub fn with_ops(ops: Arc<dyn TerminalOps>) -> io::Result<Self> {
@@ -91,6 +144,10 @@ impl TerminalGuard {
                 ops,
             },
         })
+    }
+
+    pub fn enable_keyboard(&self, protocol: KeyboardProtocol) -> io::Result<()> {
+        self.restorer.ops.enable_keyboard(protocol)
     }
 
     pub fn restorer(&self) -> TerminalRestorer {

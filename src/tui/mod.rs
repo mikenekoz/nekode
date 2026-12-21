@@ -5,5 +5,7 @@
 
 pub mod crossterm;
 pub mod osc52;
+#[cfg(unix)]
+pub mod probe;
 pub mod terminal_guard;
 pub mod view;

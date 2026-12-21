@@ -89,3 +89,27 @@ fn falls_back_to_ansi256_from_term() {
         TerminalColorSupport::Ansi256
     );
 }
+
+#[test]
+fn terminal_answer_upgrades_env_guess_but_not_explicit_override() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let _restore = EnvRestore::capture();
+
+    std::env::remove_var("ZCODE_COLOR_SUPPORT");
+    std::env::remove_var("COLORTERM");
+    std::env::set_var("TERM", "xterm-256color");
+    assert_eq!(
+        resolve_terminal_color_support(true),
+        TerminalColorSupport::TrueColor
+    );
+    assert_eq!(
+        resolve_terminal_color_support(false),
+        TerminalColorSupport::Ansi256
+    );
+
+    std::env::set_var("ZCODE_COLOR_SUPPORT", "16");
+    assert_eq!(
+        resolve_terminal_color_support(true),
+        TerminalColorSupport::Ansi16
+    );
+}
