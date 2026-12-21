@@ -1,10 +1,11 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
 use super::super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
+use crate::core::Command;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::Action as KernelAction;
 use crate::models::NodeId;
-use crate::tui::view::EventResult;
 use crate::ui::core::input::{DragPayload, UiEvent};
 use crate::ui::core::runtime::UiRuntimeOutput;
 use crate::ui::core::tree::NodeKind;
@@ -93,7 +94,7 @@ impl Workbench {
                             let node_id = NodeId::from_raw(node_id);
 
                             match intent {
-                                DropIntent::ExplorerToEditorArea { pane } => {
+                                DropIntent::ExplorerToEditorArea { .. } => {
                                     let Some((path, is_dir)) =
                                         self.store.state().explorer.path_and_kind_for(node_id)
                                     else {
@@ -103,10 +104,9 @@ impl Workbench {
                                         continue;
                                     }
 
-                                    let _ =
-                                        self.dispatch_kernel(KernelAction::EditorSetActivePane {
-                                            pane,
-                                        });
+                                    let _ = self.dispatch_kernel(KernelAction::RunCommand(
+                                        Command::FocusEditor,
+                                    ));
                                     let _ = self.dispatch_kernel(KernelAction::OpenPath(path));
                                     handled = true;
                                 }

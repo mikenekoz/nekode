@@ -1,5 +1,6 @@
 use crate::core::Command;
 use crate::kernel::editor::ReloadCause;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 use crate::kernel::services::ports::{LspCompletionItem, LspPositionEncoding};
@@ -38,8 +39,10 @@ pub use intel::completion_rank::CompletionRanker;
 
 #[cfg(test)]
 use intel::lsp::lsp_range_for_full_lines;
-use intel::lsp::{lsp_position_encoding, lsp_position_to_byte_offset};
+use intel::lsp::{lsp_position_encoding_for_path, lsp_position_to_byte_offset};
+use util::find_open_tab;
 
+use super::state::{EditorTarget, PendingEditorNavigation};
 #[cfg(test)]
 use super::InputDialogKind;
 use super::{Action, AppState, EditorAction, Effect, FocusTarget, OverlayKind};
@@ -48,16 +51,35 @@ use crate::kernel::language::{
     CompletionResolveState,
 };
 
+/// 一次派发的结果：要执行的副作用，以及状态有没有变。
 pub struct DispatchResult {
     pub effects: Vec<Effect>,
     pub state_changed: bool,
+}
+
+impl DispatchResult {
+    /// 没有副作用，只说明状态有没有变。
+    fn changed(state_changed: bool) -> Self {
+        Self {
+            effects: Vec::new(),
+            state_changed,
+        }
+    }
+}
+
+impl From<(bool, Vec<Effect>)> for DispatchResult {
+    fn from((state_changed, effects): (bool, Vec<Effect>)) -> Self {
+        Self {
+            effects,
+            state_changed,
+        }
+    }
 }
 
 fn perf_action_label(action: &Action) -> &'static str {
     match action {
         Action::RunCommand(_) => "kernel.action.run_command",
         Action::Editor(_) => "kernel.action.editor",
-        Action::Tick => "kernel.action.tick",
         Action::LspCompletion { .. } => "kernel.action.lsp_completion",
         Action::LspCompletionResolved { .. } => "kernel.action.lsp_completion_resolved",
         Action::LspInlayHints { .. } => "kernel.action.lsp_inlay_hints",
@@ -133,11 +155,10 @@ impl Store {
         }
     }
 
-    pub fn new_with_ranker(state: AppState, completion_ranker: CompletionRanker) -> Self {
-        Self {
-            state,
-            completion_ranker,
-        }
+    /// 用上次保存的补全排序记录。
+    pub fn with_completion_ranker(mut self, ranker: CompletionRanker) -> Self {
+        self.completion_ranker = ranker;
+        self
     }
 
     /// 打开居中浮层并聚焦它，返回是否发生变化。所有 LSP 列表 / 诊断 / 搜索结果
@@ -149,6 +170,75 @@ impl Store {
             changed = true;
         }
         changed
+    }
+
+    fn open_file(&mut self, pane: usize, path: PathBuf, content: String) -> DispatchResult {
+        let mut result: DispatchResult = self
+            .state
+            .editor
+            .dispatch_action(EditorAction::OpenFile {
+                pane,
+                path: path.clone(),
+                content,
+            })
+            .into();
+
+        let waiting = &mut self.state.ui.pending_editor_nav;
+        if let Some(nav) = waiting.take_if(|nav| nav.pane == pane && nav.path == path) {
+            let (changed, effects) = self.goto(pane, &path, nav.target);
+            result.state_changed |= changed;
+            result.effects.extend(effects);
+        }
+
+        self.show_known_problems(&path);
+        self.schedule_lsp_requests_for_opened_file(pane, &path, &mut result.effects);
+        result
+    }
+
+    /// 切到这个文件的某个位置；还没打开就先加载，内容到了再跳。
+    fn open_location(&mut self, path: PathBuf, target: EditorTarget) -> DispatchResult {
+        let pane = self.state.ui.editor_layout.active_pane;
+        let focus_changed = self.state.ui.focus != FocusTarget::Editor;
+        self.state.ui.focus = FocusTarget::Editor;
+
+        let Some((pane, index)) = find_open_tab(&self.state.editor, pane, &path) else {
+            self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
+                pane,
+                path: path.clone(),
+                target,
+            });
+            return DispatchResult {
+                effects: vec![Effect::LoadFile(path)],
+                state_changed: true,
+            };
+        };
+
+        let mut result: DispatchResult = self
+            .state
+            .editor
+            .dispatch_action(EditorAction::SetActiveTab { pane, index })
+            .into();
+        let (changed, effects) = self.goto(pane, &path, target);
+        result.state_changed |= changed || focus_changed;
+        result.effects.extend(effects);
+        result
+    }
+
+    /// 把当前标签页（就是 `path`）的光标移到目标处。
+    fn goto(&mut self, pane: usize, path: &Path, target: EditorTarget) -> (bool, Vec<Effect>) {
+        let byte_offset = match target {
+            EditorTarget::ByteOffset(offset) => offset,
+            EditorTarget::Lsp { line, column } => {
+                let encoding = lsp_position_encoding_for_path(&self.state, path);
+                let tab = self.state.editor.pane(pane).and_then(|p| p.active_tab());
+                tab.map_or(0, |tab| {
+                    lsp_position_to_byte_offset(tab, line, column, encoding)
+                })
+            }
+        };
+        self.state
+            .editor
+            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset })
     }
 
     /// 关闭浮层，焦点回到编辑区。
@@ -371,133 +461,14 @@ impl Store {
                     false
                 };
 
-                let mut result =
-                    match editor_action {
-                        EditorAction::OpenFile {
-                            pane,
-                            path,
-                            content,
-                        } => {
-                            let opened_path = path.clone();
-                            let pending = self
-                                .state
-                                .ui
-                                .pending_editor_nav
-                                .as_ref()
-                                .filter(|p| p.pane == pane && p.path == path)
-                                .map(|p| p.target.clone());
-
-                            let (mut state_changed, mut effects) =
-                                self.state.editor.dispatch_action(EditorAction::OpenFile {
-                                    pane,
-                                    path,
-                                    content,
-                                });
-
-                            if let Some(target) = pending {
-                                let byte_offset = match target {
-                                    super::state::PendingEditorNavigationTarget::ByteOffset {
-                                        byte_offset,
-                                    } => byte_offset,
-                                    super::state::PendingEditorNavigationTarget::LineColumn {
-                                        line,
-                                        column,
-                                    } => self
-                                        .state
-                                        .editor
-                                        .pane(pane)
-                                        .and_then(|pane_state| pane_state.active_tab())
-                                        .map(|tab| {
-                                            lsp_position_to_byte_offset(
-                                                tab,
-                                                line,
-                                                column,
-                                                lsp_position_encoding(&self.state),
-                                            )
-                                        })
-                                        .unwrap_or(0),
-                                };
-
-                                let (changed, cmd_effects) = self.state.editor.dispatch_action(
-                                    EditorAction::GotoByteOffset { pane, byte_offset },
-                                );
-                                state_changed |= changed;
-                                effects.extend(cmd_effects);
-                                self.state.ui.pending_editor_nav = None;
-                            }
-
-                            self.show_known_problems(&opened_path);
-                            self.schedule_lsp_requests_for_opened_file(
-                                pane,
-                                &opened_path,
-                                &mut effects,
-                            );
-
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                        EditorAction::SetActiveTab { pane, index } => {
-                            let (state_changed, effects) = self
-                                .state
-                                .editor
-                                .dispatch_action(EditorAction::SetActiveTab { pane, index });
-
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                        EditorAction::Saved {
-                            pane,
-                            path,
-                            success,
-                            head,
-                        } => {
-                            let (state_changed, effects) =
-                                self.state.editor.dispatch_action(EditorAction::Saved {
-                                    pane,
-                                    path,
-                                    success,
-                                    head,
-                                });
-
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                        EditorAction::CloseTabAt { pane, index } => {
-                            let (state_changed, effects) = self
-                                .state
-                                .editor
-                                .dispatch_action(EditorAction::CloseTabAt { pane, index });
-
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                        EditorAction::CloseTabsById { pane, tab_ids } => {
-                            let (state_changed, effects) = self
-                                .state
-                                .editor
-                                .dispatch_action(EditorAction::CloseTabsById { pane, tab_ids });
-
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                        other => {
-                            let (state_changed, effects) = self.state.editor.dispatch_action(other);
-                            DispatchResult {
-                                effects,
-                                state_changed,
-                            }
-                        }
-                    };
+                let mut result = match editor_action {
+                    EditorAction::OpenFile {
+                        pane,
+                        path,
+                        content,
+                    } => self.open_file(pane, path, content),
+                    other => self.state.editor.dispatch_action(other).into(),
+                };
 
                 result.state_changed |= completion_changed;
 
@@ -514,22 +485,12 @@ impl Store {
                 effects: vec![Effect::LoadFile(path)],
                 state_changed: false,
             },
-            Action::Tick => DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            },
             Action::EditorConfigUpdated { config } => {
                 if self.state.editor.config == config {
-                    DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    }
+                    DispatchResult::changed(false)
                 } else {
                     self.state.editor.config = config;
-                    DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    }
+                    DispatchResult::changed(true)
                 }
             }
             action @ Action::InputDialogAppend(_)
@@ -538,34 +499,12 @@ impl Store {
             | action @ Action::InputDialogCursorRight
             | action @ Action::InputDialogAccept
             | action @ Action::InputDialogCancel => self.reduce_input_dialog_action(action),
-            Action::EditorSetActivePane { pane } => {
-                let completion_changed = { self.state.ui.completion.close() };
-
-                let panes = self.state.ui.editor_layout.panes.max(1);
-                let pane = pane.min(panes - 1);
-                let prev = self.state.ui.editor_layout.active_pane;
-                let prev_focus = self.state.ui.focus;
-
-                self.state.ui.editor_layout.active_pane = pane;
-                self.state.ui.focus = FocusTarget::Editor;
-
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: pane != prev
-                        || prev_focus != FocusTarget::Editor
-                        || completion_changed
-                        || self.reconcile_signature_help_visibility(),
-                }
-            }
             Action::SidebarSetWidth { width } => {
                 let width = width.max(1);
                 let prev = self.state.ui.sidebar_width;
                 let next = Some(width);
                 self.state.ui.sidebar_width = next;
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: prev != next,
-                }
+                DispatchResult::changed(prev != next)
             }
             action @ Action::ContextMenuOpen { .. }
             | action @ Action::ContextMenuClose
@@ -573,10 +512,7 @@ impl Store {
             | action @ Action::ContextMenuSetSelected { .. }
             | action @ Action::ContextMenuConfirm => self.reduce_context_menu_action(action),
             action @ Action::ExplorerSetViewHeight { .. }
-            | action @ Action::ExplorerMoveSelection { .. }
             | action @ Action::ExplorerScroll { .. }
-            | action @ Action::ExplorerActivate
-            | action @ Action::ExplorerCollapse
             | action @ Action::ExplorerClickRow { .. }
             | action @ Action::ExplorerMovePath { .. }
             | action @ Action::DirLoaded { .. }
@@ -584,44 +520,16 @@ impl Store {
             | action @ Action::ExplorerPathCreated { .. }
             | action @ Action::ExplorerPathDeleted { .. }
             | action @ Action::ExplorerPathRenamed { .. } => self.reduce_explorer_action(action),
-            action @ Action::SearchSetViewHeight { .. }
-            | action @ Action::SearchAppend(_)
+            action @ Action::SearchAppend(_)
             | action @ Action::SearchBackspace
-            | action @ Action::SearchClickRow { .. }
             | action @ Action::SearchStarted { .. }
             | action @ Action::SearchMessage(_) => self.reduce_search_action(action),
-            Action::ProblemsClickRow { row } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.problems.click_row(row),
-            },
-            Action::ProblemsSetViewHeight { height } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.problems.set_view_height(height),
-            },
-            Action::CodeActionsClickRow { row } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.code_actions.click_row(row),
-            },
-            Action::CodeActionsSetViewHeight { height } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.code_actions.set_view_height(height),
-            },
-            Action::LocationsClickRow { row } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.locations.click_row(row),
-            },
-            Action::LocationsSetViewHeight { height } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.locations.set_view_height(height),
-            },
-            Action::SymbolsClickRow { row } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.symbols.click_row(row),
-            },
-            Action::SymbolsSetViewHeight { height } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.symbols.set_view_height(height),
-            },
+            Action::ListClickRow { kind, row } => {
+                DispatchResult::changed(self.state.overlay_list_mut(kind).click_row(row))
+            }
+            Action::ListSetViewHeight { kind, height } => {
+                DispatchResult::changed(self.state.overlay_list_mut(kind).set_view_height(height))
+            }
             action @ Action::LspDiagnostics { .. }
             | action @ Action::HoverProblemsAt { .. }
             | action @ Action::LspHoverClear
@@ -639,36 +547,30 @@ impl Store {
             | action @ Action::LspCompletionResolved { .. }
             | action @ Action::LspSignatureHelp { .. }
             | action @ Action::LspApplyWorkspaceEdit { .. } => self.reduce_lsp_action(action),
-            Action::SetOutlineVisible(visible) => DispatchResult {
-                effects: Vec::new(),
-                state_changed: std::mem::replace(&mut self.state.ui.outline_visible, visible)
-                    != visible,
-            },
+            Action::SetOutlineVisible(visible) => DispatchResult::changed(
+                std::mem::replace(&mut self.state.ui.outline_visible, visible) != visible,
+            ),
             Action::LspServerPhase {
                 server,
                 root,
                 phase,
-            } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self
-                    .state
+            } => DispatchResult::changed(
+                self.state
                     .lsp
                     .server_status_mut(server, root)
                     .set_phase(phase),
-            },
+            ),
             Action::LspProgress {
                 server,
                 root,
                 token,
                 update,
-            } => DispatchResult {
-                effects: Vec::new(),
-                state_changed: self
-                    .state
+            } => DispatchResult::changed(
+                self.state
                     .lsp
                     .server_status_mut(server, root)
                     .update_task(token, update),
-            },
+            ),
             action @ Action::CompletionClose
             | action @ Action::CompletionMoveSelection { .. }
             | action @ Action::CompletionConfirm => self.reduce_completion_action(action),
@@ -681,36 +583,24 @@ impl Store {
             }
             Action::CommandLineAppend(ch) => {
                 if !self.state.ui.command_line.active {
-                    DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    }
+                    DispatchResult::changed(false)
                 } else {
                     let line = &mut self.state.ui.command_line;
                     let cursor = line.cursor.min(line.input.len());
                     line.input.insert(cursor, ch);
                     line.cursor = cursor + ch.len_utf8();
                     line.selected = 0;
-                    DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    }
+                    DispatchResult::changed(true)
                 }
             }
             Action::SetHoveredTab { pane, index } => {
                 let prev = self.state.ui.hovered_tab;
                 self.state.ui.hovered_tab = Some((pane, index));
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: prev != self.state.ui.hovered_tab,
-                }
+                DispatchResult::changed(prev != self.state.ui.hovered_tab)
             }
             Action::ClearHoveredTab => {
                 let prev = self.state.ui.hovered_tab.take();
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: prev.is_some(),
-                }
+                DispatchResult::changed(prev.is_some())
             }
             action @ Action::ShowConfirmDialog { .. }
             | action @ Action::ConfirmDialogAccept
@@ -830,8 +720,7 @@ impl Store {
             Command::HardReload => {
                 return DispatchResult {
                     effects: vec![Effect::Restart {
-                        path: self.state.workspace_root.clone(),
-                        hard: true,
+                        root: self.state.workspace_root.clone(),
                     }],
                     state_changed: false,
                 };
@@ -872,8 +761,10 @@ impl Store {
                 state_changed = self.open_overlay(OverlayKind::Search);
             }
             Command::FocusEditor => {
+                state_changed |= self.state.ui.focus != FocusTarget::Editor;
                 self.state.ui.focus = FocusTarget::Editor;
-                state_changed = true;
+                state_changed |= self.state.ui.completion.close();
+                state_changed |= self.reconcile_signature_help_visibility();
             }
             Command::OpenDiagnostics => {
                 state_changed = self.open_overlay(OverlayKind::Problems);
@@ -1029,5 +920,5 @@ impl Store {
 mod tests;
 
 #[cfg(test)]
-#[path = "../../../tests/unit/kernel/store_lsp_perf.rs"]
-mod tests_lsp_perf;
+#[path = "../../../tests/unit/kernel/store_lsp_results.rs"]
+mod tests_lsp_results;

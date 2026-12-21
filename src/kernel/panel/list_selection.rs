@@ -1,14 +1,20 @@
-//! 列表面板共享的光标选择 / 滚动机制。
+//! 浮层列表共用的选择与滚动。
 //!
-//! CodeActions / Symbols / Locations / Problems 四个面板都是「一列可上下选择、可滚动、
-//! 可点击选行」的列表，光标移动、滚动钳制、保持选中行可见等逻辑完全一致。这里把这套机制
-//! 抽成泛型 `ListSelectionState<T>`，各面板组合它，只保留自己专属的 `set_items` / `update_path`
-//! 变更检测；改一次滚动语义即对四个面板同时生效，避免四份副本漂移。
+//! 诊断、引用、符号、代码操作、搜索结果都是一列可以上下选、可以滚动、可以点的行，
+//! 差别只在条目类型。按键、滚轮和绘制通过 [`ListPanel`] 操作，不必分辨是哪一种。
 
-/// 一列可选择 / 可滚动列表的状态：持有条目、选中下标与视口滚动偏移。
-///
-/// 对 `T` 不加任何约束——元素的相等比较等专属逻辑留在各面板的 `set_items` 里
-/// （例如 `LspCodeAction` 没有 `PartialEq`，只能比标题）。
+/// 与条目类型无关的列表操作。返回 `bool` 的都表示“有没有变化”。
+pub trait ListPanel {
+    fn row_count(&self) -> usize;
+    fn selected_index(&self) -> usize;
+    fn scroll_offset(&self) -> usize;
+    fn set_view_height(&mut self, height: usize) -> bool;
+    /// 移动一行；到头后绕回另一端。
+    fn move_selection(&mut self, delta: isize) -> bool;
+    fn scroll(&mut self, delta: isize) -> bool;
+    fn click_row(&mut self, row: usize) -> bool;
+}
+
 #[derive(Debug)]
 pub struct ListSelectionState<T> {
     items: Vec<T>,
@@ -17,7 +23,7 @@ pub struct ListSelectionState<T> {
     scroll_offset: usize,
 }
 
-// 手写 Default：泛型 derive 会附加 `T: Default`，而面板的元素类型都没有 Default。
+// derive 会要求 `T: Default`，条目类型没有。
 impl<T> Default for ListSelectionState<T> {
     fn default() -> Self {
         Self {
@@ -29,24 +35,20 @@ impl<T> Default for ListSelectionState<T> {
     }
 }
 
-impl<T> ListSelectionState<T> {
-    pub fn items(&self) -> &[T] {
-        &self.items
+impl<T> ListPanel for ListSelectionState<T> {
+    fn row_count(&self) -> usize {
+        self.items.len()
     }
 
-    pub fn selected_index(&self) -> usize {
+    fn selected_index(&self) -> usize {
         self.selected_index
     }
 
-    pub fn scroll_offset(&self) -> usize {
+    fn scroll_offset(&self) -> usize {
         self.scroll_offset
     }
 
-    pub fn selected(&self) -> Option<&T> {
-        self.items.get(self.selected_index)
-    }
-
-    pub fn set_view_height(&mut self, height: usize) -> bool {
+    fn set_view_height(&mut self, height: usize) -> bool {
         let height = height.max(1);
         if self.view_height == height {
             return false;
@@ -56,60 +58,42 @@ impl<T> ListSelectionState<T> {
         true
     }
 
-    pub fn move_selection(&mut self, delta: isize) -> bool {
-        if self.items.is_empty() || delta == 0 {
+    fn move_selection(&mut self, delta: isize) -> bool {
+        let Some(last) = self.items.len().checked_sub(1) else {
             return false;
-        }
-
-        let prev = self.selected_index;
-        let len = self.items.len();
-
-        // 在首/尾环绕：向上越过顶端跳到末行，向下越过末行回到首行。
-        if delta < 0 {
-            if self.selected_index > 0 {
-                self.selected_index -= 1;
-            } else {
-                self.selected_index = len - 1;
-            }
-        } else if self.selected_index + 1 < len {
-            self.selected_index += 1;
-        } else {
-            self.selected_index = 0;
-        }
-
-        self.keep_row_visible(self.selected_index);
-        self.selected_index != prev
+        };
+        let row = match delta {
+            0 => return false,
+            d if d < 0 => self.selected_index.checked_sub(1).unwrap_or(last),
+            _ if self.selected_index < last => self.selected_index + 1,
+            _ => 0,
+        };
+        self.select(row)
     }
 
-    pub fn scroll(&mut self, delta: isize) -> bool {
-        if self.items.is_empty() || delta == 0 {
-            return false;
-        }
-
-        let max_scroll = self.items.len().saturating_sub(self.view_height.max(1));
-        let prev = self.scroll_offset;
-        if delta > 0 {
-            self.scroll_offset = (self.scroll_offset + delta as usize).min(max_scroll);
-        } else {
-            self.scroll_offset = self.scroll_offset.saturating_sub((-delta) as usize);
-        }
-        self.scroll_offset != prev
+    fn scroll(&mut self, delta: isize) -> bool {
+        let before = self.scroll_offset;
+        self.scroll_offset = before.saturating_add_signed(delta);
+        self.clamp_scroll();
+        self.scroll_offset != before
     }
 
-    pub fn click_row(&mut self, row: usize) -> bool {
-        if row >= self.items.len() {
-            return false;
-        }
-        if self.selected_index == row {
-            return false;
-        }
-        self.selected_index = row;
-        self.keep_row_visible(self.selected_index);
-        true
+    fn click_row(&mut self, row: usize) -> bool {
+        row < self.items.len() && self.select(row)
+    }
+}
+
+impl<T> ListSelectionState<T> {
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    pub fn selected(&self) -> Option<&T> {
+        self.items.get(self.selected_index)
     }
 
     pub fn clear(&mut self) -> bool {
-        if self.items.is_empty() && self.selected_index == 0 && self.scroll_offset == 0 {
+        if self.items.is_empty() {
             return false;
         }
         self.items.clear();
@@ -118,49 +102,38 @@ impl<T> ListSelectionState<T> {
         true
     }
 
-    /// 整列替换条目后重新钳制选中/滚动（简单面板的 `set_items` 末段）。
-    pub(crate) fn replace_items(&mut self, items: Vec<T>) {
-        self.items = items;
-        self.clamp_after_items_changed();
-    }
-
-    /// 直接可变借用底层条目，供 Problems 的增量 `splice` 使用。
-    /// 调用方改完条目后必须调用 [`Self::clamp_after_items_changed`] 收尾。
-    pub(crate) fn items_mut(&mut self) -> &mut Vec<T> {
-        &mut self.items
-    }
-
-    /// 条目结构变更后把选中下标与滚动偏移钳回合法范围。
-    pub(crate) fn clamp_after_items_changed(&mut self) {
-        self.clamp_selection();
+    /// 选中一行并滚到看得见它。
+    pub(in crate::kernel) fn select(&mut self, row: usize) -> bool {
+        let row = row.min(self.items.len().saturating_sub(1));
+        let changed = self.selected_index != row;
+        self.selected_index = row;
+        self.scroll_offset = self
+            .scroll_offset
+            .clamp((row + 1).saturating_sub(self.view_height.max(1)), row);
         self.clamp_scroll();
+        changed
     }
 
-    fn clamp_selection(&mut self) {
-        if self.items.is_empty() {
-            self.selected_index = 0;
-            self.scroll_offset = 0;
-            return;
-        }
-        self.selected_index = self.selected_index.min(self.items.len().saturating_sub(1));
-        self.keep_row_visible(self.selected_index);
+    /// 增删条目，并把选中行与滚动位置收回合法范围。
+    pub(in crate::kernel) fn edit_items<R>(&mut self, edit: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let result = edit(&mut self.items);
+        self.select(self.selected_index);
+        result
     }
 
     fn clamp_scroll(&mut self) {
-        let max_scroll = self.items.len().saturating_sub(self.view_height.max(1));
-        self.scroll_offset = self.scroll_offset.min(max_scroll);
+        let max = self.items.len().saturating_sub(self.view_height.max(1));
+        self.scroll_offset = self.scroll_offset.min(max);
     }
+}
 
-    fn keep_row_visible(&mut self, row: usize) {
-        let view_height = self.view_height.max(1);
-        if row < self.scroll_offset {
-            self.scroll_offset = row;
-            return;
+impl<T: PartialEq> ListSelectionState<T> {
+    pub fn set_items(&mut self, items: Vec<T>) -> bool {
+        if self.items == items {
+            return false;
         }
-        if row >= self.scroll_offset + view_height {
-            self.scroll_offset = row.saturating_add(1).saturating_sub(view_height);
-        }
-        self.clamp_scroll();
+        self.edit_items(|old| *old = items);
+        true
     }
 }
 

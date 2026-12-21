@@ -410,16 +410,6 @@ impl FileTree {
         }
     }
 
-    pub fn toggle_expand(&mut self, id: NodeId) {
-        if self.arena.get(id).is_some_and(|n| n.kind == NodeKind::Dir) {
-            if self.expanded.contains(&id) {
-                self.expanded.remove(&id);
-            } else {
-                self.expanded.insert(id);
-            }
-        }
-    }
-
     pub fn expand(&mut self, id: NodeId) {
         if self.arena.get(id).is_some_and(|n| n.kind == NodeKind::Dir) {
             self.expanded.insert(id);
@@ -428,10 +418,6 @@ impl FileTree {
 
     pub fn collapse(&mut self, id: NodeId) {
         self.expanded.remove(&id);
-    }
-
-    pub fn get_name(&self, id: NodeId) -> Option<&OsString> {
-        self.arena.get(id).map(|n| &n.name)
     }
 
     pub fn is_dir(&self, id: NodeId) -> bool {
@@ -443,13 +429,6 @@ impl FileTree {
 
     pub fn is_expanded(&self, id: NodeId) -> bool {
         self.expanded.contains(&id)
-    }
-
-    pub fn children(&self, id: NodeId) -> Option<impl Iterator<Item = (&OsString, &NodeId)>> {
-        self.arena
-            .get(id)
-            .and_then(|n| n.children.as_ref())
-            .map(|c| c.iter())
     }
 }
 

@@ -21,13 +21,13 @@ use crate::kernel::services::ports::LspSignatureHelpPayload;
 use crate::kernel::services::ports::LspTextEdit;
 use crate::kernel::services::ports::LspWorkspaceEdit;
 use crate::kernel::services::ports::{LspHoverPayload, LspHoverPreviewPayload};
+use crate::kernel::state::OverlayKind;
 
 #[derive(Debug, Clone)]
 pub enum Action {
     RunCommand(Command),
     Editor(EditorAction),
     OpenPath(PathBuf),
-    Tick,
     SetOutlineVisible(bool),
     EditorConfigUpdated {
         config: EditorConfig,
@@ -39,23 +39,15 @@ pub enum Action {
     InputDialogAccept,
     InputDialogCancel,
     CommandLineAppend(char),
-    EditorSetActivePane {
-        pane: usize,
-    },
     SidebarSetWidth {
         width: u16,
     },
     ExplorerSetViewHeight {
         height: usize,
     },
-    ExplorerMoveSelection {
-        delta: isize,
-    },
     ExplorerScroll {
         delta: isize,
     },
-    ExplorerActivate,
-    ExplorerCollapse,
     ExplorerClickRow {
         row: usize,
         now: Instant,
@@ -77,42 +69,21 @@ pub enum Action {
         from: PathBuf,
         to: PathBuf,
     },
-    SearchSetViewHeight {
+    /// 点了某个浮层列表的一行。
+    ListClickRow {
+        kind: OverlayKind,
+        row: usize,
+    },
+    ListSetViewHeight {
+        kind: OverlayKind,
         height: usize,
     },
     SearchAppend(char),
     SearchBackspace,
-    SearchClickRow {
-        row: usize,
-    },
     SearchStarted {
         search_id: u64,
     },
     SearchMessage(GlobalSearchMessage),
-    ProblemsClickRow {
-        row: usize,
-    },
-    ProblemsSetViewHeight {
-        height: usize,
-    },
-    CodeActionsClickRow {
-        row: usize,
-    },
-    CodeActionsSetViewHeight {
-        height: usize,
-    },
-    LocationsClickRow {
-        row: usize,
-    },
-    LocationsSetViewHeight {
-        height: usize,
-    },
-    SymbolsClickRow {
-        row: usize,
-    },
-    SymbolsSetViewHeight {
-        height: usize,
-    },
     LspDiagnostics {
         path: PathBuf,
         items: Vec<ProblemItem>,

@@ -1,11 +1,9 @@
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::ops::Range;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::kernel::panel::list_selection::ListSelectionState;
+use super::list_selection::{ListPanel, ListSelectionState};
 
 /// 从重到轻排列，`min` 得到最严重的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,7 +25,7 @@ impl ProblemSeverity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProblemRange {
     pub start_line: u32,
     pub start_col: u32,
@@ -35,7 +33,8 @@ pub struct ProblemRange {
     pub end_col: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// 字段顺序就是排序顺序。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProblemItem {
     pub path: PathBuf,
     pub range: ProblemRange,
@@ -46,21 +45,21 @@ pub struct ProblemItem {
 
 #[derive(Debug, Default)]
 pub struct ProblemsState {
-    inner: ListSelectionState<ProblemItem>,
-    // 每个文件路径在 `inner.items()` 中占据的连续区间，用于按路径增量更新而非整列重排。
+    list: ListSelectionState<ProblemItem>,
+    /// 每个文件在列表里占的连续区间，更新一个文件时不必重排整列。
     ranges_by_path: BTreeMap<PathBuf, Range<usize>>,
 }
 
 impl ProblemsState {
     pub fn items(&self) -> &[ProblemItem] {
-        self.inner.items()
+        self.list.items()
     }
 
     /// 某个文件的诊断，按位置排序。
     pub fn for_path(&self, path: &Path) -> &[ProblemItem] {
         self.ranges_by_path
             .get(path)
-            .map_or(&[], |range| &self.inner.items()[range.clone()])
+            .map_or(&[], |range| &self.list.items()[range.clone()])
     }
 
     /// 某个目录下（含子目录）所有文件的诊断。
@@ -75,41 +74,29 @@ impl ProblemsState {
             return &[];
         };
         let end = ranges.last().map_or(first.end, |range| range.end);
-        &self.inner.items()[first.start..end]
+        &self.list.items()[first.start..end]
     }
 
-    pub fn selected_index(&self) -> usize {
-        self.inner.selected_index()
+    pub fn selected(&self) -> Option<&ProblemItem> {
+        self.list.selected()
     }
 
-    pub fn scroll_offset(&self) -> usize {
-        self.inner.scroll_offset()
+    pub fn list(&self) -> &dyn ListPanel {
+        &self.list
     }
 
-    pub fn set_view_height(&mut self, height: usize) -> bool {
-        self.inner.set_view_height(height)
-    }
-
-    pub fn move_selection(&mut self, delta: isize) -> bool {
-        self.inner.move_selection(delta)
-    }
-
-    pub fn scroll(&mut self, delta: isize) -> bool {
-        self.inner.scroll(delta)
-    }
-
-    pub fn click_row(&mut self, row: usize) -> bool {
-        self.inner.click_row(row)
+    pub fn list_mut(&mut self) -> &mut dyn ListPanel {
+        &mut self.list
     }
 
     pub fn update_path(&mut self, path: PathBuf, mut items: Vec<ProblemItem>) -> bool {
-        sort_problem_items(&mut items);
+        items.sort();
 
         debug_assert!(items.iter().all(|item| item.path == path));
 
         let existing_range = self.ranges_by_path.get(&path).cloned();
         let changed = match existing_range.as_ref() {
-            Some(range) => &self.inner.items()[range.clone()] != items.as_slice(),
+            Some(range) => &self.list.items()[range.clone()] != items.as_slice(),
             None => !items.is_empty(),
         };
 
@@ -120,7 +107,9 @@ impl ProblemsState {
         let new_len = items.len();
         if let Some(range) = existing_range {
             let old_len = range.end.saturating_sub(range.start);
-            self.inner.items_mut().splice(range.clone(), items);
+            self.list.edit_items(|list| {
+                list.splice(range.clone(), items);
+            });
 
             if new_len == 0 {
                 self.ranges_by_path.remove(&path);
@@ -133,13 +122,14 @@ impl ProblemsState {
             self.shift_ranges_after(&path, delta);
         } else if new_len > 0 {
             let insert_at = self.insert_index_for_path(&path);
-            self.inner.items_mut().splice(insert_at..insert_at, items);
+            self.list.edit_items(|list| {
+                list.splice(insert_at..insert_at, items);
+            });
             self.ranges_by_path
                 .insert(path.clone(), insert_at..insert_at + new_len);
             self.shift_ranges_after(&path, new_len as isize);
         }
 
-        self.inner.clamp_after_items_changed();
         true
     }
 
@@ -148,7 +138,7 @@ impl ProblemsState {
             .range((Excluded(path.to_path_buf()), Unbounded))
             .next()
             .map(|(_, range)| range.start)
-            .unwrap_or(self.inner.items().len())
+            .unwrap_or(self.list.items().len())
     }
 
     fn shift_ranges_after(&mut self, path: &Path, delta: isize) {
@@ -167,32 +157,6 @@ impl ProblemsState {
                 range.end = offset_index(range.end, delta);
             }
         }
-    }
-}
-
-fn sort_problem_items(items: &mut [ProblemItem]) {
-    items.sort_by(problem_item_cmp);
-}
-
-fn problem_item_cmp(a: &ProblemItem, b: &ProblemItem) -> Ordering {
-    a.path
-        .as_os_str()
-        .cmp(b.path.as_os_str())
-        .then(a.range.start_line.cmp(&b.range.start_line))
-        .then(a.range.start_col.cmp(&b.range.start_col))
-        .then(a.range.end_line.cmp(&b.range.end_line))
-        .then(a.range.end_col.cmp(&b.range.end_col))
-        .then(severity_rank(a.severity).cmp(&severity_rank(b.severity)))
-        .then(a.message.cmp(&b.message))
-        .then(a.source.cmp(&b.source))
-}
-
-fn severity_rank(severity: ProblemSeverity) -> u8 {
-    match severity {
-        ProblemSeverity::Error => 0,
-        ProblemSeverity::Warning => 1,
-        ProblemSeverity::Information => 2,
-        ProblemSeverity::Hint => 3,
     }
 }
 

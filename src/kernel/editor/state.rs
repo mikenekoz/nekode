@@ -5,7 +5,7 @@ use crate::models::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use unicode_xid::UnicodeXID;
 
 use super::diagnostics::TabDiagnostics;
@@ -21,12 +21,6 @@ pub enum DiskState {
     ReloadedFromDisk { at: Instant },
     ConflictExternalModified,
     MissingOnDisk,
-}
-
-#[derive(Debug, Clone)]
-pub struct DiskSnapshot {
-    pub modified: Option<SystemTime>,
-    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +199,6 @@ pub struct EditorTabState {
     pub(super) cursor_goal_col: Option<usize>,
     snippet_session: Option<SnippetSession>,
     pub disk_state: DiskState,
-    pub saved_snapshot: Option<DiskSnapshot>,
     pub last_reload_request_id: u64,
     pub last_applied_reload_request_id: u64,
     inlay_hints: Option<InlayHintsState>,
@@ -232,40 +225,6 @@ impl std::fmt::Debug for EditorTabState {
 }
 
 impl EditorTabState {
-    pub fn untitled(id: TabId, config: &EditorConfig) -> Self {
-        let buffer = TextBuffer::new();
-        let history = EditHistory::new();
-        Self {
-            id,
-            title: "Untitled".to_string(),
-            path: None,
-            buffer,
-            viewport: EditorViewportState {
-                height: config.default_viewport_height,
-                ..EditorViewportState::default()
-            },
-            history,
-            dirty: false,
-            edit_version: 0,
-            last_edit_op_id: None,
-            secondary_cursors: Vec::new(),
-            cursor_goal_col: None,
-            snippet_session: None,
-            disk_state: DiskState::InSync,
-            saved_snapshot: None,
-            last_reload_request_id: 0,
-            last_applied_reload_request_id: 0,
-            inlay_hints: None,
-            folding: None,
-            diagnostics: TabDiagnostics::default(),
-            syntax: None,
-            syntax_highlight_cache: None,
-            syntax_highlight_last_requested_version: u64::MAX,
-            syntax_highlight_inflight_version: None,
-            syntax_highlight_pending_version: None,
-        }
-    }
-
     pub fn from_file(id: TabId, path: PathBuf, content: &str, config: &EditorConfig) -> Self {
         let title = path
             .file_name()
@@ -296,7 +255,6 @@ impl EditorTabState {
             cursor_goal_col: None,
             snippet_session: None,
             disk_state: DiskState::InSync,
-            saved_snapshot: None,
             last_reload_request_id: 0,
             last_applied_reload_request_id: 0,
             inlay_hints: None,
@@ -538,16 +496,6 @@ impl EditorTabState {
         true
     }
 
-    pub fn display_title(&self) -> String {
-        let prefix = match &self.disk_state {
-            DiskState::ConflictExternalModified => "\u{26a0} ",
-            DiskState::MissingOnDisk => "\u{2717} ",
-            _ if self.dirty => "\u{25cf} ",
-            _ => "",
-        };
-        format!("{}{}", prefix, self.title)
-    }
-
     pub fn language(&self) -> Option<LanguageId> {
         if let Some(lang) = self.path.as_ref().and_then(|p| LanguageId::from_path(p)) {
             return Some(lang);
@@ -610,12 +558,6 @@ impl EditorTabState {
         syntax.is_in_string_or_comment(byte_offset)
     }
 
-    pub fn is_in_string_or_comment_at_cursor(&self) -> bool {
-        let (row, col) = self.buffer.cursor();
-        let char_offset = self.buffer.pos_to_char((row, col));
-        self.is_in_string_or_comment_at_char(char_offset)
-    }
-
     pub fn highlight_lines_shared(
         &self,
         start_line: usize,
@@ -669,25 +611,6 @@ impl EditorTabState {
         Some(Arc::new(out))
     }
 
-    pub fn inlay_hint_lines(
-        &self,
-        start_line: usize,
-        end_line_exclusive: usize,
-    ) -> Option<&[Vec<String>]> {
-        let hints = self.inlay_hints.as_ref()?;
-        if start_line < hints.start_line || end_line_exclusive > hints.end_line_exclusive {
-            return None;
-        }
-        let start = start_line.saturating_sub(hints.start_line);
-        let end = end_line_exclusive
-            .saturating_sub(hints.start_line)
-            .min(hints.lines.len());
-        if start >= end {
-            return None;
-        }
-        Some(&hints.lines[start..end])
-    }
-
     pub fn diagnostics(&self) -> &TabDiagnostics {
         &self.diagnostics
     }
@@ -722,7 +645,7 @@ impl EditorTabState {
         true
     }
 
-    pub(crate) fn inlay_hint_line(&self, line: usize) -> Option<&[String]> {
+    pub fn inlay_hint_line(&self, line: usize) -> Option<&[String]> {
         let hints = self.inlay_hints.as_ref()?;
         if line < hints.start_line || line >= hints.end_line_exclusive {
             return None;
@@ -735,14 +658,6 @@ impl EditorTabState {
 
     pub(crate) fn fold_marker_char(&self, line: u32) -> Option<char> {
         self.folding.as_ref().and_then(|s| s.marker_char(line))
-    }
-
-    pub(crate) fn folding_version(&self) -> Option<u64> {
-        self.folding.as_ref().map(|s| s.version)
-    }
-
-    pub(crate) fn has_folding_ranges(&self) -> bool {
-        self.folding.as_ref().is_some_and(|s| !s.ranges.is_empty())
     }
 
     pub(crate) fn visible_lines_in_viewport(&self, start_line: usize, height: usize) -> Vec<usize> {
@@ -1376,32 +1291,5 @@ impl EditorState {
             .iter_mut()
             .flat_map(|pane| &mut pane.tabs)
             .filter(move |tab| tab.edit_version == version && tab.path.as_deref() == Some(path))
-    }
-
-    pub fn ensure_panes(&mut self, desired: usize) -> bool {
-        let desired = desired.max(1);
-        let current = self.panes.len();
-        match desired.cmp(&current) {
-            std::cmp::Ordering::Equal => false,
-            std::cmp::Ordering::Less => {
-                let dropped_has_paths = self
-                    .panes
-                    .iter()
-                    .skip(desired)
-                    .any(|pane| pane.tabs.iter().any(|tab| tab.path.is_some()));
-                self.panes.truncate(desired);
-                if dropped_has_paths {
-                    self.open_paths_version = self.open_paths_version.saturating_add(1);
-                }
-                true
-            }
-            std::cmp::Ordering::Greater => {
-                self.panes.reserve(desired - current);
-                for _ in current..desired {
-                    self.panes.push(EditorPaneState::new());
-                }
-                true
-            }
-        }
     }
 }

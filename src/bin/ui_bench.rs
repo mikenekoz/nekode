@@ -7,7 +7,6 @@ use zcode::core::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zcode::core::Command;
 use zcode::kernel::services::adapters::perf;
 use zcode::kernel::services::adapters::AsyncRuntime;
-use zcode::tui::view::View;
 use zcode::ui::backend::test::TestBackend;
 use zcode::ui::core::geom::Rect;
 
@@ -74,7 +73,6 @@ fn main() -> std::io::Result<()> {
         workbench.bench_open_file(0, path, content);
     }
 
-    workbench.bench_set_active_pane(0);
     workbench.bench_run_command(Command::FocusEditor);
     // Default: benchmark typing on the "normal" document (tab 0), not the last opened long-line tab.
     for _ in 0..tabs_per_pane.saturating_sub(1) {

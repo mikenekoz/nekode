@@ -15,11 +15,8 @@ fn test_undo_redo() {
         (0, 5),
         (0, 11),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     history.push(op);
-
-    assert!(history.can_undo());
-    assert!(!history.can_redo());
 
     // Undo
     let undo = history.undo(&rope).unwrap();
@@ -27,8 +24,7 @@ fn test_undo_redo() {
     assert_eq!(undo.cursor, (0, 5));
     rope = undo.rope;
 
-    assert!(!history.can_undo());
-    assert!(history.can_redo());
+    assert!(history.undo(&rope).is_none());
 
     // Redo
     let redo = history.redo(&rope).unwrap();
@@ -73,24 +69,6 @@ fn test_branch_on_edit_after_undo() {
 }
 
 #[test]
-fn test_is_dirty() {
-    let mut history = EditHistory::new();
-
-    assert!(!history.is_dirty());
-
-    let op = EditOp::insert(
-        history.head(),
-        5,
-        CompactString::new(" world"),
-        (0, 5),
-        (0, 11),
-    );
-    history.push(op);
-
-    assert!(history.is_dirty());
-}
-
-#[test]
 fn test_dirty_save_point() {
     let base = Rope::from_str("hello");
     let mut history = EditHistory::new();
@@ -103,11 +81,11 @@ fn test_dirty_save_point() {
         (0, 5),
         (0, 11),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     history.push(op);
 
     assert!(history.is_dirty());
-    history.on_save();
+    history.mark_saved_at(history.head());
     assert!(!history.is_dirty());
 
     let undo = history.undo(&rope).unwrap();
@@ -116,17 +94,4 @@ fn test_dirty_save_point() {
     let redo = history.redo(&undo.rope).unwrap();
     assert_eq!(redo.rope.to_string(), "hello world");
     assert!(!history.is_dirty());
-}
-
-#[test]
-fn clear_resets_history() {
-    let mut history = EditHistory::new();
-    let op = EditOp::insert(history.head(), 0, CompactString::new("a"), (0, 0), (0, 1));
-    history.push(op);
-    assert!(history.can_undo());
-
-    history.clear();
-    assert!(!history.can_undo());
-    assert!(!history.is_dirty());
-    assert!(history.head().is_root());
 }

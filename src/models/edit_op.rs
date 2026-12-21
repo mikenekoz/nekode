@@ -1,9 +1,8 @@
 use compact_str::CompactString;
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OpId {
     pub(crate) timestamp: u64,
     pub(crate) counter: u16,
@@ -50,7 +49,7 @@ impl fmt::Display for OpId {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub enum OpKind {
     Insert {
         char_offset: usize,
@@ -72,7 +71,7 @@ pub enum OpKind {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct BatchEdit {
     pub start: usize,
     pub end: usize,
@@ -80,16 +79,14 @@ pub struct BatchEdit {
     pub inserted: CompactString,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct EditOp {
     pub(crate) id: OpId,
     pub(crate) parent: OpId,
     pub(crate) kind: OpKind,
     pub(crate) cursor_before: (usize, usize),
     pub(crate) cursor_after: (usize, usize),
-    #[serde(default)]
     pub(crate) extra_cursors_before: Option<Vec<(usize, usize)>>,
-    #[serde(default)]
     pub(crate) extra_cursors_after: Option<Vec<(usize, usize)>>,
 }
 
@@ -204,10 +201,6 @@ impl EditOp {
 
     pub fn cursor_before(&self) -> (usize, usize) {
         self.cursor_before
-    }
-
-    pub fn apply(&self, rope: &mut ropey::Rope) {
-        self.kind.apply(rope);
     }
 }
 

@@ -1,20 +1,6 @@
+use crate::kernel::panel::list_selection::{ListPanel, ListSelectionState};
 use crate::kernel::services::ports::{FileMatches, GlobalSearchMessage, Match};
 use std::path::PathBuf;
-
-#[derive(Debug, Clone)]
-pub struct SearchViewportState {
-    pub view_height: usize,
-    pub scroll_offset: usize,
-}
-
-impl Default for SearchViewportState {
-    fn default() -> Self {
-        Self {
-            view_height: 10,
-            scroll_offset: 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct SearchFileResult {
@@ -34,7 +20,7 @@ pub enum SearchResultItem {
     },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct SearchState {
     pub query: String,
     pub searching: bool,
@@ -44,42 +30,12 @@ pub struct SearchState {
     pub total_matches: usize,
     pub file_count: usize,
     pub files: Vec<SearchFileResult>,
-    pub items: Vec<SearchResultItem>,
-    pub selected_index: usize,
-    pub panel_view: SearchViewportState,
+    /// 展开后的结果行：文件标题，以及它下面的各处匹配。
+    pub list: ListSelectionState<SearchResultItem>,
     pub last_error: Option<String>,
 }
 
-pub struct SearchResultsSnapshot<'a> {
-    pub search_text: &'a str,
-    pub searching: bool,
-    pub total_matches: usize,
-    pub file_count: usize,
-    pub files_searched: usize,
-    pub files_with_matches: usize,
-    pub items: &'a [SearchResultItem],
-    pub selected_index: usize,
-    pub scroll_offset: usize,
-    pub last_error: Option<&'a str>,
-}
-
 impl SearchState {
-    pub fn snapshot(&self) -> SearchResultsSnapshot<'_> {
-        let scroll_offset = self.panel_view.scroll_offset;
-        SearchResultsSnapshot {
-            search_text: &self.query,
-            searching: self.searching,
-            total_matches: self.total_matches,
-            file_count: self.file_count,
-            files_searched: self.files_searched,
-            files_with_matches: self.files_with_matches,
-            items: &self.items,
-            selected_index: self.selected_index,
-            scroll_offset,
-            last_error: self.last_error.as_deref(),
-        }
-    }
-
     pub fn begin_search(&mut self) -> bool {
         if self.query.is_empty() {
             return false;
@@ -92,9 +48,7 @@ impl SearchState {
         self.total_matches = 0;
         self.file_count = 0;
         self.files.clear();
-        self.items.clear();
-        self.selected_index = 0;
-        self.panel_view.scroll_offset = 0;
+        self.list.clear();
         self.last_error = None;
 
         true
@@ -118,74 +72,6 @@ impl SearchState {
         self.query.pop().is_some()
     }
 
-    pub fn set_view_height(&mut self, height: usize) -> bool {
-        let height = height.max(1);
-        if self.panel_view.view_height == height {
-            return false;
-        }
-        self.panel_view.view_height = height;
-        self.clamp_scroll();
-        true
-    }
-
-    pub fn move_selection(&mut self, delta: isize) -> bool {
-        if self.items.is_empty() || delta == 0 {
-            return false;
-        }
-
-        let prev = self.selected_index;
-        let len = self.items.len();
-
-        if delta < 0 {
-            if self.selected_index > 0 {
-                self.selected_index -= 1;
-            } else {
-                self.selected_index = len - 1;
-            }
-        } else if self.selected_index + 1 < len {
-            self.selected_index += 1;
-        } else {
-            self.selected_index = 0;
-        }
-
-        self.keep_row_visible(self.selected_index);
-        self.selected_index != prev
-    }
-
-    pub fn click_row(&mut self, row: usize) -> bool {
-        if row >= self.items.len() {
-            return false;
-        }
-        if self.selected_index == row {
-            return false;
-        }
-        self.selected_index = row;
-        self.keep_row_visible(self.selected_index);
-        true
-    }
-
-    pub fn scroll(&mut self, delta: isize) -> bool {
-        if self.items.is_empty() || delta == 0 {
-            return false;
-        }
-
-        let view_height = self.panel_view.view_height.max(1);
-        let max_scroll = self.items.len().saturating_sub(view_height);
-        let prev = self.panel_view.scroll_offset;
-
-        if delta > 0 {
-            self.panel_view.scroll_offset =
-                (self.panel_view.scroll_offset + delta as usize).min(max_scroll);
-        } else {
-            self.panel_view.scroll_offset = self
-                .panel_view
-                .scroll_offset
-                .saturating_sub((-delta) as usize);
-        }
-
-        self.panel_view.scroll_offset != prev
-    }
-
     pub fn apply_message(&mut self, msg: GlobalSearchMessage) -> bool {
         let search_id = match &msg {
             GlobalSearchMessage::FileMatches { search_id, .. }
@@ -204,36 +90,20 @@ impl SearchState {
                 file_matches: FileMatches { path, matches },
                 ..
             } => {
-                let had_items = !self.items.is_empty();
                 self.total_matches += matches.len();
                 self.file_count += 1;
 
                 let file_index = self.files.len();
+                let match_count = matches.len();
                 self.files.push(SearchFileResult {
-                    path: path.clone(),
+                    path,
                     matches,
                     expanded: true,
                 });
-
-                self.items.push(SearchResultItem::FileHeader { file_index });
-                let match_len = self
-                    .files
-                    .get(file_index)
-                    .map(|f| f.matches.len())
-                    .unwrap_or(0);
-                self.items.reserve(match_len);
-                for match_index in 0..match_len {
-                    self.items.push(SearchResultItem::MatchLine {
-                        file_index,
-                        match_index,
-                    });
-                }
-
-                if !had_items {
-                    self.selected_index = 0;
-                    self.panel_view.scroll_offset = 0;
-                }
-
+                self.list.edit_items(|rows| {
+                    rows.push(SearchResultItem::FileHeader { file_index });
+                    rows.extend(match_rows(file_index, match_count));
+                });
                 true
             }
             GlobalSearchMessage::Progress {
@@ -275,113 +145,57 @@ impl SearchState {
         }
     }
 
-    pub fn toggle_selected_file_expanded(&mut self) -> bool {
-        let Some(item) = self.items.get(self.selected_index).copied() else {
+    /// 选中的是文件标题时，展开或收起它。
+    pub fn toggle_selected_file(&mut self) -> bool {
+        let Some(SearchResultItem::FileHeader { file_index }) = self.list.selected().copied()
+        else {
             return false;
         };
-        let SearchResultItem::FileHeader { file_index } = item else {
-            return false;
-        };
-        self.toggle_file_expanded(file_index)
+        self.toggle_file(file_index)
     }
 
-    pub fn toggle_file_expanded(&mut self, file_index: usize) -> bool {
+    fn toggle_file(&mut self, file_index: usize) -> bool {
         let Some(file) = self.files.get_mut(file_index) else {
             return false;
         };
+        let header = SearchResultItem::FileHeader { file_index };
+        let Some(header_row) = self.list.items().iter().position(|row| *row == header) else {
+            return false;
+        };
 
-        if file.expanded {
-            file.expanded = false;
-            let Some(header_pos) = self.items.iter().position(|i| {
-                matches!(
-                    *i,
-                    SearchResultItem::FileHeader { file_index: idx } if idx == file_index
-                )
-            }) else {
-                return true;
-            };
-
-            let start = header_pos + 1;
-            let mut end = start;
-            while end < self.items.len() {
-                match self.items[end] {
-                    SearchResultItem::MatchLine {
-                        file_index: idx, ..
-                    } if idx == file_index => {
-                        end += 1;
-                    }
-                    _ => break,
-                }
+        file.expanded = !file.expanded;
+        let expanded = file.expanded;
+        let count = file.matches.len();
+        let first = header_row + 1;
+        let selected = self.list.selected_index();
+        self.list.edit_items(|rows| {
+            if expanded {
+                rows.splice(first..first, match_rows(file_index, count));
+            } else {
+                rows.drain(first..first + count);
             }
+        });
 
-            let removed = end.saturating_sub(start);
-            if removed > 0 {
-                self.items.drain(start..end);
-
-                if (start..end).contains(&self.selected_index) {
-                    self.selected_index = header_pos;
-                } else if self.selected_index >= end {
-                    self.selected_index = self.selected_index.saturating_sub(removed);
-                }
-            }
+        // 选中的行跟着内容走；它被收起来了就落到标题上。
+        let selected = if selected <= header_row {
+            selected
+        } else if expanded {
+            selected + count
+        } else if selected < first + count {
+            header_row
         } else {
-            file.expanded = true;
-
-            let header_pos = self.items.iter().position(|i| {
-                matches!(
-                    *i,
-                    SearchResultItem::FileHeader { file_index: idx } if idx == file_index
-                )
-            });
-            let Some(header_pos) = header_pos else {
-                return true;
-            };
-
-            let insert_at = header_pos + 1;
-            let count = file.matches.len();
-            if count > 0 {
-                self.items.splice(
-                    insert_at..insert_at,
-                    (0..count).map(|match_index| SearchResultItem::MatchLine {
-                        file_index,
-                        match_index,
-                    }),
-                );
-
-                if self.selected_index > header_pos {
-                    self.selected_index = self.selected_index.saturating_add(count);
-                }
-            }
-        }
-
-        self.keep_row_visible(self.selected_index);
-
+            selected - count
+        };
+        self.list.select(selected);
         true
     }
+}
 
-    fn clamp_scroll(&mut self) {
-        let view_height = self.panel_view.view_height.max(1);
-        let max_scroll = self.items.len().saturating_sub(view_height);
-        self.panel_view.scroll_offset = self.panel_view.scroll_offset.min(max_scroll);
-    }
-
-    fn keep_row_visible(&mut self, row: usize) {
-        let view_height = self.panel_view.view_height.max(1);
-        let scroll_offset = self.panel_view.scroll_offset;
-
-        if row < scroll_offset {
-            self.panel_view.scroll_offset = row;
-            self.clamp_scroll();
-            return;
-        }
-
-        let end = scroll_offset + view_height;
-        if row >= end {
-            self.panel_view.scroll_offset = row + 1 - view_height;
-        }
-
-        self.clamp_scroll();
-    }
+fn match_rows(file_index: usize, count: usize) -> impl Iterator<Item = SearchResultItem> {
+    (0..count).map(move |match_index| SearchResultItem::MatchLine {
+        file_index,
+        match_index,
+    })
 }
 
 #[cfg(test)]

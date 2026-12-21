@@ -40,18 +40,6 @@ impl Rect {
         Rect::new(x1, y1, x2.saturating_sub(x1), y2.saturating_sub(y1))
     }
 
-    pub fn split_top(self, h: u16) -> (Rect, Rect) {
-        let top_h = h.min(self.h);
-        let top = Rect::new(self.x, self.y, self.w, top_h);
-        let rest = Rect::new(
-            self.x,
-            self.y.saturating_add(top_h),
-            self.w,
-            self.h.saturating_sub(top_h),
-        );
-        (top, rest)
-    }
-
     pub fn split_bottom(self, h: u16) -> (Rect, Rect) {
         let bottom_h = h.min(self.h);
         let rest_h = self.h.saturating_sub(bottom_h);
@@ -70,14 +58,6 @@ impl Rect {
             self.h,
         );
         (left, rest)
-    }
-
-    pub fn split_right(self, w: u16) -> (Rect, Rect) {
-        let right_w = w.min(self.w);
-        let rest_w = self.w.saturating_sub(right_w);
-        let rest = Rect::new(self.x, self.y, rest_w, self.h);
-        let right = Rect::new(self.x.saturating_add(rest_w), self.y, right_w, self.h);
-        (rest, right)
     }
 }
 

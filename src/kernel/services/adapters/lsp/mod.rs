@@ -48,15 +48,6 @@ impl HoverRequestOptions {
     }
 }
 
-impl Default for HoverRequestOptions {
-    fn default() -> Self {
-        Self {
-            include_definition_source: true,
-            definition_max_lines: 400,
-        }
-    }
-}
-
 #[cfg(test)]
 use std::time::Duration;
 #[cfg(test)]
@@ -88,15 +79,6 @@ impl LspService {
             server_command_overrides: FxHashMap::default(),
             clients: FxHashMap::default(),
             missing: FxHashSet::default(),
-        }
-    }
-
-    /// Backward-compatible debug view (used by tests): the configured override if present,
-    /// otherwise the Rust default command name. Derived from the authoritative `command_override`.
-    pub fn command_config(&self) -> (&str, &[String]) {
-        match &self.command_override {
-            Some((command, args, _)) => (command.as_str(), args.as_slice()),
-            None => ("rust-analyzer", &[]),
         }
     }
 
@@ -159,8 +141,6 @@ impl LspService {
             .default_launch_plan(&LspLaunchContext {
                 workspace_root: &self.workspace_root,
                 language_root: &key.root,
-                language,
-                server: key.server,
             })
     }
 
@@ -181,9 +161,7 @@ impl LspService {
         let args = per_server
             .and_then(|cfg| cfg.args.clone())
             .unwrap_or(default.args);
-        let initialization_options = per_server
-            .and_then(|cfg| cfg.initialization_options.clone())
-            .or(default.initialization_options);
+        let initialization_options = per_server.and_then(|cfg| cfg.initialization_options.clone());
 
         Some((command, args, initialization_options))
     }

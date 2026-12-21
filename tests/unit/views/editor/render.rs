@@ -577,9 +577,9 @@ fn paint_editor_tabs_active_tab_uses_selected_palette() {
     let config = EditorConfig::default();
     let mut pane = EditorPaneState::new();
 
-    let mut first = EditorTabState::untitled(TabId::new(1), &config);
+    let mut first = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     first.title = "Alpha.rs".to_string();
-    let mut second = EditorTabState::untitled(TabId::new(2), &config);
+    let mut second = EditorTabState::from_file(TabId::new(2), "Untitled".into(), "", &config);
     second.title = "Beta.rs".to_string();
 
     pane.tabs.push(first);
@@ -631,9 +631,9 @@ fn paint_editor_tabs_truncate_titles_with_ellipsis_in_narrow_width() {
     let config = EditorConfig::default();
     let mut pane = EditorPaneState::new();
 
-    let mut first = EditorTabState::untitled(TabId::new(1), &config);
+    let mut first = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     first.title = "this-is-a-very-long-file-name.rs".to_string();
-    let mut second = EditorTabState::untitled(TabId::new(2), &config);
+    let mut second = EditorTabState::from_file(TabId::new(2), "Untitled".into(), "", &config);
     second.title = "another-very-long-file-name.rs".to_string();
 
     pane.tabs.push(first);

@@ -126,26 +126,8 @@ impl EditHistory {
         self.head != self.saved_head
     }
 
-    /// 是否可以 Undo
-    pub fn can_undo(&self) -> bool {
-        !self.head.is_root()
-    }
-
-    /// 是否可以 Redo
-    pub fn can_redo(&self) -> bool {
-        self.children
-            .get(&self.head)
-            .map(|c| !c.is_empty())
-            .unwrap_or(false)
-    }
-
     pub fn get_op(&self, id: &OpId) -> Option<&EditOp> {
         self.ops.get(id)
-    }
-
-    /// 保存后把当前 HEAD 记为已保存基线（驱动脏标记）。
-    pub fn on_save(&mut self) {
-        self.saved_head = self.head;
     }
 
     /// 把指定 HEAD 记为已保存基线。用于异步写盘：基线应是发起写盘那一刻的
@@ -153,15 +135,6 @@ impl EditHistory {
     /// 期间的编辑或 undo/redo 而不同。
     pub fn mark_saved_at(&mut self, head: OpId) {
         self.saved_head = head;
-    }
-
-    /// 重置历史，丢弃全部已记录操作。
-    pub fn clear(&mut self) {
-        self.saved_head = OpId::root();
-        self.ops.clear();
-        self.head = OpId::root();
-        self.children.clear();
-        self.preferred_child.clear();
     }
 }
 

@@ -101,34 +101,10 @@ pub struct MouseEvent {
 pub enum InputEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
-    Resize(u16, u16),
+    Resize,
     FocusGained,
     FocusLost,
     Paste(String),
-}
-
-impl InputEvent {
-    pub fn is_key(&self) -> bool {
-        matches!(self, InputEvent::Key(_))
-    }
-
-    pub fn is_mouse(&self) -> bool {
-        matches!(self, InputEvent::Mouse(_))
-    }
-
-    pub fn as_key(&self) -> Option<&KeyEvent> {
-        match self {
-            InputEvent::Key(e) => Some(e),
-            _ => None,
-        }
-    }
-
-    pub fn as_mouse(&self) -> Option<&MouseEvent> {
-        match self {
-            InputEvent::Mouse(e) => Some(e),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -206,22 +182,6 @@ impl fmt::Display for Key {
 impl From<KeyEvent> for Key {
     fn from(event: KeyEvent) -> Self {
         Self::new(event.code, event.modifiers).normalized()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MousePosition {
-    pub x: u16,
-    pub y: u16,
-}
-
-impl MousePosition {
-    pub fn new(x: u16, y: u16) -> Self {
-        Self { x, y }
-    }
-
-    pub fn from_event(event: &MouseEvent) -> Self {
-        Self::new(event.column, event.row)
     }
 }
 

@@ -200,22 +200,6 @@ pub static PALETTE_ITEMS: &[PaletteItem] = &[
     },
 ];
 
-pub fn match_indices(query: &str) -> Vec<usize> {
-    let query = query.trim();
-    if query.is_empty() {
-        return (0..PALETTE_ITEMS.len()).collect();
-    }
-
-    let query_lc = query.to_ascii_lowercase();
-    let mut matches = Vec::with_capacity(PALETTE_ITEMS.len());
-    for (i, item) in PALETTE_ITEMS.iter().enumerate() {
-        if item.label_lc.contains(&query_lc) {
-            matches.push(i);
-        }
-    }
-    matches
-}
-
 pub fn match_items(query: &str) -> Vec<PaletteMatch<'static>> {
     let query = query.trim();
     if query.is_empty() {

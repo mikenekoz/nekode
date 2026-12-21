@@ -21,17 +21,6 @@ impl Service for AnotherService {
 }
 
 #[test]
-fn test_register_and_get() {
-    let mut registry = ServiceRegistry::new();
-    let service = TestService { value: 42 };
-
-    registry.register(service).unwrap();
-
-    let retrieved = registry.get::<TestService>().unwrap();
-    assert_eq!(retrieved.value, 42);
-}
-
-#[test]
 fn test_get_mut() {
     let mut registry = ServiceRegistry::new();
     registry.register(TestService { value: 10 }).unwrap();

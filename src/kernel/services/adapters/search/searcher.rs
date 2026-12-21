@@ -41,17 +41,6 @@ impl SearchConfig {
             .build()?;
         Ok(Self::Regex { regex })
     }
-
-    pub fn is_regex(&self) -> bool {
-        matches!(self, Self::Regex { .. })
-    }
-
-    pub fn pattern_len(&self) -> usize {
-        match self {
-            Self::Literal { pattern, .. } => pattern.len(),
-            Self::Regex { .. } => 0, // Regex 长度不固定
-        }
-    }
 }
 
 /// Literal 模式的流式搜索器
@@ -64,19 +53,6 @@ pub struct StreamSearcher<'a, R> {
 impl<'a, R: Read> StreamSearcher<'a, R> {
     pub fn new(reader: R, config: &'a SearchConfig) -> Self {
         Self { reader, config }
-    }
-
-    /// 执行流式搜索（仅支持 Literal 模式）
-    pub fn search(self) -> std::io::Result<Vec<Match>> {
-        let mut matches = Vec::new();
-        let _ = self.search_with(
-            |m| {
-                matches.push(m);
-                Ok(())
-            },
-            || false,
-        )?;
-        Ok(matches)
     }
 
     pub fn search_with<F, C>(mut self, mut on_match: F, mut cancelled: C) -> std::io::Result<usize>
@@ -246,44 +222,6 @@ impl<'a, R: Read> StreamSearcher<'a, R> {
             )
         }
     }
-}
-
-/// 在 slice 上执行 Regex 搜索
-pub fn search_regex_in_slice(data: &[u8], regex: &regex::Regex) -> Vec<Match> {
-    // 尝试转换为 UTF-8
-    let text = match std::str::from_utf8(data) {
-        Ok(t) => t,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut matches = Vec::new();
-    let mut current_line = 0usize;
-    let mut line_start = 0usize;
-    let mut last_pos = 0usize;
-
-    for mat in regex.find_iter(text) {
-        let start = mat.start();
-        let end = mat.end();
-
-        // 计算行号
-        let newlines = super::count_byte(&data[last_pos..start], b'\n');
-        if newlines > 0 {
-            current_line += newlines;
-            // 找最后一个换行符
-            for i in (last_pos..start).rev() {
-                if data[i] == b'\n' {
-                    line_start = i + 1;
-                    break;
-                }
-            }
-        }
-        last_pos = start;
-
-        let col = start - line_start;
-        matches.push(Match::new(start, end, current_line, col));
-    }
-
-    matches
 }
 
 /// Rope 的 Read 适配器

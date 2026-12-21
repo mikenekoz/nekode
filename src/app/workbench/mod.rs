@@ -9,16 +9,15 @@ use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, RecentFiles};
 use crate::kernel::services::adapters::{
-    ClipboardService, ConfigService, FileWatcherService, GlobalSearchService, GlobalSearchTask,
-    KeybindingService, LspService, SearchService, SearchTask,
+    ClipboardService, FileWatcherService, GlobalSearchService, KeybindingService, LspService,
+    SearchService, SearchTask,
 };
 use crate::kernel::services::ports::{
     EditorConfig, GlobalSearchMessage, LspServerKind, SearchMessage,
 };
 use crate::kernel::services::KernelServiceHost;
-use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, Store};
+use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
-use crate::tui::view::{EventResult, View};
 use crate::tui::window::Progress;
 use crate::ui::backend::Backend;
 use crate::ui::core::color_support::{
@@ -28,7 +27,7 @@ use crate::ui::core::geom::Rect;
 use crate::views::ExplorerView;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 mod bridge;
@@ -36,7 +35,6 @@ mod dnd_rules;
 mod input;
 mod interaction;
 mod mouse;
-mod mouse_route;
 mod mouse_tracker;
 mod render;
 mod settings_parse;
@@ -66,10 +64,14 @@ const HOVER_IDLE_DELAY: Duration = Duration::from_millis(500);
 const DEFINITION_JUMP_HIGHLIGHT_DURATION: Duration = Duration::from_millis(1100);
 const DEFINITION_JUMP_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone)]
-struct PendingRestart {
-    path: PathBuf,
-    hard: bool,
+/// 一次输入处理完之后，主循环该做什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventResult {
+    Consumed,
+    Ignored,
+    Quit,
+    /// 用新的工作区根目录重建工作台。
+    Restart(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -151,29 +153,49 @@ pub(super) struct EditorScrollbarDragState {
     grab_offset: u16,
 }
 
-#[derive(Debug, Default)]
-struct ViewportCache {
-    editor_content_sizes: Vec<(u16, u16)>,
-    applied_editor_content_sizes: Vec<(u16, u16)>,
-    explorer_view_height: Option<u16>,
-    applied_explorer_view_height: Option<u16>,
-    search_panel_results_height: Option<u16>,
-    applied_search_panel_results_height: Option<u16>,
-    problems_panel_height: Option<u16>,
-    applied_problems_panel_height: Option<u16>,
-    locations_panel_height: Option<u16>,
-    applied_locations_panel_height: Option<u16>,
-    code_actions_panel_height: Option<u16>,
-    applied_code_actions_panel_height: Option<u16>,
-    symbols_panel_height: Option<u16>,
-    applied_symbols_panel_height: Option<u16>,
+/// 正在后台跑的一次搜索。
+struct SearchJob<Message> {
+    /// 丢弃时取消搜索。
+    _task: SearchTask,
+    messages: Receiver<Message>,
+}
+
+impl<Message> SearchJob<Message> {
+    /// 取出已经到了的消息，最多 `limit` 条；搜索结束后把 `job` 清空。
+    fn drain(
+        job: &mut Option<Self>,
+        limit: usize,
+        ends_search: impl Fn(&Message) -> bool,
+    ) -> Vec<Message> {
+        let mut drained = Vec::new();
+        let Some(running) = job else {
+            return drained;
+        };
+        while drained.len() < limit {
+            match running.messages.try_recv() {
+                Ok(message) => {
+                    let ended = ends_search(&message);
+                    drained.push(message);
+                    if ended {
+                        *job = None;
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    *job = None;
+                    break;
+                }
+            }
+        }
+        drained
+    }
 }
 
 pub struct Workbench {
     store: Store,
     explorer: ExplorerView,
-    editor_search_tasks: Vec<Option<SearchTask>>,
-    editor_search_rx: Vec<Option<Receiver<SearchMessage>>>,
+    editor_search: Option<SearchJob<SearchMessage>>,
     clipboard_unavailable_warned: bool,
     settings_path: Option<PathBuf>,
     last_settings_check: Instant,
@@ -186,14 +208,13 @@ pub struct Workbench {
     ui_tree: crate::ui::core::tree::UiTree,
     runtime: AsyncRuntime,
     kernel_services: KernelServiceHost,
-    global_search_task: Option<GlobalSearchTask>,
-    global_search_rx: Option<Receiver<GlobalSearchMessage>>,
+    global_search: Option<SearchJob<GlobalSearchMessage>>,
     frame_layout: FrameLayout,
     render_cache: RenderCache,
     interaction: InteractionState,
     pending_definition_highlight: Option<PendingDefinitionHighlight>,
     definition_jump_highlight: Option<DefinitionJumpHighlight>,
-    pending_restart: Option<PendingRestart>,
+    pending_restart: Option<PathBuf>,
     /// 用户要求重新读取终端配色；只有主循环能安全地询问终端。
     palette_refresh_requested: bool,
     pending_completion_rank_save_deadline: Option<Instant>,
@@ -253,7 +274,6 @@ impl Workbench {
         let _ = kernel_services.register(ClipboardService::new());
         let _ = kernel_services.register(SearchService::new(runtime.tokio_handle().clone()));
         let _ = kernel_services.register(GlobalSearchService::new(runtime.tokio_handle().clone()));
-        let _ = kernel_services.register(ConfigService::with_editor_config(editor_config.clone()));
         let _ = kernel_services.register(keybindings);
         if lsp_enabled() {
             let ctx = kernel_services.context();
@@ -278,20 +298,20 @@ impl Workbench {
                 .then(RecentFiles::default_storage)
                 .flatten(),
         );
-        let mut store = Store::new_with_ranker(
-            crate::kernel::AppState::new(absolute_root, file_tree, editor_config),
-            completion_ranker,
-        );
+        let mut store = Store::new(crate::kernel::AppState::new(
+            absolute_root,
+            file_tree,
+            editor_config,
+        ))
+        .with_completion_ranker(completion_ranker);
         let _ = store.dispatch(KernelAction::SetOutlineVisible(outline_visible));
-        let panes = store.state().ui.editor_layout.panes.max(1);
         let lsp_open_paths_version = store.state().editor.open_paths_version;
         let file_watcher_open_paths_version = store.state().editor.open_paths_version;
 
         let mut workbench = Self {
             store,
             explorer: ExplorerView::new(),
-            editor_search_tasks: std::iter::repeat_with(|| None).take(panes).collect(),
-            editor_search_rx: std::iter::repeat_with(|| None).take(panes).collect(),
+            editor_search: None,
             clipboard_unavailable_warned: false,
             settings_path,
             last_settings_check: Instant::now(),
@@ -308,23 +328,10 @@ impl Workbench {
             ui_tree: crate::ui::core::tree::UiTree::new(),
             runtime,
             kernel_services,
-            global_search_task: None,
-            global_search_rx: None,
+            global_search: None,
             frame_layout: FrameLayout::default(),
-            render_cache: RenderCache {
-                viewport: ViewportCache {
-                    editor_content_sizes: vec![(0, 0); panes],
-                    applied_editor_content_sizes: vec![(0, 0); panes],
-                    ..ViewportCache::default()
-                },
-                ..RenderCache::default()
-            },
-            interaction: InteractionState {
-                editor_mouse: (0..panes)
-                    .map(|_| mouse_tracker::EditorMouseTracker::new())
-                    .collect(),
-                ..InteractionState::default()
-            },
+            render_cache: RenderCache::default(),
+            interaction: InteractionState::default(),
             pending_definition_highlight: None,
             definition_jump_highlight: None,
             pending_restart: None,
@@ -350,11 +357,12 @@ impl Workbench {
         std::mem::take(&mut self.palette_refresh_requested)
     }
 
-    pub fn take_pending_restart(&mut self) -> Option<(PathBuf, bool)> {
+    /// 要求重启时返回新的工作区根目录。
+    pub fn take_pending_restart(&mut self) -> Option<PathBuf> {
         if self.pending_restart.is_some() {
             self.flush_completion_rank_save();
         }
-        self.pending_restart.take().map(|req| (req.path, req.hard))
+        self.pending_restart.take()
     }
 
     fn flush_completion_rank_save(&mut self) {
@@ -518,11 +526,6 @@ impl Workbench {
     }
 
     #[cfg(feature = "perf")]
-    pub fn bench_set_active_pane(&mut self, pane: usize) {
-        let _ = self.dispatch_kernel(KernelAction::EditorSetActivePane { pane });
-    }
-
-    #[cfg(feature = "perf")]
     pub fn bench_open_file(&mut self, pane: usize, path: PathBuf, content: String) {
         let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::OpenFile {
             pane,
@@ -605,24 +608,6 @@ impl Workbench {
         self.kernel_services.get::<LspService>().is_some()
     }
 
-    pub fn lsp_command_config(&self) -> Option<(String, Vec<String>)> {
-        let service = self.kernel_services.get::<LspService>()?;
-        let (command, args) = service.command_config();
-        Some((command.to_string(), args.to_vec()))
-    }
-
-    pub fn focus(&self) -> FocusTarget {
-        self.store.state().ui.focus
-    }
-
-    pub fn sidebar_visible(&self) -> bool {
-        self.store.state().ui.sidebar_visible
-    }
-
-    pub fn overlay_visible(&self) -> bool {
-        self.store.state().ui.overlay.is_visible()
-    }
-
     fn active_editor_pane(&self) -> usize {
         self.store.state().ui.editor_layout.active_pane
     }
@@ -687,26 +672,22 @@ impl Workbench {
     }
 }
 
-impl View for Workbench {
-    fn handle_input(&mut self, event: &InputEvent) -> EventResult {
+impl Workbench {
+    pub fn handle_input(&mut self, event: &InputEvent) -> EventResult {
         let _scope = perf::scope("view.input");
         let result = input::handle_input(self, event);
         if matches!(result, EventResult::Quit) {
             self.flush_completion_rank_save();
             return result;
         }
-        if let Some((path, hard)) = self.take_pending_restart() {
-            return EventResult::Restart { path, hard };
+        if let Some(root) = self.take_pending_restart() {
+            return EventResult::Restart(root);
         }
         result
     }
 
-    fn render(&mut self, backend: &mut dyn Backend, area: Rect) {
+    pub fn render(&mut self, backend: &mut dyn Backend, area: Rect) {
         let _scope = perf::scope("view.render");
         render::render(self, backend, area);
-    }
-
-    fn cursor_position(&self) -> Option<(u16, u16)> {
-        render::cursor_position(self)
     }
 }

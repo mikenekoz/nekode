@@ -1,12 +1,10 @@
 use super::interaction::LspDebouncePipeline;
 use super::settings_parse::{parse_settings, ParsedSettings};
 use super::state::IdleHoverTarget;
-use super::{active_tab, Workbench};
+use super::{active_tab, SearchJob, Workbench};
 use crate::core::Command;
 use crate::kernel::lsp_status::LspProgressUpdate;
-use crate::kernel::services::adapters::{
-    ConfigService, FileWatchEvent, KeybindingService, LspService,
-};
+use crate::kernel::services::adapters::{FileWatchEvent, KeybindingService, LspService};
 use crate::kernel::services::ports::lsp::column_for_chars;
 use crate::kernel::services::ports::{
     GlobalSearchMessage, LspPosition, LspPositionEncoding, SearchMessage,
@@ -77,105 +75,32 @@ impl Workbench {
     }
 
     fn poll_editor_search(&mut self) -> bool {
-        let panes = self.store.state().ui.editor_layout.panes.max(1);
-        self.editor_search_tasks.resize_with(panes, || None);
-        self.editor_search_rx.resize_with(panes, || None);
-
+        let pane = self.active_editor_pane();
+        let messages = SearchJob::drain(
+            &mut self.editor_search,
+            super::MAX_EDITOR_SEARCH_DRAIN_PER_TICK,
+            SearchMessage::ends_search,
+        );
         let mut changed = false;
-
-        for pane in 0..panes {
-            let Some(rx) = self.editor_search_rx[pane].take() else {
-                continue;
-            };
-
-            let mut done = false;
-            let mut disconnected = false;
-            let mut drained = 0usize;
-
-            loop {
-                if drained >= super::MAX_EDITOR_SEARCH_DRAIN_PER_TICK {
-                    break;
-                }
-                match rx.try_recv() {
-                    Ok(msg) => {
-                        drained += 1;
-                        done = matches!(
-                            msg,
-                            SearchMessage::Complete { .. }
-                                | SearchMessage::Cancelled { .. }
-                                | SearchMessage::Error { .. }
-                        );
-
-                        changed |= self.dispatch_kernel(KernelAction::Editor(
-                            EditorAction::SearchMessage { pane, message: msg },
-                        ));
-
-                        if done {
-                            break;
-                        }
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-
-            if done || disconnected {
-                self.editor_search_tasks[pane] = None;
-            } else {
-                self.editor_search_rx[pane] = Some(rx);
-            }
+        for message in messages {
+            changed |= self.dispatch_kernel(KernelAction::Editor(EditorAction::SearchMessage {
+                pane,
+                message,
+            }));
         }
-
         changed
     }
 
     fn poll_global_search(&mut self) -> bool {
-        let Some(rx) = self.global_search_rx.take() else {
-            return false;
-        };
-
+        let messages = SearchJob::drain(
+            &mut self.global_search,
+            super::MAX_GLOBAL_SEARCH_DRAIN_PER_TICK,
+            GlobalSearchMessage::ends_search,
+        );
         let mut changed = false;
-        let mut done = false;
-        let mut disconnected = false;
-        let mut drained = 0usize;
-
-        loop {
-            if drained >= super::MAX_GLOBAL_SEARCH_DRAIN_PER_TICK {
-                break;
-            }
-            match rx.try_recv() {
-                Ok(msg) => {
-                    drained += 1;
-                    done = matches!(
-                        msg,
-                        GlobalSearchMessage::Complete { .. }
-                            | GlobalSearchMessage::Cancelled { .. }
-                            | GlobalSearchMessage::Error { .. }
-                    );
-
-                    changed |= self.dispatch_kernel(KernelAction::SearchMessage(msg));
-
-                    if done {
-                        break;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
+        for message in messages {
+            changed |= self.dispatch_kernel(KernelAction::SearchMessage(message));
         }
-
-        if done || disconnected {
-            self.global_search_task = None;
-        } else {
-            self.global_search_rx = Some(rx);
-        }
-
         changed
     }
 
@@ -454,14 +379,6 @@ impl Workbench {
         } else {
             let _ = self.kernel_services.register(keybindings);
         }
-        if let Some(service) = self.kernel_services.get_mut::<ConfigService>() {
-            *service.editor_mut() = editor_config;
-        } else {
-            let _ = self
-                .kernel_services
-                .register(ConfigService::with_editor_config(editor_config));
-        }
-
         if let Some(service) = self.kernel_services.get_mut::<LspService>() {
             let mut global_override = None;
             if super::lsp_command_override().is_none() {

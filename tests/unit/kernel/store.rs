@@ -9,8 +9,8 @@ use crate::kernel::services::ports::{
     LspWorkspaceFileEdit,
 };
 use crate::kernel::state::{
-    CompletionRequestContext, ContextMenuRequest, PendingAction, PendingEditorNavigation,
-    PendingEditorNavigationTarget,
+    CompletionRequestContext, ContextMenuRequest, EditorTarget, PendingAction,
+    PendingEditorNavigation,
 };
 use crate::models::{FileTree, Granularity, LoadState, NodeKind, Selection};
 use std::ffi::{OsStr, OsString};
@@ -338,7 +338,7 @@ fn escape_closes_editor_search_bar() {
 
     assert!(matches!(
         result.effects.as_slice(),
-        [Effect::CancelEditorSearch { pane: 0 }]
+        [Effect::CancelEditorSearch]
     ));
     assert!(result.state_changed);
     assert!(!store.state.editor.pane(0).unwrap().search_bar.visible);
@@ -645,40 +645,6 @@ fn explorer_context_menu_confirm_copy_relative_path_sets_clipboard_text() {
 }
 
 #[test]
-fn tab_context_menu_open_sets_state() {
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-
-    let path = store.state.workspace_root.join("tab.txt");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "hello".to_string(),
-    }));
-
-    let result = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::Tab { pane: 0, index: 0 },
-        x: 10,
-        y: 5,
-    });
-
-    assert!(result.effects.is_empty());
-    assert!(result.state_changed);
-    assert!(store.state.ui.context_menu.visible);
-    assert!(store
-        .state
-        .ui
-        .context_menu
-        .items
-        .iter()
-        .any(|item| item.label == "Close" && item.is_selectable()));
-    assert_eq!(
-        store.state.ui.context_menu.request,
-        Some(ContextMenuRequest::Tab { pane: 0, index: 0 })
-    );
-}
-
-#[test]
 fn editor_area_context_menu_open_sets_items() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
@@ -823,9 +789,7 @@ fn open_file_applies_pending_editor_nav_byte_offset_and_clears_it() {
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
         pane: 0,
         path: path.clone(),
-        target: PendingEditorNavigationTarget::ByteOffset {
-            byte_offset: byte_offset_after_emoji,
-        },
+        target: EditorTarget::ByteOffset(byte_offset_after_emoji),
     });
 
     let result = store.dispatch(Action::Editor(EditorAction::OpenFile {
@@ -858,7 +822,7 @@ fn open_file_applies_pending_editor_nav_line_column_utf16_and_clears_it() {
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
         pane: 0,
         path: path.clone(),
-        target: PendingEditorNavigationTarget::LineColumn { line: 0, column: 3 },
+        target: EditorTarget::Lsp { line: 0, column: 3 },
     });
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
@@ -889,7 +853,7 @@ fn open_file_does_not_consume_pending_nav_for_other_path() {
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
         pane: 0,
         path: pending_path,
-        target: PendingEditorNavigationTarget::ByteOffset { byte_offset: 1 },
+        target: EditorTarget::ByteOffset(1),
     });
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
@@ -2276,64 +2240,6 @@ fn cpp_insert_gt_in_comparison_closes_and_does_not_trigger_by_default() {
 }
 
 #[test]
-fn experiment_completion_filtering_scale_baseline() {
-    use crate::kernel::store::intel::completion::{
-        filtered_completion_indices, sync_completion_items_from_cache,
-    };
-
-    let mut store = new_store();
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "pr".to_string(),
-    }));
-
-    let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
-    let adapter = adapter_for_tab(tab);
-    let runtime = runtime_for_tab(tab);
-
-    let items: Vec<LspCompletionItem> = (0..10_000)
-        .map(|i| test_completion_item(i, &format!("item_{i:05}")))
-        .collect();
-
-    let item_records: Vec<crate::kernel::language::CompletionRecord> =
-        items.clone().into_iter().map(Into::into).collect();
-    let warm = filtered_completion_indices(&runtime, &item_records, adapter.interaction());
-    assert!(!warm.is_empty());
-
-    let start = Instant::now();
-    let mut total = 0usize;
-    for _ in 0..50 {
-        total = total.saturating_add(
-            filtered_completion_indices(&runtime, &item_records, adapter.interaction()).len(),
-        );
-    }
-    let elapsed = start.elapsed();
-
-    let mut popup = crate::kernel::state::CompletionPopupState {
-        all_items: items.into_iter().map(Into::into).collect(),
-        ..Default::default()
-    };
-    let start_sync = Instant::now();
-    let mut changed_count = 0usize;
-    for _ in 0..50 {
-        if sync_completion_items_from_cache(&mut popup, &runtime, adapter.interaction()) {
-            changed_count += 1;
-        }
-    }
-    let elapsed_sync = start_sync.elapsed();
-
-    eprintln!(
-        "[experiment] filtering_scale loops=50 items=10000 filtered_total={} elapsed_ms={} sync_elapsed_ms={} changed_count={}",
-        total,
-        elapsed.as_millis(),
-        elapsed_sync.as_millis(),
-        changed_count
-    );
-}
-
-#[test]
 fn experiment_completion_policy_reuses_ctx_syntax() {
     reset_syntax_facts_descent_counter();
 
@@ -2381,44 +2287,6 @@ fn experiment_completion_policy_reuses_ctx_syntax() {
     assert_eq!(
         added, 0,
         "policy methods must reuse ctx.syntax; loop performed {added} re-descents"
-    );
-}
-
-#[test]
-fn experiment_insert_char_signature_help_capability_lookup_counts() {
-    use crate::kernel::store::intel::lsp::{
-        lsp_capability_lookup_perf_counter, reset_lsp_capability_lookup_perf_counter,
-    };
-
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "fn main() { foo".to_string(),
-    }));
-
-    reset_lsp_capability_lookup_perf_counter();
-    let _ = store.dispatch(Action::RunCommand(Command::InsertChar('x')));
-    let calls_for_x = lsp_capability_lookup_perf_counter();
-
-    reset_lsp_capability_lookup_perf_counter();
-    let _ = store.dispatch(Action::RunCommand(Command::InsertChar('(')));
-    let calls_for_lparen = lsp_capability_lookup_perf_counter();
-
-    eprintln!(
-        "[experiment] insert_char_capability_lookup x_calls={} lparen_calls={}",
-        calls_for_x, calls_for_lparen
-    );
-
-    assert!(
-        calls_for_x >= 1,
-        "expected at least one capability lookup, got {calls_for_x}"
-    );
-    assert!(
-        calls_for_lparen >= 1,
-        "expected at least one capability lookup, got {calls_for_lparen}"
     );
 }
 
@@ -2527,20 +2395,14 @@ fn delete_reuses_one_syntax_facts_snapshot_in_reducer() {
 }
 
 #[test]
-fn lsp_workspace_edit_applies_to_all_open_tabs_for_path() {
+fn lsp_workspace_edit_applies_to_open_tab() {
     let mut store = new_store();
-    store.state.editor.ensure_panes(2);
 
     let path = store.state.workspace_root.join("test.rs");
     let content = "hello\nworld\n".to_string();
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
         pane: 0,
-        path: path.clone(),
-        content: content.clone(),
-    }));
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 1,
         path: path.clone(),
         content,
     }));
@@ -2572,18 +2434,6 @@ fn lsp_workspace_edit_applies_to_all_open_tabs_for_path() {
             .state
             .editor
             .pane(0)
-            .unwrap()
-            .active_tab()
-            .unwrap()
-            .buffer
-            .text(),
-        "hello\nrust\n"
-    );
-    assert_eq!(
-        store
-            .state
-            .editor
-            .pane(1)
             .unwrap()
             .active_tab()
             .unwrap()
@@ -2789,22 +2639,6 @@ fn expand_snippet_strips_tabstops_and_keeps_placeholder_text() {
     assert_eq!(out.text, "${not_a_placeholder}");
     assert!(out.cursor.is_none());
     assert!(out.selection.is_none());
-}
-
-#[test]
-fn completion_plain_text_keeps_server_text_literal() {
-    use crate::kernel::language::adapter::TextEditPlan;
-    let insertion =
-        CompletionInsertion::from_plan(TextEditPlan::from_plain_text("println!()".to_string()));
-    assert_eq!(insertion.text, "println!()");
-    assert!(insertion.cursor.is_none());
-    assert!(insertion.selection.is_none());
-
-    let insertion =
-        CompletionInsertion::from_plan(TextEditPlan::from_plain_text("no_parens".to_string()));
-    assert_eq!(insertion.text, "no_parens");
-    assert!(insertion.cursor.is_none());
-    assert!(insertion.selection.is_none());
 }
 
 #[test]

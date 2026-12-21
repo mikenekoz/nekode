@@ -1,9 +1,9 @@
 use super::super::util;
 use super::super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::{Action as KernelAction, OverlayKind, SearchResultItem};
-use crate::tui::view::EventResult;
 
 impl Workbench {
     /// 居中浮层鼠标：点击框外即关闭；点击结果行选中并打开；滚轮滚动列表。
@@ -32,10 +32,7 @@ impl Workbench {
                 };
                 let visible_row = (event.row - list.y) as usize;
 
-                match kind {
-                    OverlayKind::Search => self.click_search_row(visible_row),
-                    _ => self.click_flat_row(visible_row, self.flat_scroll_offset(kind), kind),
-                }
+                self.click_overlay_row(kind, visible_row);
                 EventResult::Consumed
             }
             MouseEventKind::ScrollUp => {
@@ -52,60 +49,25 @@ impl Workbench {
         }
     }
 
-    fn flat_scroll_offset(&self, kind: OverlayKind) -> usize {
-        match kind {
-            OverlayKind::Problems => self.store.state().problems.scroll_offset(),
-            OverlayKind::CodeActions => self.store.state().code_actions.scroll_offset(),
-            OverlayKind::Locations => self.store.state().locations.scroll_offset(),
-            OverlayKind::Symbols => self.store.state().symbols.scroll_offset(),
-            OverlayKind::Search => 0,
-        }
-    }
-
-    fn click_flat_row(&mut self, visible_row: usize, scroll_offset: usize, kind: OverlayKind) {
-        let row = visible_row + scroll_offset;
-        let items_len = match kind {
-            OverlayKind::Problems => self.store.state().problems.items().len(),
-            OverlayKind::CodeActions => self.store.state().code_actions.items().len(),
-            OverlayKind::Locations => self.store.state().locations.items().len(),
-            OverlayKind::Symbols => self.store.state().symbols.items().len(),
-            OverlayKind::Search => 0,
-        };
-        if row >= items_len {
+    fn click_overlay_row(&mut self, kind: OverlayKind, visible_row: usize) {
+        let state = self.store.state();
+        let list = state.overlay_list(kind);
+        let row = visible_row + list.scroll_offset();
+        if row >= list.row_count() {
             return;
         }
 
-        let click = match kind {
-            OverlayKind::Problems => KernelAction::ProblemsClickRow { row },
-            OverlayKind::CodeActions => KernelAction::CodeActionsClickRow { row },
-            OverlayKind::Locations => KernelAction::LocationsClickRow { row },
-            OverlayKind::Symbols => KernelAction::SymbolsClickRow { row },
-            OverlayKind::Search => return,
+        let is_file_header = kind == OverlayKind::Search
+            && matches!(
+                state.search.list.items().get(row),
+                Some(SearchResultItem::FileHeader { .. })
+            );
+        let command = if is_file_header {
+            Command::SearchResultsToggleExpand
+        } else {
+            Command::SearchResultsOpenSelected
         };
-        let _ = self.dispatch_kernel(click);
-        let _ = self.dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsOpenSelected));
-    }
-
-    fn click_search_row(&mut self, visible_row: usize) {
-        let scroll_offset = self.store.state().search.panel_view.scroll_offset;
-        let row = visible_row + scroll_offset;
-        let items_len = self.store.state().search.items.len();
-        if row >= items_len {
-            return;
-        }
-
-        let item = self.store.state().search.items.get(row).copied();
-        let _ = self.dispatch_kernel(KernelAction::SearchClickRow { row });
-        match item {
-            Some(SearchResultItem::FileHeader { .. }) => {
-                let _ = self
-                    .dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsToggleExpand));
-            }
-            Some(SearchResultItem::MatchLine { .. }) => {
-                let _ = self
-                    .dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsOpenSelected));
-            }
-            None => {}
-        }
+        let _ = self.dispatch_kernel(KernelAction::ListClickRow { kind, row });
+        let _ = self.dispatch_kernel(KernelAction::RunCommand(command));
     }
 }

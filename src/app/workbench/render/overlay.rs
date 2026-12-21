@@ -1,6 +1,6 @@
 use super::super::Workbench;
 use crate::core::text_window::keep_tail;
-use crate::kernel::{OverlayKind, SearchResultItem};
+use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};
@@ -180,7 +180,9 @@ impl Workbench {
             self.paint_search_head(painter, layout.content);
         }
 
-        self.sync_overlay_view_height(kind, layout.list.h);
+        if layout.list.h > 0 {
+            self.render_cache.overlay_height.set((kind, layout.list.h));
+        }
         if state.len == 0 {
             painter.text_clipped(
                 Pos::new(layout.list.x + 1, layout.list.y),
@@ -205,54 +207,19 @@ impl Workbench {
     }
 
     fn overlay_list_state(&self, kind: OverlayKind) -> ListState {
-        let state = self.store.state();
-        let (len, scroll, selected, empty_message) = match kind {
-            OverlayKind::Problems => (
-                state.problems.items().len(),
-                state.problems.scroll_offset(),
-                state.problems.selected_index(),
-                "No problems",
-            ),
-            OverlayKind::CodeActions => (
-                state.code_actions.items().len(),
-                state.code_actions.scroll_offset(),
-                state.code_actions.selected_index(),
-                "No code actions here",
-            ),
-            OverlayKind::Locations => (
-                state.locations.items().len(),
-                state.locations.scroll_offset(),
-                state.locations.selected_index(),
-                "No references",
-            ),
-            OverlayKind::Symbols => (
-                state.symbols.items().len(),
-                state.symbols.scroll_offset(),
-                state.symbols.selected_index(),
-                "No symbols",
-            ),
-            OverlayKind::Search => (
-                state.search.items.len(),
-                state.search.panel_view.scroll_offset,
-                state.search.selected_index,
-                "",
-            ),
-        };
+        let list = self.store.state().overlay_list(kind);
+        let len = list.row_count();
         ListState {
             len,
-            scroll: scroll.min(len),
-            selected: selected.min(len.saturating_sub(1)),
-            empty_message,
-        }
-    }
-
-    fn sync_overlay_view_height(&mut self, kind: OverlayKind, height: u16) {
-        match kind {
-            OverlayKind::Problems => self.sync_problems_view_height(height),
-            OverlayKind::CodeActions => self.sync_code_actions_view_height(height),
-            OverlayKind::Locations => self.sync_locations_view_height(height),
-            OverlayKind::Symbols => self.sync_symbols_view_height(height),
-            OverlayKind::Search => self.sync_search_view_height(height),
+            scroll: list.scroll_offset().min(len),
+            selected: list.selected_index().min(len.saturating_sub(1)),
+            empty_message: match kind {
+                OverlayKind::Problems => "No problems",
+                OverlayKind::CodeActions => "No code actions here",
+                OverlayKind::Locations => "No references",
+                OverlayKind::Symbols => "No symbols",
+                OverlayKind::Search => "",
+            },
         }
     }
 
@@ -286,7 +253,7 @@ impl Workbench {
     /// 搜索的输入行与统计行。
     fn paint_search_head(&self, painter: &mut Painter, area: UiRect) {
         let theme = &self.theme.core;
-        let snapshot = self.store.state().search.snapshot();
+        let search = &self.store.state().search;
         let prompt = " / ";
         painter.text_clipped(
             Pos::new(area.x, area.y),
@@ -297,30 +264,29 @@ impl Workbench {
         let query_x = area.x + prompt.width() as u16;
         painter.text_clipped(
             Pos::new(query_x, area.y),
-            snapshot.search_text,
+            &search.query,
             UiStyle::default().fg(theme.palette_fg).add_mod(Mod::BOLD),
             area,
         );
         // 输入恒在末尾，画一格反色当光标。
         painter.style_rect(
-            UiRect::new(query_x + snapshot.search_text.width() as u16, area.y, 1, 1)
-                .intersect(area),
+            UiRect::new(query_x + search.query.width() as u16, area.y, 1, 1).intersect(area),
             UiStyle::default().add_mod(Mod::REVERSE),
         );
 
-        let summary = if snapshot.searching {
+        let summary = if search.searching {
             format!(
                 "Searching… {} files ({} with matches)",
-                snapshot.files_searched, snapshot.files_with_matches
+                search.files_searched, search.files_with_matches
             )
-        } else if let Some(err) = snapshot.last_error {
+        } else if let Some(err) = &search.last_error {
             format!("Error: {err}")
-        } else if snapshot.total_matches > 0 {
+        } else if search.total_matches > 0 {
             format!(
                 "{} results in {} files",
-                snapshot.total_matches, snapshot.file_count
+                search.total_matches, search.file_count
             )
-        } else if !snapshot.search_text.is_empty() {
+        } else if !search.query.is_empty() {
             "No results".to_string()
         } else {
             "Type to search in all files".to_string()
@@ -335,7 +301,7 @@ impl Workbench {
             muted,
             summary_row,
         );
-        if !snapshot.items.is_empty() && needed <= area.w as usize {
+        if search.list.row_count() > 0 && needed <= area.w as usize {
             let x = area.right() - hint.width() as u16;
             painter.text_clipped(Pos::new(x, summary_row.y), hint, muted, summary_row);
         }
@@ -474,7 +440,7 @@ impl Workbench {
         let search = &self.store.state().search;
         let theme = &self.theme.core;
         let muted = UiStyle::default().fg(theme.palette_muted_fg);
-        match *search.items.get(index)? {
+        match *search.list.items().get(index)? {
             SearchResultItem::FileHeader { file_index } => {
                 let file = search.files.get(file_index)?;
                 let icon = if file.expanded { "▾ " } else { "▸ " };
@@ -527,7 +493,7 @@ impl Workbench {
                 })
             }
             OverlayKind::Search => {
-                let (file_index, match_index) = match *state.search.items.get(selected)? {
+                let (file_index, match_index) = match *state.search.list.items().get(selected)? {
                     SearchResultItem::FileHeader { file_index } => (file_index, 0),
                     SearchResultItem::MatchLine {
                         file_index,

@@ -75,37 +75,32 @@ pub enum SyntaxDirectiveContext {
 const _: () = assert!(SyntaxColorGroup::Tag as usize == SyntaxColorGroup::COUNT - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
 pub enum HighlightKind {
-    Comment = 0,
-    String = 1,
-    Regex = 2,
-    Keyword = 3,
-    KeywordControl = 4,
-    KeywordOperator = 5,
-    Type = 6,
-    TypeBuiltin = 7,
-    Number = 8,
-    Boolean = 9,
-    Function = 10,
-    Method = 11,
-    Macro = 12,
-    Namespace = 13,
-    Variable = 14,
-    Parameter = 15,
-    Property = 16,
-    Constant = 17,
-    EnumMember = 18,
-    Attribute = 19,
-    Lifetime = 20,
-    Operator = 21,
-    Tag = 22,
-    TagAttribute = 23,
+    Comment,
+    String,
+    Regex,
+    Keyword,
+    KeywordControl,
+    KeywordOperator,
+    Type,
+    TypeBuiltin,
+    Number,
+    Boolean,
+    Function,
+    Method,
+    Macro,
+    Namespace,
+    Variable,
+    Parameter,
+    Property,
+    Constant,
+    Attribute,
+    Lifetime,
+    Tag,
+    TagAttribute,
 }
 
 impl HighlightKind {
-    pub const COUNT: usize = 24;
-
     /// Tree traversal should skip the node's children when a highlight kind is a "leaf".
     pub const fn is_leaf(self) -> bool {
         matches!(
@@ -136,16 +131,11 @@ impl HighlightKind {
             Self::Parameter => SyntaxColorGroup::Variable,
             Self::Property => SyntaxColorGroup::Variable,
             Self::Constant => SyntaxColorGroup::Constant,
-            Self::EnumMember => SyntaxColorGroup::Constant,
-            Self::Operator => SyntaxColorGroup::Operator,
             Self::Tag => SyntaxColorGroup::Tag,
             Self::TagAttribute => SyntaxColorGroup::Attribute,
         }
     }
 }
-
-const _: () = assert!(HighlightKind::COUNT == 24);
-const _: () = assert!(HighlightKind::TagAttribute as usize == HighlightKind::COUNT - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HighlightSpan {

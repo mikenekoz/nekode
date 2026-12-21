@@ -4,23 +4,11 @@ use crate::models::Granularity;
 
 fn tab_with_content(text: &str, viewport_height: usize) -> EditorTabState {
     let config = EditorConfig::default();
-    let mut tab = EditorTabState::untitled(TabId::new(1), &config);
+    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     tab.buffer = crate::models::TextBuffer::from_text(text);
     tab.viewport.height = viewport_height;
     tab.viewport.width = 40;
     tab
-}
-
-#[test]
-fn place_cursor_sets_position_and_selection() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 5, Granularity::Char, tab_size);
-    let (row, col) = tab.buffer.cursor();
-    assert_eq!(row, 0);
-    assert_eq!(col, 5);
-    assert!(tab.buffer.selection().is_some());
 }
 
 #[test]
@@ -99,7 +87,7 @@ fn place_cursor_line_selects_full_line() {
 #[test]
 fn add_cursor_at_demotes_old_primary() {
     let config = EditorConfig::default();
-    let mut tab = EditorTabState::untitled(TabId::new(1), &config);
+    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     tab.buffer = crate::models::TextBuffer::from_text("abc\ndef\n");
     tab.viewport.height = 10;
     tab.viewport.width = 40;

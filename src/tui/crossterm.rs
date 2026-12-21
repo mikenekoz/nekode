@@ -7,7 +7,7 @@ pub fn into_input_event(event: crossterm::event::Event) -> InputEvent {
     match event {
         crossterm::event::Event::Key(key) => InputEvent::Key(into_key_event(key)),
         crossterm::event::Event::Mouse(mouse) => InputEvent::Mouse(into_mouse_event(mouse)),
-        crossterm::event::Event::Resize(w, h) => InputEvent::Resize(w, h),
+        crossterm::event::Event::Resize(..) => InputEvent::Resize,
         crossterm::event::Event::FocusGained => InputEvent::FocusGained,
         crossterm::event::Event::FocusLost => InputEvent::FocusLost,
         crossterm::event::Event::Paste(s) => InputEvent::Paste(s),

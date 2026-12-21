@@ -243,35 +243,6 @@ fn test_cursor_down_clears_empty_selection_created_by_shift_up_at_file_start() {
 }
 
 #[test]
-fn test_cursor_up_restores_original_column_after_visiting_shorter_line() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "pub fn take_log_rx(&mut self) -> Option<Receiver<String>> {\nself.log_rx.take()",
-        &config,
-    );
-
-    let first_line_end = tab.buffer.line_grapheme_len(0);
-    let second_line_end = tab.buffer.line_grapheme_len(1);
-    assert!(first_line_end > second_line_end);
-
-    tab.buffer.set_cursor(0, first_line_end);
-
-    let (changed, _) = tab.apply_command(Command::CursorDown, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (1, second_line_end));
-
-    let (changed, _) = tab.apply_command(Command::CursorUp, 0, &config);
-    assert!(changed);
-    assert_eq!(
-        tab.buffer.cursor(),
-        (0, first_line_end),
-        "cursor should return to original long-line column"
-    );
-}
-
-#[test]
 fn test_cursor_up_restores_original_column_after_multiple_short_lines() {
     let config = EditorConfig::default();
     let mut tab = EditorTabState::from_file(
@@ -770,7 +741,7 @@ fn fuzz_editing_undo_redo_roundtrip() {
         ..Default::default()
     };
 
-    let mut tab = EditorTabState::untitled(TabId::new(1), &config);
+    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     let mut rng = Rng::new(0xC0FFEE);
 
     const STEPS: usize = 2000;

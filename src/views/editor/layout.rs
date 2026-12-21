@@ -2,22 +2,6 @@ use crate::kernel::editor::EditorPaneState;
 use crate::kernel::services::ports::EditorConfig;
 use crate::ui::core::geom::Rect;
 
-/// 编辑器 pane 的外层/内层矩形（纯几何）。单编辑区，`outer`/`inner` 恒等于铺满 `area`。
-/// render 消费 `outer`、interaction 消费 `inner`，保留 Vec 形态以兼容既有消费点。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaneRects {
-    pub outer: Vec<Rect>,
-    pub inner: Vec<Rect>,
-}
-
-/// 返回铺满 `area` 的单一编辑区矩形。
-pub fn compute_pane_rects(area: Rect) -> PaneRects {
-    PaneRects {
-        outer: vec![area],
-        inner: vec![area],
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerticalScrollbarMetrics {
     pub track_area: Rect,
@@ -27,10 +11,6 @@ pub struct VerticalScrollbarMetrics {
 }
 
 impl VerticalScrollbarMetrics {
-    pub fn thumb_top(&self) -> u16 {
-        self.thumb_area.y.saturating_sub(self.track_area.y)
-    }
-
     pub fn line_offset_for_thumb_top(&self, thumb_top: u16) -> usize {
         if self.max_offset == 0 || self.thumb_range == 0 {
             return 0;
@@ -59,7 +39,6 @@ pub struct EditorPaneLayout {
     pub gutter_area: Rect,
     pub content_area: Rect,
     pub v_scrollbar_area: Option<Rect>,
-    pub gutter_width: u16,
 }
 
 pub fn compute_editor_pane_layout(
@@ -81,7 +60,6 @@ pub fn compute_editor_pane_layout(
             gutter_area: Rect::default(),
             content_area: Rect::default(),
             v_scrollbar_area: None,
-            gutter_width: 0,
         };
     }
 
@@ -106,7 +84,7 @@ pub fn compute_editor_pane_layout(
         area.h.saturating_sub(chrome_h),
     );
 
-    let (gutter_width, gutter_area, content_area) = compute_gutter(editor_area, pane, config);
+    let (gutter_area, content_area) = compute_gutter(editor_area, pane, config);
     let (content_area, v_scrollbar_area) =
         compute_vertical_scrollbar(editor_area, content_area, pane);
 
@@ -119,7 +97,6 @@ pub fn compute_editor_pane_layout(
         gutter_area,
         content_area,
         v_scrollbar_area,
-        gutter_width,
     }
 }
 
@@ -127,10 +104,9 @@ fn compute_gutter(
     editor_area: Rect,
     pane: &EditorPaneState,
     config: &EditorConfig,
-) -> (u16, Rect, Rect) {
+) -> (Rect, Rect) {
     if editor_area.is_empty() || !config.show_line_numbers {
         return (
-            0,
             Rect::default(),
             Rect::new(editor_area.x, editor_area.y, editor_area.w, editor_area.h),
         );
@@ -138,7 +114,6 @@ fn compute_gutter(
 
     let Some(tab) = pane.active_tab() else {
         return (
-            0,
             Rect::default(),
             Rect::new(editor_area.x, editor_area.y, editor_area.w, editor_area.h),
         );
@@ -151,7 +126,6 @@ fn compute_gutter(
 
     if gutter_width == 0 || gutter_width >= editor_area.w {
         return (
-            gutter_width,
             Rect::new(editor_area.x, editor_area.y, gutter_width, editor_area.h),
             Rect::default(),
         );
@@ -165,7 +139,7 @@ fn compute_gutter(
         editor_area.h,
     );
 
-    (gutter_width, gutter_area, content_area)
+    (gutter_area, content_area)
 }
 
 fn compute_vertical_scrollbar(

@@ -4,7 +4,7 @@ use super::*;
 fn state_with(len: u32, view_height: usize) -> ListSelectionState<u32> {
     let mut state = ListSelectionState::default();
     state.set_view_height(view_height);
-    state.replace_items((0..len).collect());
+    state.set_items((0..len).collect());
     state
 }
 
@@ -132,29 +132,34 @@ fn clear_resets_and_reports_change() {
 }
 
 #[test]
-fn replace_items_reclamps_stale_selection_and_scroll() {
+fn set_items_reclamps_stale_selection_and_scroll() {
     let mut state = state_with(10, 3);
     state.click_row(9);
     assert_eq!(state.selected_index(), 9);
     assert_eq!(state.scroll_offset(), 7);
     // 换成更短的列表 → 陈旧的选中下标与滚动偏移被钳回合法范围
-    state.replace_items(vec![10, 11, 12]);
+    state.set_items(vec![10, 11, 12]);
     assert_eq!(state.items(), &[10, 11, 12]);
     assert_eq!(state.selected_index(), 2); // min(9, len - 1)
     assert_eq!(state.scroll_offset(), 0); // max_scroll = 3 - 3 = 0
 }
 
 #[test]
-fn items_mut_then_clamp_reclamps() {
-    // Problems 走的增量路径：经 items_mut 直接改条目，再 clamp_after_items_changed 收尾。
+fn editing_items_reclamps_selection_and_scroll() {
     let mut state = state_with(10, 4);
-    state.click_row(8); // index 8，scroll = 8 + 1 - 4 = 5
-    assert_eq!(state.scroll_offset(), 5);
-    state.items_mut().truncate(2);
-    state.clamp_after_items_changed();
+    state.click_row(8);
+    assert_eq!(state.scroll_offset(), 5); // 8 + 1 - 4
+    state.edit_items(|items| items.truncate(2));
     assert_eq!(state.items().len(), 2);
-    assert_eq!(state.selected_index(), 1); // min(8, len - 1)
-    assert_eq!(state.scroll_offset(), 0); // max_scroll = 2 - 4 → 0
+    assert_eq!(state.selected_index(), 1);
+    assert_eq!(state.scroll_offset(), 0);
+}
+
+#[test]
+fn setting_equal_items_is_noop() {
+    let mut state = state_with(3, 5);
+    assert!(!state.set_items(vec![0, 1, 2]));
+    assert!(state.set_items(vec![0, 1, 3]));
 }
 
 #[test]

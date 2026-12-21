@@ -72,7 +72,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
 
     {
         let _scope = perf::scope("render.editors");
-        workbench.render_editor_panes(backend, editor_area);
+        workbench.render_editor(backend, editor_area);
     }
 
     if workbench.store.state().ui.overlay.is_visible() {
@@ -150,26 +150,15 @@ fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: R
 
     if let Some(pos) = workbench.ui_runtime.last_pos() {
         let label = match payload {
-            DragPayload::Tab { from_pane, tab_id } => {
-                let tab_id = TabId::new(*tab_id);
-                workbench
-                    .store
-                    .state()
-                    .editor
-                    .pane(*from_pane)
-                    .and_then(|pane| pane.tabs.iter().find(|t| t.id == tab_id))
-                    .or_else(|| {
-                        workbench
-                            .store
-                            .state()
-                            .editor
-                            .panes
-                            .iter()
-                            .flat_map(|pane| pane.tabs.iter())
-                            .find(|t| t.id == tab_id)
-                    })
-                    .map(|tab| tab.title.clone())
-            }
+            DragPayload::Tab { tab_id } => workbench
+                .store
+                .state()
+                .editor
+                .panes
+                .iter()
+                .flat_map(|pane| &pane.tabs)
+                .find(|tab| tab.id == TabId::new(*tab_id))
+                .map(|tab| tab.title.clone()),
             DragPayload::ExplorerNode { node_id } => {
                 let node_id = NodeId::from_raw(*node_id);
                 workbench
@@ -219,7 +208,7 @@ fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: R
             DropIntent::TabToTabBar { to_pane: pane } => {
                 if let Some(pos) = workbench.ui_runtime.last_pos() {
                     if let Some(pane_state) = workbench.store.state().editor.pane(pane) {
-                        if let Some(to_area) = workbench.frame_layout.editor.inner(pane) {
+                        if let Some(to_area) = workbench.frame_layout.editor_area {
                             let config = &workbench.store.state().editor.config;
                             let layout = compute_editor_pane_layout(to_area, pane_state, config);
                             let hovered_to = workbench
@@ -260,7 +249,7 @@ fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: R
             }
             DropIntent::ExplorerToEditorArea { pane } => {
                 if let Some(pane_state) = workbench.store.state().editor.pane(pane) {
-                    if let Some(to_area) = workbench.frame_layout.editor.inner(pane) {
+                    if let Some(to_area) = workbench.frame_layout.editor_area {
                         let config = &workbench.store.state().editor.config;
                         let layout = compute_editor_pane_layout(to_area, pane_state, config);
 
@@ -359,7 +348,7 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
         FocusTarget::Explorer => None,
         FocusTarget::Editor => {
             let pane = workbench.store.state().ui.editor_layout.active_pane;
-            let area = workbench.frame_layout.editor.inner(pane)?;
+            let area = workbench.frame_layout.editor_area?;
             let pane_state = workbench.store.state().editor.pane(pane)?;
             let config = &workbench.store.state().editor.config;
             let layout = compute_editor_pane_layout(area, pane_state, config);

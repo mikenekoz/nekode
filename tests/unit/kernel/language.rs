@@ -82,26 +82,6 @@ fn from_code_fence_maps_union_of_view_and_adapter_aliases() {
 }
 
 #[test]
-fn lsp_language_id_mapping_is_correct() {
-    let cases = [
-        (LanguageId::Rust, "rust"),
-        (LanguageId::Go, "go"),
-        (LanguageId::Python, "python"),
-        (LanguageId::JavaScript, "javascript"),
-        (LanguageId::TypeScript, "typescript"),
-        (LanguageId::Jsx, "javascriptreact"),
-        (LanguageId::Tsx, "typescriptreact"),
-        (LanguageId::C, "c"),
-        (LanguageId::Cpp, "cpp"),
-        (LanguageId::Java, "java"),
-    ];
-
-    for (language, expected) in cases {
-        assert_eq!(language.language_id(), expected);
-    }
-}
-
-#[test]
 fn server_kind_mapping_is_correct() {
     let cases = [
         (LanguageId::Rust, Some(LspServerKind::RustAnalyzer)),
@@ -284,7 +264,7 @@ fn keyword_item(label: &str) -> LspCompletionItem {
 fn normalize_plan(
     tab: &crate::kernel::editor::EditorTabState,
     item: &LspCompletionItem,
-) -> crate::kernel::language::TextEditPlan {
+) -> crate::kernel::language::adapter::TextEditPlan {
     let adapter = crate::kernel::language::adapter_for(tab.language());
     adapter.completion_protocol().normalize_completion_text(
         &crate::kernel::language::CompletionContext::live(
@@ -317,7 +297,7 @@ fn fallback_item(tab: &crate::kernel::editor::EditorTabState, label: &str) -> Ls
 fn normalize_snapshot_plan(
     tab: &crate::kernel::editor::EditorTabState,
     item: &LspCompletionItem,
-) -> crate::kernel::language::TextEditPlan {
+) -> crate::kernel::language::adapter::TextEditPlan {
     let adapter = crate::kernel::language::adapter_for(tab.language());
     let runtime = crate::kernel::language::LanguageRuntimeContext::new(
         tab.language(),
@@ -337,10 +317,6 @@ fn default_adapter_does_not_synthesize_callable_fallback() {
 
     assert_eq!(plan.text, "print");
     assert_eq!(plan.cursor, None);
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::PlainText
-    );
 }
 
 #[test]
@@ -350,10 +326,6 @@ fn rust_adapter_does_not_synthesize_callable_fallback() {
 
     assert_eq!(plan.text, "println");
     assert_eq!(plan.cursor, None);
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::PlainText
-    );
 }
 
 #[test]
@@ -381,10 +353,6 @@ fn rust_adapter_enhances_fn_keyword_snippet_with_return_placeholder() {
     assert_eq!(plan.selection, Some((3, 7)));
     assert_eq!(plan.cursor, Some(7));
     assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::SynthesizedSnippet
-    );
-    assert_eq!(
         plan.tabstops
             .iter()
             .map(|tabstop| tabstop.index)
@@ -403,10 +371,6 @@ fn c_family_adapter_applies_callable_fallback_in_normal_context() {
 
     assert_eq!(plan.text, "printf()");
     assert_eq!(plan.cursor, Some("printf(".chars().count()));
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::CallableTemplate
-    );
 }
 
 #[test]
@@ -422,11 +386,6 @@ fn c_family_adapter_disables_callable_fallback_in_special_contexts() {
         let plan = normalize_plan(&tab, &callable_item(insert_text));
         assert_eq!(plan.text, insert_text, "case: {content}");
         assert!(plan.cursor.is_none(), "case: {content}");
-        assert_eq!(
-            plan.strategy,
-            crate::kernel::language::TextEditStrategy::PlainText,
-            "case: {content}"
-        );
     }
 }
 
@@ -448,10 +407,6 @@ fn c_family_adapter_does_not_append_trailing_space_to_keywords() {
 
     assert_eq!(plan.text, "int");
     assert_eq!(plan.cursor, None);
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::PlainText
-    );
 }
 
 #[test]
@@ -462,10 +417,6 @@ fn c_family_adapter_does_not_append_trailing_space_in_template_arguments() {
 
     assert_eq!(plan.text, "int");
     assert_eq!(plan.cursor, None);
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::PlainText
-    );
 }
 
 #[test]
@@ -476,10 +427,6 @@ fn c_family_directive_fallback_items_keep_required_space() {
 
     assert_eq!(plan.text, "include ");
     assert_eq!(plan.cursor, None);
-    assert_eq!(
-        plan.strategy,
-        crate::kernel::language::TextEditStrategy::PlainText
-    );
 }
 
 #[test]
@@ -521,7 +468,7 @@ fn syntax_bridge_reports_identifier_bounds_and_member_access() {
     assert_eq!(facts.identifier_bounds, Some((5, 8)));
     assert_eq!(
         facts.member_access_kind,
-        Some(crate::kernel::language::MemberAccessKind::Scope)
+        Some(crate::kernel::language::adapter::MemberAccessKind::Scope)
     );
 }
 
@@ -532,7 +479,6 @@ fn markdown_adapter_still_provides_fallback_syntax_facts() {
     let facts = adapter.syntax().syntax_facts(&tab);
 
     assert_eq!(adapter.features().lsp_server, None);
-    assert!(!adapter.features().has_syntax);
     assert_eq!(facts.identifier_bounds, Some((0, 5)));
     assert!(!facts.in_string);
     assert!(!facts.in_comment);

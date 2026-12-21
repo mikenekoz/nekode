@@ -1,151 +1,76 @@
 use super::*;
-use std::time::Instant;
 
-fn match_item(file_index: usize, match_index: usize) -> Match {
-    let base = file_index * 10_000 + match_index * 8;
-    Match::new(base, base + 3, match_index, match_index)
-}
-
-fn seeded_state(files: usize, matches_per_file: usize) -> SearchState {
+/// 搜到 `files` 个文件，每个 `matches_per_file` 处匹配。
+fn searched(files: usize, matches_per_file: usize) -> SearchState {
     let mut state = SearchState::default();
-    state.panel_view.view_height = 20;
-
+    state.list.set_view_height(20);
+    state.set_active_search_id(1);
     for file_index in 0..files {
-        let matches: Vec<Match> = (0..matches_per_file)
-            .map(|match_index| match_item(file_index, match_index))
+        let matches = (0..matches_per_file)
+            .map(|line| Match::new(line * 8, line * 8 + 3, line, 0))
             .collect();
-        state.files.push(SearchFileResult {
-            path: PathBuf::from(format!("src/file_{file_index:04}.rs")),
-            matches,
-            expanded: true,
+        state.apply_message(GlobalSearchMessage::FileMatches {
+            search_id: 1,
+            file_matches: FileMatches {
+                path: PathBuf::from(format!("file_{file_index}.rs")),
+                matches,
+            },
         });
-        state
-            .items
-            .push(SearchResultItem::FileHeader { file_index });
-        for match_index in 0..matches_per_file {
-            state.items.push(SearchResultItem::MatchLine {
-                file_index,
-                match_index,
-            });
-        }
     }
-
     state
 }
 
-#[test]
-fn test_query_editing() {
-    let mut state = SearchState::default();
-    assert!(state.append_query_char('h'));
-    assert!(state.append_query_char('i'));
-    assert_eq!(state.query, "hi");
-
-    assert!(state.backspace_query());
-    assert_eq!(state.query, "h");
-
-    assert!(state.backspace_query());
-    assert!(state.query.is_empty());
-
-    // 空查询再退格无变化。
-    assert!(!state.backspace_query());
+fn rows_of(state: &SearchState, file: usize) -> usize {
+    let in_file = |row: &&SearchResultItem| matches!(row, SearchResultItem::MatchLine { file_index, .. } if *file_index == file);
+    state.list.items().iter().filter(in_file).count()
 }
 
 #[test]
-fn test_selection_wraps() {
-    let mut state = SearchState::default();
-    state.files.push(SearchFileResult {
-        path: PathBuf::from("a"),
-        matches: vec![Match {
-            start: 0,
-            end: 1,
-            line: 0,
-            col: 0,
-        }],
-        expanded: true,
+fn collapsing_a_file_hides_its_matches_and_selects_the_header() {
+    let mut state = searched(3, 3);
+    let total = state.list.row_count();
+    state.list.select(2); // 第一个文件的第二处匹配
+
+    assert!(state.toggle_file(0));
+    assert_eq!(state.list.row_count(), total - 3);
+    assert_eq!(rows_of(&state, 0), 0);
+    assert_eq!(state.list.selected_index(), 0);
+
+    assert!(state.toggle_file(0));
+    assert_eq!(state.list.row_count(), total);
+    assert_eq!(rows_of(&state, 0), 3);
+}
+
+#[test]
+fn toggling_an_earlier_file_keeps_the_same_row_selected() {
+    let mut state = searched(4, 2);
+    state.list.select(7);
+    let selected = *state.list.selected().unwrap();
+
+    assert!(state.toggle_file(1));
+    assert_eq!(state.list.selected(), Some(&selected));
+    assert!(state.toggle_file(1));
+    assert_eq!(state.list.selected(), Some(&selected));
+}
+
+#[test]
+fn toggling_on_a_match_row_does_nothing() {
+    let mut state = searched(1, 2);
+    state.list.select(1);
+    assert!(!state.toggle_selected_file());
+    state.list.select(0);
+    assert!(state.toggle_selected_file());
+}
+
+#[test]
+fn messages_from_a_previous_search_are_ignored() {
+    let mut state = searched(1, 1);
+    let rows = state.list.row_count();
+    let changed = state.apply_message(GlobalSearchMessage::Error {
+        search_id: 0,
+        message: "stale".to_string(),
     });
-    state
-        .items
-        .push(SearchResultItem::FileHeader { file_index: 0 });
-    state.items.push(SearchResultItem::MatchLine {
-        file_index: 0,
-        match_index: 0,
-    });
-
-    assert_eq!(state.selected_index, 0);
-    state.panel_view.view_height = 1;
-    assert!(state.move_selection(-1));
-    assert_eq!(state.selected_index, 1);
-    assert!(state.move_selection(1));
-    assert_eq!(state.selected_index, 0);
-}
-
-#[test]
-fn test_toggle_file_expanded_collapses_and_restores_rows() {
-    let mut state = seeded_state(3, 3);
-    let baseline_len = state.items.len();
-    state.selected_index = 2;
-
-    assert!(state.toggle_file_expanded(0));
-    assert!(!state.files[0].expanded);
-    assert_eq!(state.selected_index, 0);
-    assert_eq!(state.items.len(), baseline_len - 3);
-    assert!(!state
-        .items
-        .iter()
-        .any(|item| matches!(item, SearchResultItem::MatchLine { file_index: 0, .. })));
-
-    assert!(state.toggle_file_expanded(0));
-    assert!(state.files[0].expanded);
-    assert_eq!(state.items.len(), baseline_len);
-
-    let restored = state
-        .items
-        .iter()
-        .filter(|item| matches!(item, SearchResultItem::MatchLine { file_index: 0, .. }))
-        .count();
-    assert_eq!(restored, 3);
-}
-
-#[test]
-fn test_toggle_file_expanded_shifts_following_selection_index() {
-    let mut state = seeded_state(4, 2);
-    let before = state.items.len();
-    state.selected_index = 7;
-
-    assert!(state.toggle_file_expanded(1));
-    assert_eq!(state.items.len(), before - 2);
-    assert_eq!(state.selected_index, 5);
-}
-
-#[test]
-fn experiment_toggle_file_expanded_scale_baseline() {
-    let files = 600usize;
-    let matches_per_file = 12usize;
-    let loops = 400usize;
-    let mut state = seeded_state(files, matches_per_file);
-    let target = files / 2;
-
-    let start = Instant::now();
-    let mut changed_count = 0usize;
-    for _ in 0..loops {
-        changed_count += usize::from(state.toggle_file_expanded(target));
-        changed_count += usize::from(state.toggle_file_expanded(target));
-    }
-    let elapsed = start.elapsed();
-    let toggles = loops * 2;
-    let avg_us = elapsed.as_secs_f64() * 1_000_000.0 / toggles as f64;
-
-    eprintln!(
-        "[experiment] search_toggle_expand loops={} files={} matches_per_file={} items={} elapsed_ms={} avg_us={:.2} changed_count={}",
-        loops,
-        files,
-        matches_per_file,
-        state.items.len(),
-        elapsed.as_millis(),
-        avg_us,
-        changed_count
-    );
-
-    assert_eq!(changed_count, toggles);
-    assert!(state.files[target].expanded);
+    assert!(!changed);
+    assert_eq!(state.last_error, None);
+    assert_eq!(state.list.row_count(), rows);
 }

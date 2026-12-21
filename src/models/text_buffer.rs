@@ -117,18 +117,6 @@ impl TextBuffer {
         self.rope.len_chars()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rope.len_chars() == 0
-    }
-
-    pub fn line(&self, row: usize) -> Option<String> {
-        if row < self.rope.len_lines() {
-            Some(slice_to_cow(self.rope.line(row)).into_owned())
-        } else {
-            None
-        }
-    }
-
     pub fn line_slice(&self, row: usize) -> Option<ropey::RopeSlice<'_>> {
         if row < self.rope.len_lines() {
             Some(self.rope.line(row))

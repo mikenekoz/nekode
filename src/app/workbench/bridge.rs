@@ -1,4 +1,4 @@
-use super::Workbench;
+use super::{SearchJob, Workbench};
 use crate::kernel::lsp_registry;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{
@@ -30,7 +30,7 @@ impl Workbench {
             let _scope = perf::scope("kernel.reduce");
             self.store.dispatch(action)
         };
-        self.sync_editor_search_slots();
+        self.sync_markdown_views();
         self.sync_lsp();
         self.sync_file_watcher();
         {
@@ -88,32 +88,6 @@ impl Workbench {
             started_at: Instant::now(),
         });
         true
-    }
-
-    fn sync_editor_search_slots(&mut self) {
-        let desired = self.store.state().ui.editor_layout.panes.max(1);
-
-        if desired < self.editor_search_tasks.len() {
-            for task in self.editor_search_tasks.iter().skip(desired).flatten() {
-                task.cancel();
-            }
-        }
-
-        self.editor_search_tasks.truncate(desired);
-        self.editor_search_rx.truncate(desired);
-
-        let current = self.editor_search_tasks.len();
-        if desired > current {
-            self.editor_search_tasks
-                .extend(std::iter::repeat_with(|| None).take(desired - current));
-            self.editor_search_rx
-                .extend(std::iter::repeat_with(|| None).take(desired - current));
-        }
-
-        self.interaction
-            .editor_mouse
-            .resize_with(desired, super::mouse_tracker::EditorMouseTracker::new);
-        self.sync_markdown_views();
     }
 
     fn run_effect(&mut self, effect: KernelEffect) {
@@ -263,19 +237,19 @@ impl Workbench {
                 use_regex,
             } => {
                 let _scope = perf::scope("effect.global_search");
-                if let Some(task) = self.global_search_task.take() {
-                    task.cancel();
-                }
-
-                let (tx, rx) = mpsc::sync_channel(super::GLOBAL_SEARCH_CHANNEL_CAP);
-                self.global_search_rx = Some(rx);
-
-                if let Some(service) = self.kernel_services.get::<GlobalSearchService>() {
-                    let task = service.search_in_dir(root, pattern, case_sensitive, use_regex, tx);
-                    let search_id = task.id();
-                    self.global_search_task = Some(task);
-                    let _ = self.dispatch_kernel(KernelAction::SearchStarted { search_id });
-                }
+                // 先丢掉旧任务再开新的，旧搜索随之取消。
+                self.global_search = None;
+                let Some(service) = self.kernel_services.get::<GlobalSearchService>() else {
+                    return;
+                };
+                let (tx, messages) = mpsc::sync_channel(super::GLOBAL_SEARCH_CHANNEL_CAP);
+                let task = service.search_in_dir(root, pattern, case_sensitive, use_regex, tx);
+                let search_id = task.id();
+                self.global_search = Some(SearchJob {
+                    _task: task,
+                    messages,
+                });
+                let _ = self.dispatch_kernel(KernelAction::SearchStarted { search_id });
             }
             KernelEffect::StartEditorSearch {
                 pane,
@@ -285,41 +259,23 @@ impl Workbench {
                 use_regex,
             } => {
                 let _scope = perf::scope("effect.editor_search");
-                self.sync_editor_search_slots();
-                if pane >= self.editor_search_tasks.len() {
+                self.editor_search = None;
+                let Some(service) = self.kernel_services.get::<SearchService>() else {
                     return;
-                }
-
-                if let Some(task) = self.editor_search_tasks[pane].take() {
-                    task.cancel();
-                }
-                self.editor_search_rx[pane] = None;
-
-                let (tx, rx) = mpsc::sync_channel(super::EDITOR_SEARCH_CHANNEL_CAP);
-                self.editor_search_rx[pane] = Some(rx);
-
-                if let Some(service) = self.kernel_services.get::<SearchService>() {
-                    let task = service.search_in_rope(rope, pattern, case_sensitive, use_regex, tx);
-                    let search_id = task.id();
-                    self.editor_search_tasks[pane] = Some(task);
-                    let _ =
-                        self.dispatch_kernel(KernelAction::Editor(EditorAction::SearchStarted {
-                            pane,
-                            search_id,
-                        }));
-                }
+                };
+                let (tx, messages) = mpsc::sync_channel(super::EDITOR_SEARCH_CHANNEL_CAP);
+                let task = service.search_in_rope(rope, pattern, case_sensitive, use_regex, tx);
+                let search_id = task.id();
+                self.editor_search = Some(SearchJob {
+                    _task: task,
+                    messages,
+                });
+                let _ = self.dispatch_kernel(KernelAction::Editor(EditorAction::SearchStarted {
+                    pane,
+                    search_id,
+                }));
             }
-            KernelEffect::CancelEditorSearch { pane } => {
-                let _scope = perf::scope("effect.cancel_search");
-                self.sync_editor_search_slots();
-                if pane >= self.editor_search_tasks.len() {
-                    return;
-                }
-                if let Some(task) = self.editor_search_tasks[pane].take() {
-                    task.cancel();
-                }
-                self.editor_search_rx[pane] = None;
-            }
+            KernelEffect::CancelEditorSearch => self.editor_search = None,
             KernelEffect::ComputeSyntaxHighlights {
                 tab_id,
                 version,
@@ -548,8 +504,8 @@ impl Workbench {
                 self.runtime
                     .apply_file_edits(position_encoding, resource_ops, edits);
             }
-            KernelEffect::Restart { path, hard } => {
-                self.pending_restart = Some(super::PendingRestart { path, hard });
+            KernelEffect::Restart { root } => {
+                self.pending_restart = Some(root);
             }
             KernelEffect::ReloadFile(request) => {
                 self.runtime.reload_file(request);

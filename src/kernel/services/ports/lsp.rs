@@ -214,19 +214,19 @@ pub struct LspTextChange {
     pub text: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspTextEdit {
     pub range: LspRange,
     pub new_text: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspWorkspaceFileEdit {
     pub path: PathBuf,
     pub edits: Vec<LspTextEdit>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LspResourceOp {
     CreateFile {
         path: PathBuf,
@@ -246,7 +246,7 @@ pub enum LspResourceOp {
     },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LspWorkspaceEdit {
     pub changes: Vec<LspWorkspaceFileEdit>,
     pub resource_ops: Vec<LspResourceOp>,
@@ -326,13 +326,13 @@ pub struct LspCompletionItem {
     pub data: Option<Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspCommand {
     pub command: String,
     pub arguments: Vec<Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspCodeAction {
     pub title: String,
     pub kind: Option<String>,

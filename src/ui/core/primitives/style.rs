@@ -11,7 +11,6 @@ pub enum Color {
 pub struct Mod(u16);
 
 impl Mod {
-    pub const NONE: Self = Self(0);
     pub const BOLD: Self = Self(1 << 0);
     pub const DIM: Self = Self(1 << 1);
     pub const UNDERLINE: Self = Self(1 << 2);
@@ -22,10 +21,6 @@ impl Mod {
 
     pub fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
     }
 }
 

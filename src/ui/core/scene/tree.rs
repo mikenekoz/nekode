@@ -6,7 +6,6 @@ use std::ops::{BitOr, BitOrAssign};
 pub struct Sense(u16);
 
 impl Sense {
-    pub const NONE: Self = Self(0);
     pub const HOVER: Self = Self(1 << 0);
     pub const CLICK: Self = Self(1 << 1);
     pub const CONTEXT_MENU: Self = Self(1 << 2);
@@ -33,15 +32,9 @@ impl BitOrAssign for Sense {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
-    Horizontal,
-    Vertical,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Unknown,
-    Splitter { axis: Axis },
+    Splitter,
     Tab { pane: usize, tab_id: u64 },
     TabBar { pane: usize },
     ExplorerRow { node_id: u64 },

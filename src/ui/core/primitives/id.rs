@@ -1,12 +1,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Id(pub u64);
 
-impl Id {
-    pub const fn raw(v: u64) -> Self {
-        Self(v)
-    }
-}
-
 /// A stable (build-independent) id builder based on FNV-1a 64-bit hashing.
 ///
 /// We avoid `std` hashers here because their output is not guaranteed to be

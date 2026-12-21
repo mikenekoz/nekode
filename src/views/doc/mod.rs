@@ -41,30 +41,13 @@ pub struct DocSpan {
     pub kind: DocSpanKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RenderCache {
     key: Option<RenderCacheKey>,
     lines: Arc<Vec<DocLine>>,
 }
 
-impl Default for RenderCache {
-    fn default() -> Self {
-        Self {
-            key: None,
-            lines: Arc::new(Vec::new()),
-        }
-    }
-}
-
 impl RenderCache {
-    pub fn key(&self) -> Option<RenderCacheKey> {
-        self.key
-    }
-
-    pub fn lines(&self) -> &[DocLine] {
-        self.lines.as_slice()
-    }
-
     pub fn clear(&mut self) {
         self.key = None;
         self.lines = Arc::new(Vec::new());
@@ -75,18 +58,18 @@ impl RenderCache {
         text: &str,
         width: u16,
         max_lines: usize,
-    ) -> (RenderCacheKey, Arc<Vec<DocLine>>, bool) {
+    ) -> (Arc<Vec<DocLine>>, bool) {
         let key = RenderCacheKey {
             text_hash: text_hash(text),
             width,
         };
         if self.key == Some(key) {
-            return (key, Arc::clone(&self.lines), true);
+            return (Arc::clone(&self.lines), true);
         }
 
         self.lines = Arc::new(render_markdown(text, width, max_lines));
         self.key = Some(key);
-        (key, Arc::clone(&self.lines), false)
+        (Arc::clone(&self.lines), false)
     }
 }
 
@@ -103,14 +86,6 @@ pub fn natural_width_with_tab_size(markdown: &str, tab_size: u8) -> usize {
         .map(|line| line_width_with_tabs(line.trim_end(), tab_size))
         .max()
         .unwrap_or(0)
-}
-
-pub fn clamp_scroll_offset(scroll: usize, total_lines: usize, view_height: usize) -> usize {
-    if view_height == 0 {
-        return 0;
-    }
-    let max_scroll = total_lines.saturating_sub(view_height);
-    scroll.min(max_scroll)
 }
 
 pub fn paint_doc_lines(

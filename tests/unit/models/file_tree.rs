@@ -2,29 +2,6 @@ use super::*;
 use slotmap::Key;
 
 #[test]
-fn test_new_tree() {
-    let tree = FileTree::new_with_root("test".into(), PathBuf::from("/test"));
-    assert!(tree.is_dir(tree.root()));
-    assert!(tree.is_expanded(tree.root()));
-}
-
-#[test]
-fn test_insert_child() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-
-    let file_id = tree
-        .insert_child(root, "file.txt".into(), NodeKind::File)
-        .unwrap();
-    let dir_id = tree
-        .insert_child(root, "subdir".into(), NodeKind::Dir)
-        .unwrap();
-
-    assert!(!tree.is_dir(file_id));
-    assert!(tree.is_dir(dir_id));
-}
-
-#[test]
 fn test_rename() {
     let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
     let root = tree.root();
@@ -34,7 +11,7 @@ fn test_rename() {
         .unwrap();
     tree.rename(file_id, "new.txt".into()).unwrap();
 
-    assert_eq!(tree.get_name(file_id), Some(&OsString::from("new.txt")));
+    assert_eq!(tree.flatten_for_view()[0].name, "new.txt");
 }
 
 #[test]
@@ -47,23 +24,7 @@ fn test_delete() {
         .unwrap();
     tree.delete(file_id).unwrap();
 
-    assert!(tree.get_name(file_id).is_none());
-}
-
-#[test]
-fn test_toggle_expand() {
-    let mut tree = FileTree::new_with_root("root".into(), PathBuf::from("/root"));
-    let root = tree.root();
-
-    let dir_id = tree
-        .insert_child(root, "subdir".into(), NodeKind::Dir)
-        .unwrap();
-
-    assert!(!tree.is_expanded(dir_id));
-    tree.toggle_expand(dir_id);
-    assert!(tree.is_expanded(dir_id));
-    tree.toggle_expand(dir_id);
-    assert!(!tree.is_expanded(dir_id));
+    assert!(tree.flatten_for_view().is_empty());
 }
 
 #[test]

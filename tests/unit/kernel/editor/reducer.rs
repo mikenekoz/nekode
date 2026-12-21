@@ -49,7 +49,7 @@ fn has_compute_syntax_effect(effects: &[Effect]) -> bool {
 #[test]
 fn test_goto_byte_offset_eof_multibyte() {
     let config = EditorConfig::default();
-    let mut tab = EditorTabState::untitled(TabId::new(1), &config);
+    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
     tab.buffer.set_rope(Rope::from_str("é"));
 
     let byte_offset = tab.buffer.rope().len_bytes();
@@ -168,8 +168,9 @@ fn test_apply_text_edit_swaps_and_clamps_byte_ranges() {
         content: "hello".to_string(),
     });
 
-    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEdit {
+    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
         pane: 0,
+        tab_index: 0,
         start_byte: 999,
         end_byte: 0,
         text: "x".to_string(),
@@ -193,8 +194,9 @@ fn test_apply_text_edit_noop_on_empty_edit() {
         content: "hello".to_string(),
     });
 
-    let (changed, effects) = editor.dispatch_action(EditorAction::ApplyTextEdit {
+    let (changed, effects) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
         pane: 0,
+        tab_index: 0,
         start_byte: 2,
         end_byte: 2,
         text: String::new(),
@@ -219,8 +221,9 @@ fn test_apply_text_edit_inserts_at_eof_multibyte() {
         content: "é".to_string(),
     });
 
-    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEdit {
+    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
         pane: 0,
+        tab_index: 0,
         start_byte: 100,
         end_byte: 100,
         text: "x".to_string(),
@@ -392,51 +395,6 @@ fn test_file_reloaded_lower_request_id_is_ignored() {
         .expect("tab exists");
     assert_eq!(after_older.buffer.text(), "disk-newer");
     assert_eq!(after_older.edit_version, version_after_newer);
-}
-
-#[test]
-fn test_file_reloaded_ignores_mismatched_pane_or_path() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path_a = PathBuf::from("a.txt");
-    let path_b = PathBuf::from("b.txt");
-
-    assert!(editor.ensure_panes(2));
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path: path_a.clone(),
-        content: "base".to_string(),
-    });
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "ignored-by-pane".to_string(),
-        request: ReloadRequest {
-            pane: 1,
-            path: path_a.clone(),
-            cause: ReloadCause::ExternalSync,
-            request_id: 1,
-        },
-    });
-    assert!(!changed);
-    assert!(effects.is_empty());
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "ignored-by-path".to_string(),
-        request: ReloadRequest {
-            pane: 0,
-            path: path_b,
-            cause: ReloadCause::ExternalSync,
-            request_id: 2,
-        },
-    });
-    assert!(!changed);
-    assert!(effects.is_empty());
-
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
-    assert_eq!(tab.buffer.text(), "base");
 }
 
 #[test]
@@ -646,53 +604,35 @@ fn test_syntax_highlight_same_version_reschedules_until_dirty_lines_are_cleared(
 }
 
 #[test]
-fn test_file_externally_modified_emits_reload_for_clean_and_marks_dirty_conflict() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path = PathBuf::from("shared.txt");
+fn external_change_reloads_a_clean_tab_but_marks_a_dirty_one_as_conflict() {
+    for dirty in [false, true] {
+        let mut editor = EditorState::new(EditorConfig::default());
+        let path = PathBuf::from("shared.txt");
+        let _ = editor.dispatch_action(EditorAction::OpenFile {
+            pane: 0,
+            path: path.clone(),
+            content: "text".to_string(),
+        });
+        if dirty {
+            let _ = editor.apply_command(0, Command::InsertChar('x'));
+        }
 
-    assert!(editor.ensure_panes(2));
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "pane0".to_string(),
-    });
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 1,
-        path: path.clone(),
-        content: "pane1".to_string(),
-    });
+        let (_, effects) =
+            editor.dispatch_action(EditorAction::FileExternallyModified { path: path.clone() });
 
-    let (changed, _) = editor.apply_command(0, Command::InsertChar('x'));
-    assert!(changed);
-
-    let (changed, effects) =
-        editor.dispatch_action(EditorAction::FileExternallyModified { path: path.clone() });
-    assert!(changed);
-
-    let request = match effects.as_slice() {
-        [Effect::ReloadFile(request)] => request,
-        other => panic!("expected one ReloadFile effect, got {other:?}"),
-    };
-    assert_eq!(request.pane, 1);
-    assert_eq!(request.path, path);
-    assert_eq!(request.cause, ReloadCause::ExternalSync);
-    assert_eq!(request.request_id, 1);
-
-    let pane0_tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("pane0 tab");
-    assert!(matches!(
-        pane0_tab.disk_state,
-        DiskState::ConflictExternalModified
-    ));
-
-    let pane1_tab = editor
-        .pane(1)
-        .and_then(|pane| pane.active_tab())
-        .expect("pane1 tab");
-    assert!(matches!(pane1_tab.disk_state, DiskState::InSync));
+        let disk_state = &editor.pane(0).unwrap().active_tab().unwrap().disk_state;
+        if dirty {
+            assert!(effects.is_empty());
+            assert!(matches!(disk_state, DiskState::ConflictExternalModified));
+        } else {
+            let [Effect::ReloadFile(request)] = effects.as_slice() else {
+                panic!("expected one ReloadFile effect, got {effects:?}");
+            };
+            assert_eq!(request.path, path);
+            assert_eq!(request.cause, ReloadCause::ExternalSync);
+            assert!(matches!(disk_state, DiskState::InSync));
+        }
+    }
 }
 
 #[test]

@@ -13,8 +13,8 @@ use crate::ui::core::tree::{Node, NodeKind, Sense};
 use crate::views::doc;
 use crate::views::editor::markdown::MarkdownDocument;
 use crate::views::{
-    compute_editor_pane_layout, compute_pane_rects, compute_tab_row_layout, cursor_position_editor,
-    paint_editor_pane, EditorPaneLayout, EditorPaneRenderOptions, TransientRowHighlight,
+    compute_editor_pane_layout, compute_tab_row_layout, cursor_position_editor, paint_editor_pane,
+    EditorPaneLayout, EditorPaneRenderOptions, TransientRowHighlight,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -31,9 +31,8 @@ impl Workbench {
         };
 
         let active_pane = self.store.state().ui.editor_layout.active_pane;
-        let pane_area = match self.frame_layout.editor.outer_areas.get(active_pane) {
-            Some(area) => *area,
-            None => return,
+        let Some(pane_area) = self.frame_layout.editor_area else {
+            return;
         };
         let Some(pane_state) = self.store.state().editor.pane(active_pane) else {
             return;
@@ -67,7 +66,7 @@ impl Workbench {
             let inner_w = (natural_w.min(u16::MAX as usize) as u16)
                 .clamp(1, 120)
                 .min(max_inner_w);
-            let (_, rendered, hit) = self.ui.hover_popup.render_cache.get_or_render(
+            let (rendered, hit) = self.ui.hover_popup.render_cache.get_or_render(
                 text.as_str(),
                 inner_w,
                 MAX_DOC_RENDER_LINES,
@@ -162,9 +161,8 @@ impl Workbench {
         };
 
         let active_pane = self.store.state().ui.editor_layout.active_pane;
-        let pane_area = match self.frame_layout.editor.outer_areas.get(active_pane) {
-            Some(area) => *area,
-            None => return,
+        let Some(pane_area) = self.frame_layout.editor_area else {
+            return;
         };
         let Some(pane_state) = self.store.state().editor.pane(active_pane) else {
             return;
@@ -264,15 +262,8 @@ impl Workbench {
             .as_ref()
             .map(|req| req.pane)
             .unwrap_or(active_pane);
-        let pane_area = match self
-            .frame_layout
-            .editor
-            .outer_areas
-            .get(pane)
-            .or_else(|| self.frame_layout.editor.outer_areas.get(active_pane))
-        {
-            Some(area) => *area,
-            None => return,
+        let Some(pane_area) = self.frame_layout.editor_area else {
+            return;
         };
         let Some(pane_state) = self.store.state().editor.pane(pane) else {
             return;
@@ -491,7 +482,7 @@ impl Workbench {
             let inner_w = (natural_w.min(u16::MAX as usize) as u16)
                 .clamp(1, 120)
                 .min(doc_area.w);
-            let (_, rendered, _) = self.ui.completion_doc.render_cache.get_or_render(
+            let (rendered, _) = self.ui.completion_doc.render_cache.get_or_render(
                 doc_text,
                 inner_w,
                 MAX_DOC_RENDER_LINES,
@@ -589,45 +580,21 @@ impl Workbench {
         Some(TransientRowHighlight { row: highlight.row })
     }
 
-    pub(super) fn render_editor_panes(&mut self, backend: &mut dyn Backend, area: UiRect) {
-        let rects = compute_pane_rects(area);
-
-        // 帧布局契约：几何一次性前置写入，render 与 interaction 共享同一份。
-        self.frame_layout.editor.outer_areas.clear();
-        self.frame_layout
-            .editor
-            .outer_areas
-            .extend_from_slice(&rects.outer);
-        self.frame_layout.editor.inner_areas.clear();
-        self.frame_layout
-            .editor
-            .inner_areas
-            .extend_from_slice(&rects.inner);
-
-        self.render_cache
-            .viewport
-            .editor_content_sizes
-            .resize_with(1, || (0, 0));
-        self.render_cache
-            .viewport
-            .applied_editor_content_sizes
-            .resize_with(1, || (0, 0));
-
-        // 单编辑区：仅一个 pane。
-        self.render_one_editor_pane(backend, 0, rects.inner[0]);
-    }
-
-    /// 渲染单个 editor pane：计算内部布局、同步 viewport、注册节点并绘制。
-    /// pane 状态缺失时直接中止。
-    fn render_one_editor_pane(&mut self, backend: &mut dyn Backend, pane: usize, inner: UiRect) {
+    /// 编辑区：标签栏、面包屑、正文、滚动条。
+    pub(super) fn render_editor(&mut self, backend: &mut dyn Backend, area: UiRect) {
+        self.frame_layout.editor_area = Some(area);
+        let pane = self.active_editor_pane();
         let layout = {
             let Some(pane_state) = self.store.state().editor.pane(pane) else {
                 return;
             };
             let config = &self.store.state().editor.config;
-            compute_editor_pane_layout(inner, pane_state, config)
+            compute_editor_pane_layout(area, pane_state, config)
         };
-        self.sync_editor_viewport_size(pane, &layout);
+        let size = (layout.content_area.w, layout.editor_area.h);
+        if size.0 > 0 && size.1 > 0 {
+            self.render_cache.editor_size.set(size);
+        }
         let md_tab_id = self.ensure_markdown_view_for_active_tab(pane);
         let hovered_tab = self
             .store

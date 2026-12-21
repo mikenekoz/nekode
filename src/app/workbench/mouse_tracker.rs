@@ -6,7 +6,7 @@
 use crate::models::Granularity;
 use std::time::Instant;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct EditorMouseTracker {
     last_click: Option<(u16, u16, Instant)>,
     click_count: u8,
@@ -14,14 +14,6 @@ pub(crate) struct EditorMouseTracker {
 }
 
 impl EditorMouseTracker {
-    pub fn new() -> Self {
-        Self {
-            last_click: None,
-            click_count: 0,
-            dragging: false,
-        }
-    }
-
     /// Register a click at screen coordinates, returning the detected granularity.
     pub fn click(
         &mut self,

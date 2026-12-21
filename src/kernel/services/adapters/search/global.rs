@@ -5,57 +5,16 @@
 //! - 使用 ignore crate 的并行遍历，自动利用多核
 
 use super::searcher::{SearchConfig, StreamSearcher};
+use super::task::SearchTask;
 use crate::core::Service;
 use crate::kernel::services::ports::search::{FileMatches, GlobalSearchMessage, Match};
 use ignore::{WalkBuilder, WalkState};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
-
-static GLOBAL_SEARCH_ID: AtomicU64 = AtomicU64::new(0);
-
-fn next_global_search_id() -> u64 {
-    GLOBAL_SEARCH_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-pub struct GlobalSearchTask {
-    id: u64,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl GlobalSearchTask {
-    pub fn new() -> Self {
-        Self {
-            id: next_global_search_id(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    fn cancelled_flag(&self) -> Arc<AtomicBool> {
-        self.cancelled.clone()
-    }
-}
-
-impl Default for GlobalSearchTask {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 pub struct GlobalSearchService {
     runtime: tokio::runtime::Handle,
@@ -73,8 +32,8 @@ impl GlobalSearchService {
         case_sensitive: bool,
         is_regex: bool,
         tx: SyncSender<GlobalSearchMessage>,
-    ) -> GlobalSearchTask {
-        let task = GlobalSearchTask::new();
+    ) -> SearchTask {
+        let task = SearchTask::new();
         let search_id = task.id();
         let cancelled = task.cancelled_flag();
 

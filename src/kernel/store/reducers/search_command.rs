@@ -1,470 +1,114 @@
 use crate::core::Command;
-use crate::kernel::state::{PendingEditorNavigation, PendingEditorNavigationTarget};
-use crate::kernel::{EditorAction, Effect, FocusTarget, OverlayKind};
+use crate::kernel::state::EditorTarget;
+use crate::kernel::{Effect, FocusTarget, OverlayKind, SearchResultItem};
+use std::path::PathBuf;
 
-use super::intel::lsp::{
-    lsp_position_encoding_for_path, lsp_position_to_byte_offset, problem_byte_offset,
-};
-use super::search::search_open_target;
-use super::util::{find_open_tab, search_overlay_focused};
 use super::DispatchResult;
 
+/// 滚轮或翻页键一次滚动几行。
+const SCROLL_ROWS: isize = 3;
+
 impl super::Store {
+    /// 浮层列表的命令。命令名里的 `SearchResults` 是历史叫法，对所有浮层都生效。
     pub(super) fn reduce_search_command(&mut self, command: Command) -> DispatchResult {
-        let mut state_changed = false;
-        let effects = Vec::new();
+        let kind = match self.state.ui.overlay.active {
+            Some(kind) if self.state.ui.focus == FocusTarget::Overlay => kind,
+            _ => return DispatchResult::changed(false),
+        };
+        let list = self.state.overlay_list_mut(kind);
 
-        match command {
-            Command::GlobalSearchStart => {
-                let search_focused = self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Search);
-                if search_focused && !self.state.search.query.is_empty() {
-                    let root = self.state.workspace_root.clone();
-                    let pattern = self.state.search.query.clone();
-                    let changed = self.state.search.begin_search();
-                    return DispatchResult {
-                        effects: vec![Effect::StartGlobalSearch {
-                            root,
-                            pattern,
-                            // 全局搜索固定为字面量 + 大小写不敏感（移除分屏搜索后无 UI 暴露开关）。
-                            case_sensitive: false,
-                            use_regex: false,
-                        }],
-                        state_changed: changed,
-                    };
-                }
-            }
-            Command::SearchResultsMoveUp => {
-                if search_overlay_focused(&self.state.ui) {
-                    state_changed = self.state.search.move_selection(-1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Problems)
-                {
-                    state_changed = self.state.problems.move_selection(-1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::CodeActions)
-                {
-                    state_changed = self.state.code_actions.move_selection(-1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Locations)
-                {
-                    state_changed = self.state.locations.move_selection(-1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Symbols)
-                {
-                    state_changed = self.state.symbols.move_selection(-1);
-                }
-            }
-            Command::SearchResultsMoveDown => {
-                if search_overlay_focused(&self.state.ui) {
-                    state_changed = self.state.search.move_selection(1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Problems)
-                {
-                    state_changed = self.state.problems.move_selection(1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::CodeActions)
-                {
-                    state_changed = self.state.code_actions.move_selection(1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Locations)
-                {
-                    state_changed = self.state.locations.move_selection(1);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Symbols)
-                {
-                    state_changed = self.state.symbols.move_selection(1);
-                }
-            }
-            Command::SearchResultsScrollUp => {
-                if search_overlay_focused(&self.state.ui) {
-                    state_changed = self.state.search.scroll(-3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Problems)
-                {
-                    state_changed = self.state.problems.scroll(-3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::CodeActions)
-                {
-                    state_changed = self.state.code_actions.scroll(-3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Locations)
-                {
-                    state_changed = self.state.locations.scroll(-3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Symbols)
-                {
-                    state_changed = self.state.symbols.scroll(-3);
-                }
-            }
-            Command::SearchResultsScrollDown => {
-                if search_overlay_focused(&self.state.ui) {
-                    state_changed = self.state.search.scroll(3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Problems)
-                {
-                    state_changed = self.state.problems.scroll(3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::CodeActions)
-                {
-                    state_changed = self.state.code_actions.scroll(3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Locations)
-                {
-                    state_changed = self.state.locations.scroll(3);
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Symbols)
-                {
-                    state_changed = self.state.symbols.scroll(3);
-                }
-            }
+        let changed = match command {
+            Command::SearchResultsMoveUp => list.move_selection(-1),
+            Command::SearchResultsMoveDown => list.move_selection(1),
+            Command::SearchResultsScrollUp => list.scroll(-SCROLL_ROWS),
+            Command::SearchResultsScrollDown => list.scroll(SCROLL_ROWS),
             Command::SearchResultsToggleExpand => {
-                if search_overlay_focused(&self.state.ui) {
-                    state_changed = self.state.search.toggle_selected_file_expanded();
-                }
+                kind == OverlayKind::Search && self.state.search.toggle_selected_file()
             }
-            Command::SearchResultsOpenSelected => {
-                if search_overlay_focused(&self.state.ui) {
-                    let prev_focus = self.state.ui.focus;
-                    let prev_active_pane = self.state.ui.editor_layout.active_pane;
-
-                    let Some(item) = self
-                        .state
-                        .search
-                        .items
-                        .get(self.state.search.selected_index)
-                        .copied()
-                    else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let Some((path, byte_offset)) = search_open_target(&self.state.search, item)
-                    else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let preferred_pane = self.state.ui.editor_layout.active_pane;
-                    if let Some((pane, tab_index)) =
-                        find_open_tab(&self.state.editor, preferred_pane, &path)
-                    {
-                        self.state.ui.editor_layout.active_pane = pane;
-                        self.state.ui.focus = FocusTarget::Editor;
-
-                        let (changed1, mut eff1) =
-                            self.state
-                                .editor
-                                .dispatch_action(EditorAction::SetActiveTab {
-                                    pane,
-                                    index: tab_index,
-                                });
-                        let (changed2, eff2) = self
-                            .state
-                            .editor
-                            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-                        eff1.extend(eff2);
-
-                        let ui_changed = prev_focus != FocusTarget::Editor
-                            || prev_active_pane != self.state.ui.editor_layout.active_pane;
-                        let state_changed = ui_changed || changed1 || changed2;
-
-                        return DispatchResult {
-                            effects: eff1,
-                            state_changed,
-                        };
-                    }
-
-                    let pane = preferred_pane;
-                    self.state.ui.editor_layout.active_pane = pane;
-                    self.state.ui.focus = FocusTarget::Editor;
-                    self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-                        pane,
-                        path: path.clone(),
-                        target: PendingEditorNavigationTarget::ByteOffset { byte_offset },
-                    });
-
-                    return DispatchResult {
-                        effects: vec![Effect::LoadFile(path)],
-                        state_changed: true,
-                    };
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Problems)
-                {
-                    let prev_focus = self.state.ui.focus;
-                    let prev_active_pane = self.state.ui.editor_layout.active_pane;
-
-                    let Some(item) = self
-                        .state
-                        .problems
-                        .items()
-                        .get(self.state.problems.selected_index())
-                        .cloned()
-                    else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let path = item.path.clone();
-                    let range = item.range;
-                    let preferred_pane = self.state.ui.editor_layout.active_pane;
-
-                    if let Some((pane, tab_index)) =
-                        find_open_tab(&self.state.editor, preferred_pane, &path)
-                    {
-                        self.state.ui.editor_layout.active_pane = pane;
-                        self.state.ui.focus = FocusTarget::Editor;
-
-                        let (changed1, mut eff1) =
-                            self.state
-                                .editor
-                                .dispatch_action(EditorAction::SetActiveTab {
-                                    pane,
-                                    index: tab_index,
-                                });
-
-                        let encoding = lsp_position_encoding_for_path(&self.state, &path);
-                        let byte_offset = self
-                            .state
-                            .editor
-                            .pane(pane)
-                            .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                            .map(|tab| problem_byte_offset(tab, range, encoding))
-                            .unwrap_or(0);
-
-                        let (changed2, eff2) = self
-                            .state
-                            .editor
-                            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-                        eff1.extend(eff2);
-
-                        let ui_changed = prev_focus != FocusTarget::Editor
-                            || prev_active_pane != self.state.ui.editor_layout.active_pane;
-                        let state_changed = ui_changed || changed1 || changed2;
-
-                        return DispatchResult {
-                            effects: eff1,
-                            state_changed,
-                        };
-                    }
-
-                    let pane = preferred_pane;
-                    self.state.ui.editor_layout.active_pane = pane;
-                    self.state.ui.focus = FocusTarget::Editor;
-                    self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-                        pane,
-                        path: path.clone(),
-                        target: PendingEditorNavigationTarget::LineColumn {
-                            line: range.start_line,
-                            column: range.start_col,
-                        },
-                    });
-
-                    return DispatchResult {
-                        effects: vec![Effect::LoadFile(path)],
-                        state_changed: true,
-                    };
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::CodeActions)
-                {
-                    let Some(action) = self.state.code_actions.selected().cloned() else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let mut effects = effects;
-                    let mut changed = self.state.code_actions.clear();
-
-                    if let Some(edit) = action.edit {
-                        changed |= self.apply_workspace_edit(edit, &mut effects);
-                    }
-
-                    if let Some(command) = action.command {
-                        effects.push(Effect::LspExecuteCommand {
-                            command: command.command,
-                            arguments: command.arguments,
-                        });
-                        changed = true;
-                    }
-
-                    let prev_focus = self.state.ui.focus;
-                    self.state.ui.focus = FocusTarget::Editor;
-                    if prev_focus != FocusTarget::Editor {
-                        changed = true;
-                    }
-
-                    return DispatchResult {
-                        effects,
-                        state_changed: state_changed || changed,
-                    };
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Locations)
-                {
-                    let prev_focus = self.state.ui.focus;
-                    let prev_active_pane = self.state.ui.editor_layout.active_pane;
-
-                    let Some(item) = self
-                        .state
-                        .locations
-                        .items()
-                        .get(self.state.locations.selected_index())
-                        .cloned()
-                    else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let path = item.path.clone();
-                    let preferred_pane = self.state.ui.editor_layout.active_pane;
-
-                    if let Some((pane, tab_index)) =
-                        find_open_tab(&self.state.editor, preferred_pane, &path)
-                    {
-                        self.state.ui.editor_layout.active_pane = pane;
-                        self.state.ui.focus = FocusTarget::Editor;
-
-                        let (changed1, mut eff1) =
-                            self.state
-                                .editor
-                                .dispatch_action(EditorAction::SetActiveTab {
-                                    pane,
-                                    index: tab_index,
-                                });
-
-                        let encoding = lsp_position_encoding_for_path(&self.state, &path);
-                        let byte_offset = self
-                            .state
-                            .editor
-                            .pane(pane)
-                            .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                            .map(|tab| {
-                                lsp_position_to_byte_offset(tab, item.line, item.column, encoding)
-                            })
-                            .unwrap_or(0);
-
-                        let (changed2, eff2) = self
-                            .state
-                            .editor
-                            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-                        eff1.extend(eff2);
-
-                        let ui_changed = prev_focus != FocusTarget::Editor
-                            || prev_active_pane != self.state.ui.editor_layout.active_pane;
-                        let state_changed = ui_changed || changed1 || changed2;
-
-                        return DispatchResult {
-                            effects: eff1,
-                            state_changed,
-                        };
-                    }
-
-                    let pane = preferred_pane;
-                    self.state.ui.editor_layout.active_pane = pane;
-                    self.state.ui.focus = FocusTarget::Editor;
-                    self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-                        pane,
-                        path: path.clone(),
-                        target: PendingEditorNavigationTarget::LineColumn {
-                            line: item.line,
-                            column: item.column,
-                        },
-                    });
-
-                    return DispatchResult {
-                        effects: vec![Effect::LoadFile(path)],
-                        state_changed: true,
-                    };
-                } else if self.state.ui.focus == FocusTarget::Overlay
-                    && self.state.ui.overlay.active == Some(OverlayKind::Symbols)
-                {
-                    let prev_focus = self.state.ui.focus;
-                    let prev_active_pane = self.state.ui.editor_layout.active_pane;
-
-                    let Some(item) = self.state.symbols.selected().cloned() else {
-                        return DispatchResult {
-                            effects,
-                            state_changed,
-                        };
-                    };
-
-                    let path = item.path.clone();
-                    let preferred_pane = self.state.ui.editor_layout.active_pane;
-
-                    if let Some((pane, tab_index)) =
-                        find_open_tab(&self.state.editor, preferred_pane, &path)
-                    {
-                        self.state.ui.editor_layout.active_pane = pane;
-                        self.state.ui.focus = FocusTarget::Editor;
-
-                        let (changed1, mut eff1) =
-                            self.state
-                                .editor
-                                .dispatch_action(EditorAction::SetActiveTab {
-                                    pane,
-                                    index: tab_index,
-                                });
-
-                        let encoding = lsp_position_encoding_for_path(&self.state, &path);
-                        let byte_offset = self
-                            .state
-                            .editor
-                            .pane(pane)
-                            .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                            .map(|tab| {
-                                lsp_position_to_byte_offset(tab, item.line, item.column, encoding)
-                            })
-                            .unwrap_or(0);
-
-                        let (changed2, eff2) = self
-                            .state
-                            .editor
-                            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-                        eff1.extend(eff2);
-
-                        let ui_changed = prev_focus != FocusTarget::Editor
-                            || prev_active_pane != self.state.ui.editor_layout.active_pane;
-                        let state_changed = ui_changed || changed1 || changed2;
-
-                        return DispatchResult {
-                            effects: eff1,
-                            state_changed,
-                        };
-                    }
-
-                    let pane = preferred_pane;
-                    self.state.ui.editor_layout.active_pane = pane;
-                    self.state.ui.focus = FocusTarget::Editor;
-                    self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-                        pane,
-                        path: path.clone(),
-                        target: PendingEditorNavigationTarget::LineColumn {
-                            line: item.line,
-                            column: item.column,
-                        },
-                    });
-
-                    return DispatchResult {
-                        effects: vec![Effect::LoadFile(path)],
-                        state_changed: true,
-                    };
-                }
+            Command::SearchResultsOpenSelected => return self.open_selected(kind),
+            Command::GlobalSearchStart if kind == OverlayKind::Search => {
+                return self.start_global_search()
             }
+            Command::GlobalSearchStart => false,
             _ => unreachable!("non-search command passed to reduce_search_command"),
-        }
+        };
+        DispatchResult::changed(changed)
+    }
 
+    fn start_global_search(&mut self) -> DispatchResult {
+        if !self.state.search.begin_search() {
+            return DispatchResult::changed(false);
+        }
+        DispatchResult {
+            effects: vec![Effect::StartGlobalSearch {
+                root: self.state.workspace_root.clone(),
+                pattern: self.state.search.query.clone(),
+                // 界面上没有这两个开关：固定按字面量搜索，不分大小写。
+                case_sensitive: false,
+                use_regex: false,
+            }],
+            state_changed: true,
+        }
+    }
+
+    fn open_selected(&mut self, kind: OverlayKind) -> DispatchResult {
+        let target = match kind {
+            OverlayKind::CodeActions => return self.apply_selected_code_action(),
+            OverlayKind::Search => self.selected_search_target(),
+            OverlayKind::Problems => self.state.problems.selected().map(|item| {
+                let (line, column) = (item.range.start_line, item.range.start_col);
+                (item.path.clone(), EditorTarget::Lsp { line, column })
+            }),
+            OverlayKind::Locations => self.state.locations.selected().map(|item| {
+                let (line, column) = (item.line, item.column);
+                (item.path.clone(), EditorTarget::Lsp { line, column })
+            }),
+            OverlayKind::Symbols => self.state.symbols.selected().map(|item| {
+                let (line, column) = (item.line, item.column);
+                (item.path.clone(), EditorTarget::Lsp { line, column })
+            }),
+        };
+        match target {
+            Some((path, target)) => self.open_location(path, target),
+            None => DispatchResult::changed(false),
+        }
+    }
+
+    /// 选中文件标题时跳到它的第一处匹配。
+    fn selected_search_target(&self) -> Option<(PathBuf, EditorTarget)> {
+        let search = &self.state.search;
+        let (file_index, match_index) = match *search.list.selected()? {
+            SearchResultItem::FileHeader { file_index } => (file_index, 0),
+            SearchResultItem::MatchLine {
+                file_index,
+                match_index,
+            } => (file_index, match_index),
+        };
+        let file = search.files.get(file_index)?;
+        let mat = file.matches.get(match_index)?;
+        Some((file.path.clone(), EditorTarget::ByteOffset(mat.start)))
+    }
+
+    fn apply_selected_code_action(&mut self) -> DispatchResult {
+        let Some(action) = self.state.code_actions.selected().cloned() else {
+            return DispatchResult::changed(false);
+        };
+        self.state.code_actions.clear();
+        self.state.ui.focus = FocusTarget::Editor;
+
+        let mut effects = Vec::new();
+        if let Some(edit) = action.edit {
+            self.apply_workspace_edit(edit, &mut effects);
+        }
+        if let Some(command) = action.command {
+            effects.push(Effect::LspExecuteCommand {
+                command: command.command,
+                arguments: command.arguments,
+            });
+        }
         DispatchResult {
             effects,
-            state_changed,
+            state_changed: true,
         }
     }
 }

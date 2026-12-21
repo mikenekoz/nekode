@@ -7,18 +7,13 @@
 mod global;
 mod searcher;
 mod service;
+mod task;
 
-#[inline]
 fn count_byte(haystack: &[u8], needle: u8) -> usize {
-    let mut n = 0usize;
-    for &b in haystack {
-        if b == needle {
-            n += 1;
-        }
-    }
-    n
+    haystack.iter().filter(|&&byte| byte == needle).count()
 }
 
-pub use global::{GlobalSearchService, GlobalSearchTask};
-pub use searcher::{search_regex_in_slice, RopeReader, SearchConfig, StreamSearcher};
-pub use service::{SearchService, SearchTask};
+pub use global::GlobalSearchService;
+pub use searcher::{RopeReader, SearchConfig, StreamSearcher};
+pub use service::SearchService;
+pub use task::SearchTask;

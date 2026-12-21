@@ -2,7 +2,7 @@ use crate::kernel::language::adapter::editing::RUST_EDITING_POLICY;
 use crate::kernel::language::adapter::syntax_bridge::SYNTAX_BRIDGE;
 use crate::kernel::language::adapter::{
     default_normalize_completion_item, language_features, CompletionBehavior, CompletionContext,
-    LanguageAdapter, LanguageEditingPolicy, LanguageFeatures, TextEditPlan, TextEditStrategy,
+    LanguageAdapter, LanguageEditingPolicy, LanguageFeatures, TextEditPlan,
 };
 use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::LspInsertTextFormat;
@@ -37,9 +37,9 @@ fn rust_enhanced_keyword_snippet(context: &CompletionContext<'_>) -> Option<Text
         return None;
     }
 
-    let mut plan = TextEditPlan::from_snippet("fn ${1:name}(${2:args}) -> ${3:Ret} {\n    $0\n}");
-    plan.strategy = TextEditStrategy::SynthesizedSnippet;
-    Some(plan)
+    Some(TextEditPlan::from_snippet(
+        "fn ${1:name}(${2:args}) -> ${3:Ret} {\n    $0\n}",
+    ))
 }
 
 pub(crate) static RUST_COMPLETION: RustCompletionBehavior = RustCompletionBehavior;

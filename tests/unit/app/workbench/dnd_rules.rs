@@ -1,17 +1,4 @@
 use super::*;
-use crate::ui::core::id::Id;
-use crate::ui::core::tree::{Node, Sense};
-
-fn node(kind: crate::ui::core::tree::NodeKind) -> Node {
-    Node {
-        id: Id::raw(1),
-        rect: crate::ui::core::geom::Rect::new(0, 0, 1, 1),
-        layer: 0,
-        z: 0,
-        sense: Sense::NONE,
-        kind,
-    }
-}
 
 #[test]
 fn payload_for_source_maps_tab_and_explorer_row() {
@@ -20,10 +7,7 @@ fn payload_for_source_maps_tab_and_explorer_row() {
             pane: 2,
             tab_id: 99,
         }),
-        Some(crate::ui::core::input::DragPayload::Tab {
-            from_pane: 2,
-            tab_id: 99,
-        })
+        Some(crate::ui::core::input::DragPayload::Tab { tab_id: 99 })
     );
 
     assert_eq!(
@@ -39,10 +23,7 @@ fn payload_for_source_maps_tab_and_explorer_row() {
 
 #[test]
 fn drop_intent_maps_supported_pairs() {
-    let tab = crate::ui::core::input::DragPayload::Tab {
-        from_pane: 0,
-        tab_id: 7,
-    };
+    let tab = crate::ui::core::input::DragPayload::Tab { tab_id: 7 };
     let explorer = crate::ui::core::input::DragPayload::ExplorerNode { node_id: 3 };
 
     assert_eq!(
@@ -75,10 +56,7 @@ fn drop_intent_maps_supported_pairs() {
 
 #[test]
 fn drop_intent_rejects_incompatible_pairs() {
-    let tab = crate::ui::core::input::DragPayload::Tab {
-        from_pane: 0,
-        tab_id: 7,
-    };
+    let tab = crate::ui::core::input::DragPayload::Tab { tab_id: 7 };
     let explorer = crate::ui::core::input::DragPayload::ExplorerNode { node_id: 3 };
 
     assert_eq!(
@@ -95,27 +73,4 @@ fn drop_intent_rejects_incompatible_pairs() {
         ),
         None
     );
-}
-
-#[test]
-fn rules_adapter_delegates_to_shared_logic() {
-    let rules = WORKBENCH_DND_RULES;
-
-    let source = node(crate::ui::core::tree::NodeKind::Tab { pane: 1, tab_id: 8 });
-    assert_eq!(
-        rules.payload_for_source(&source),
-        Some(crate::ui::core::input::DragPayload::Tab {
-            from_pane: 1,
-            tab_id: 8
-        })
-    );
-
-    let payload = crate::ui::core::input::DragPayload::Tab {
-        from_pane: 1,
-        tab_id: 8,
-    };
-    let ok_target = node(crate::ui::core::tree::NodeKind::TabBar { pane: 0 });
-    let bad_target = node(crate::ui::core::tree::NodeKind::ExplorerRow { node_id: 22 });
-    assert!(rules.can_drop(&payload, &ok_target));
-    assert!(!rules.can_drop(&payload, &bad_target));
 }

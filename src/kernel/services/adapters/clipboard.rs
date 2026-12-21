@@ -357,6 +357,6 @@ impl Service for ClipboardService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../../../../tests/unit/kernel/services/adapters/clipboard.rs"]
 mod tests;

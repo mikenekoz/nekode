@@ -11,7 +11,8 @@ fn pane_with_tabs(config: &EditorConfig, tabs: &[(&str, bool)]) -> EditorPaneSta
         .iter()
         .enumerate()
         .map(|(i, (title, dirty))| {
-            let mut tab = EditorTabState::untitled(TabId::new(i as u64 + 1), config);
+            let mut tab =
+                EditorTabState::from_file(TabId::new(i as u64 + 1), "Untitled".into(), "", config);
             tab.title = (*title).to_string();
             tab.dirty = *dirty;
             tab
@@ -30,7 +31,6 @@ fn layout_with_content_area(content_area: Rect) -> crate::views::EditorPaneLayou
         gutter_area: Rect::new(0, 1, content_area.x, content_area.h),
         content_area,
         v_scrollbar_area: None,
-        gutter_width: content_area.x,
     }
 }
 

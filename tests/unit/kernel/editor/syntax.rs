@@ -3,7 +3,6 @@ use crate::models::{EditOp, OpId};
 use compact_str::CompactString;
 use ropey::Rope;
 use std::path::Path;
-use std::time::Instant;
 
 fn highlight_lines(
     doc: &SyntaxDocument,
@@ -21,35 +20,6 @@ fn highlight_lines(
     .next()
     .map(|p| p.lines)
     .unwrap_or_default()
-}
-
-#[test]
-fn highlight_kind_is_leaf_matches_expected() {
-    assert!(HighlightKind::Comment.is_leaf());
-    assert!(HighlightKind::String.is_leaf());
-    assert!(HighlightKind::Regex.is_leaf());
-    assert!(HighlightKind::Attribute.is_leaf());
-
-    assert!(!HighlightKind::Keyword.is_leaf());
-    assert!(!HighlightKind::KeywordControl.is_leaf());
-    assert!(!HighlightKind::KeywordOperator.is_leaf());
-    assert!(!HighlightKind::Type.is_leaf());
-    assert!(!HighlightKind::TypeBuiltin.is_leaf());
-    assert!(!HighlightKind::Number.is_leaf());
-    assert!(!HighlightKind::Boolean.is_leaf());
-    assert!(!HighlightKind::Lifetime.is_leaf());
-    assert!(!HighlightKind::Function.is_leaf());
-    assert!(!HighlightKind::Method.is_leaf());
-    assert!(!HighlightKind::Macro.is_leaf());
-    assert!(!HighlightKind::Namespace.is_leaf());
-    assert!(!HighlightKind::Variable.is_leaf());
-    assert!(!HighlightKind::Parameter.is_leaf());
-    assert!(!HighlightKind::Property.is_leaf());
-    assert!(!HighlightKind::Constant.is_leaf());
-    assert!(!HighlightKind::EnumMember.is_leaf());
-    assert!(!HighlightKind::Operator.is_leaf());
-    assert!(!HighlightKind::Tag.is_leaf());
-    assert!(!HighlightKind::TagAttribute.is_leaf());
 }
 
 #[test]
@@ -198,7 +168,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_single_line() 
         (0, 0),
         (0, 0),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     let delta = doc.apply_edit(&rope, &op);
     assert!(!delta.reparsed);
 
@@ -224,7 +194,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_multiline_bloc
         (0, 0),
         (0, 0),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     let delta = doc.apply_edit(&rope, &op);
     assert!(!delta.reparsed);
 
@@ -1173,17 +1143,6 @@ fn test_highlight_line_spans_are_sorted_and_non_overlapping() {
 }
 
 #[test]
-fn test_highlight_lines_cache_hit_returns_same_spans() {
-    let src = "fn alpha() { let x = 1; }\nfn beta() { let y = 2; }\n";
-    let rope = Rope::from_str(src);
-    let doc = SyntaxDocument::for_path(Path::new("cache_hit.rs"), &rope).expect("rust syntax");
-
-    let first = highlight_lines(&doc, &rope, 0, 2);
-    let second = highlight_lines(&doc, &rope, 0, 2);
-    assert_eq!(first, second);
-}
-
-#[test]
 fn test_apply_edit_invalidates_highlight_cache_and_updates_result() {
     let src = "fn main() { let value = 1; }\n";
     let mut rope = Rope::from_str(src);
@@ -1202,7 +1161,7 @@ fn test_apply_edit_invalidates_highlight_cache_and_updates_result() {
         (0, 0),
         (0, 0),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     let delta = doc.apply_edit(&rope, &op);
     assert!(!delta.reparsed);
     assert!(delta.input_edit.is_some());
@@ -1228,7 +1187,7 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
             (0, 0),
             (0, 0),
         );
-        op.apply(&mut rope);
+        op.kind.apply(&mut rope);
         let delta = doc.apply_edit(&rope, &op);
         assert!(!delta.reparsed);
     }
@@ -1278,7 +1237,7 @@ fn test_apply_edit_batch_falls_back_to_reparse() {
         extra_cursors_after: None,
     };
 
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     let delta = doc.apply_edit(&rope, &op);
     assert!(delta.reparsed);
     assert!(delta.input_edit.is_none());
@@ -1315,45 +1274,6 @@ fn test_large_file_range_highlight_preserves_sorted_non_overlapping_spans() {
             assert!(pair[0].end <= pair[1].start);
         }
     }
-}
-
-#[test]
-fn experiment_highlight_lines_scale_baseline() {
-    let lines = 1400usize;
-    let window = 220usize;
-    let loops = 20usize;
-    let mut src = String::new();
-    for i in 0..lines {
-        src.push_str(&format!(
-            "fn item_{i:04}(x: i32) -> i32 {{ let s = \"v{i}\"; if x > {i} {{ x + {i} }} else {{ x - {i} }} }}\n"
-        ));
-    }
-    let rope = Rope::from_str(&src);
-    let doc = SyntaxDocument::for_path(Path::new("baseline.rs"), &rope).expect("rust syntax");
-
-    let _ = highlight_lines(&doc, &rope, 0, window);
-
-    let mut total_spans = 0usize;
-    let start = Instant::now();
-    for i in 0..loops {
-        let start_line = (i * 17) % (lines - window);
-        let spans = highlight_lines(&doc, &rope, start_line, start_line + window);
-        total_spans += spans.iter().map(Vec::len).sum::<usize>();
-    }
-    let elapsed = start.elapsed();
-    let avg_us = elapsed.as_secs_f64() * 1_000_000.0 / loops as f64;
-
-    eprintln!(
-        "[experiment] syntax_highlight_lines loops={} lines={} window={} elapsed_ms={} avg_us={:.2} total_spans={}",
-        loops,
-        lines,
-        window,
-        elapsed.as_millis(),
-        avg_us,
-        total_spans
-    );
-
-    assert!(total_spans > 0);
 }
 
 #[test]

@@ -397,55 +397,10 @@ fn push_marked_hover_block(value: &lsp_types::MarkedString, out: &mut Vec<LspHov
     }
 }
 
-#[cfg(test)]
-pub(super) fn hover_text(hover: &lsp_types::Hover) -> Option<String> {
-    let mut parts = Vec::new();
-    match &hover.contents {
-        lsp_types::HoverContents::Scalar(s) => push_marked_string(s, &mut parts),
-        lsp_types::HoverContents::Array(items) => {
-            for s in items {
-                push_marked_string(s, &mut parts);
-            }
-        }
-        lsp_types::HoverContents::Markup(m) => parts.push(m.value.clone()),
-    }
-
-    let text = parts.join("\n\n").trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
-}
-
 pub(super) fn documentation_text(doc: &lsp_types::Documentation) -> Option<String> {
     markup_from_documentation(doc).map(|markup| match markup {
         LspMarkup::Markdown(text) | LspMarkup::PlainText(text) => text,
     })
-}
-
-#[cfg(test)]
-pub(super) fn push_marked_string(s: &lsp_types::MarkedString, out: &mut Vec<String>) {
-    match s {
-        lsp_types::MarkedString::String(s) => out.push(s.clone()),
-        lsp_types::MarkedString::LanguageString(ls) => {
-            out.push(fenced_code_block(ls.language.as_str(), ls.value.as_str()))
-        }
-    }
-}
-
-#[cfg(test)]
-fn fenced_code_block(language: &str, value: &str) -> String {
-    let mut out = String::with_capacity(language.len() + value.len() + 8);
-    out.push_str("```");
-    out.push_str(language.trim());
-    out.push('\n');
-    out.push_str(value);
-    if !value.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("```");
-    out
 }
 
 #[derive(Debug, Clone)]

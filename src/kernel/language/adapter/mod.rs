@@ -12,7 +12,7 @@ mod syntax_bridge;
 use std::path::Path;
 
 use crate::core::Command;
-use crate::kernel::editor::{EditorTabState, HighlightKind};
+use crate::kernel::editor::EditorTabState;
 use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspHoverBlock, LspHoverPayload, LspInsertTextFormat, LspMarkup,
@@ -39,7 +39,6 @@ pub use preview::{DefinitionPreviewContext, DefinitionPreviewPolicy};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LanguageFeatures {
     pub lsp_server: Option<LspServerKind>,
-    pub has_syntax: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,20 +150,6 @@ pub enum CompletionNormalizationContext<'a> {
 }
 
 impl<'a> CompletionNormalizationContext<'a> {
-    pub fn language(&self) -> Option<LanguageId> {
-        match self {
-            Self::Live(runtime) => runtime.language,
-            Self::Snapshot(snapshot) => snapshot.language,
-        }
-    }
-
-    pub fn server(&self) -> Option<LspServerKind> {
-        match self {
-            Self::Live(runtime) => runtime.server,
-            Self::Snapshot(snapshot) => snapshot.server,
-        }
-    }
-
     pub fn server_caps(&self) -> Option<&LspServerCapabilities> {
         match self {
             Self::Live(runtime) => runtime.server_caps,
@@ -176,13 +161,6 @@ impl<'a> CompletionNormalizationContext<'a> {
         match self {
             Self::Live(runtime) => runtime.syntax.clone(),
             Self::Snapshot(snapshot) => snapshot.syntax.clone(),
-        }
-    }
-
-    pub fn runtime(&self) -> Option<&LanguageRuntimeContext<'a>> {
-        match self {
-            Self::Live(runtime) => Some(runtime),
-            Self::Snapshot(_) => None,
         }
     }
 }
@@ -211,14 +189,6 @@ impl<'a> CompletionContext<'a> {
         }
     }
 
-    pub fn language(&self) -> Option<LanguageId> {
-        self.normalization.language()
-    }
-
-    pub fn server(&self) -> Option<LspServerKind> {
-        self.normalization.server()
-    }
-
     pub fn server_caps(&self) -> Option<&LspServerCapabilities> {
         self.normalization.server_caps()
     }
@@ -226,18 +196,6 @@ impl<'a> CompletionContext<'a> {
     pub fn syntax(&self) -> SyntaxFacts {
         self.normalization.syntax()
     }
-
-    pub fn runtime(&self) -> Option<&LanguageRuntimeContext<'a>> {
-        self.normalization.runtime()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextEditStrategy {
-    PlainText,
-    NativeSnippet,
-    SynthesizedSnippet,
-    CallableTemplate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +211,6 @@ pub struct TextEditPlan {
     pub cursor: Option<usize>,
     pub selection: Option<(usize, usize)>,
     pub tabstops: Vec<TextTabstop>,
-    pub strategy: TextEditStrategy,
 }
 
 impl TextEditPlan {
@@ -263,7 +220,6 @@ impl TextEditPlan {
             cursor: None,
             selection: None,
             tabstops: Vec::new(),
-            strategy: TextEditStrategy::PlainText,
         }
     }
 
@@ -274,7 +230,6 @@ impl TextEditPlan {
             cursor: expanded.cursor,
             selection: expanded.selection,
             tabstops: expanded.tabstops,
-            strategy: TextEditStrategy::NativeSnippet,
         }
     }
 
@@ -289,7 +244,6 @@ pub enum CompletionReplacePolicy {
     ServerRange {
         insert_range: Option<LspRange>,
         replace_range: Option<LspRange>,
-        anchor_to_prefix: bool,
     },
 }
 
@@ -332,7 +286,6 @@ pub struct CompletionRecord {
 pub struct SignatureHelpModel {
     pub label: String,
     pub documentation: Option<String>,
-    pub active_parameter_range: Option<(usize, usize)>,
     pub overload_count: usize,
 }
 
@@ -391,10 +344,6 @@ impl HoverSectionModel {
 }
 
 impl HoverModel {
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-
     pub fn to_display_text(&self) -> String {
         self.blocks
             .iter()
@@ -527,10 +476,6 @@ pub trait LanguageInteractionPolicy: Send + Sync {
 pub trait CompletionProtocolAdapter: Send + Sync {
     fn normalize_completion_text(&self, context: &CompletionContext<'_>) -> TextEditPlan {
         default_normalize_completion_item(context)
-    }
-
-    fn completion_highlight_kind(&self, context: &CompletionContext<'_>) -> Option<HighlightKind> {
-        default_completion_highlight_kind(context.item.kind)
     }
 
     fn fallback_completion_items(
@@ -785,7 +730,6 @@ pub(crate) fn adapter_for_tab(tab: &EditorTabState) -> &'static dyn LanguageAdap
 pub(crate) fn language_features(language: Option<LanguageId>) -> LanguageFeatures {
     LanguageFeatures {
         lsp_server: language.and_then(LanguageId::server_kind),
-        has_syntax: language.is_some_and(|lang| lang != LanguageId::Markdown),
     }
 }
 
@@ -924,7 +868,6 @@ pub(crate) fn apply_callable_completion_fallback(
         plan.text.push('(');
         plan.text.push(')');
         plan.cursor = Some(plan.text.chars().count().saturating_sub(1));
-        plan.strategy = TextEditStrategy::CallableTemplate;
     }
 
     plan
@@ -941,7 +884,6 @@ pub(crate) fn default_completion_replace_policy(
         CompletionReplacePolicy::ServerRange {
             insert_range: item.insert_range,
             replace_range: item.replace_range,
-            anchor_to_prefix: true,
         }
     } else {
         CompletionReplacePolicy::IdentifierPrefix
@@ -962,70 +904,6 @@ pub(crate) fn default_completion_resolve_state(
     } else {
         CompletionResolveState::Resolved
     }
-}
-
-pub(crate) fn default_completion_highlight_kind(kind: Option<u32>) -> Option<HighlightKind> {
-    let kind = kind.and_then(|kind| {
-        serde_json::from_value::<lsp_types::CompletionItemKind>(serde_json::Value::from(
-            kind as i64,
-        ))
-        .ok()
-    })?;
-
-    if kind == lsp_types::CompletionItemKind::METHOD {
-        return Some(HighlightKind::Method);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::FUNCTION
-            || k == lsp_types::CompletionItemKind::CONSTRUCTOR
-    ) {
-        return Some(HighlightKind::Function);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::CLASS
-            || k == lsp_types::CompletionItemKind::INTERFACE
-            || k == lsp_types::CompletionItemKind::STRUCT
-            || k == lsp_types::CompletionItemKind::ENUM
-            || k == lsp_types::CompletionItemKind::TYPE_PARAMETER
-    ) {
-        return Some(HighlightKind::Type);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::FIELD
-            || k == lsp_types::CompletionItemKind::PROPERTY
-    ) {
-        return Some(HighlightKind::Property);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::VARIABLE
-            || k == lsp_types::CompletionItemKind::VALUE
-            || k == lsp_types::CompletionItemKind::EVENT
-    ) {
-        return Some(HighlightKind::Variable);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::CONSTANT
-            || k == lsp_types::CompletionItemKind::ENUM_MEMBER
-    ) {
-        return Some(HighlightKind::Constant);
-    }
-    if matches!(
-        kind,
-        k if k == lsp_types::CompletionItemKind::MODULE
-            || k == lsp_types::CompletionItemKind::REFERENCE
-    ) {
-        return Some(HighlightKind::Namespace);
-    }
-    if kind == lsp_types::CompletionItemKind::KEYWORD {
-        return Some(HighlightKind::Keyword);
-    }
-
-    None
 }
 
 pub(crate) fn default_normalize_completion(
@@ -1075,7 +953,6 @@ pub(crate) fn default_normalize_signature_help_payload(
     Some(SignatureHelpModel {
         label: highlight_signature_label(signature.label.as_str(), active_parameter_range),
         documentation: signature.documentation.as_ref().map(markup_to_display_text),
-        active_parameter_range,
         overload_count: payload.signatures.len(),
     })
 }

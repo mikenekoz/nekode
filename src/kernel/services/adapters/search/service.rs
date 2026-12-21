@@ -2,55 +2,13 @@
 //!
 //! 用于编辑器内搜索（Rope 已存在于内存中）
 
-use super::searcher::{search_regex_in_slice, RopeReader, SearchConfig, StreamSearcher};
+use super::searcher::{RopeReader, SearchConfig, StreamSearcher};
+use super::task::SearchTask;
 use crate::core::Service;
-use crate::kernel::services::ports::search::{Match, Result as SearchResult, SearchMessage};
+use crate::kernel::services::ports::search::{Match, SearchMessage};
 use ropey::Rope;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
-
-static SEARCH_ID: AtomicU64 = AtomicU64::new(0);
-
-fn next_search_id() -> u64 {
-    SEARCH_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-pub struct SearchTask {
-    id: u64,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl SearchTask {
-    pub fn new() -> Self {
-        Self {
-            id: next_search_id(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    fn cancelled_flag(&self) -> Arc<AtomicBool> {
-        self.cancelled.clone()
-    }
-}
-
-impl Default for SearchTask {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 pub struct SearchService {
     runtime: tokio::runtime::Handle,
@@ -126,62 +84,6 @@ impl SearchService {
         });
 
         task
-    }
-
-    /// 同步搜索（用于小文件或需要立即结果的场景）
-    pub fn search_sync(
-        rope: &Rope,
-        pattern: &str,
-        case_sensitive: bool,
-        is_regex: bool,
-    ) -> SearchResult<Vec<Match>> {
-        if pattern.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let config = if is_regex {
-            SearchConfig::regex(pattern, case_sensitive)?
-        } else {
-            SearchConfig::literal(pattern, case_sensitive)
-        };
-
-        match &config {
-            SearchConfig::Literal { .. } => {
-                let reader = RopeReader::new(rope);
-                StreamSearcher::new(reader, &config)
-                    .search()
-                    .map_err(Into::into)
-            }
-            SearchConfig::Regex { regex } => {
-                // Regex 需要全量数据
-                let text = rope.to_string();
-                Ok(search_regex_in_slice(text.as_bytes(), regex))
-            }
-        }
-    }
-
-    /// 查找下一个匹配
-    pub fn find_next(
-        rope: &Rope,
-        pattern: &str,
-        from_byte: usize,
-        case_sensitive: bool,
-        is_regex: bool,
-    ) -> SearchResult<Option<Match>> {
-        let matches = Self::search_sync(rope, pattern, case_sensitive, is_regex)?;
-        Ok(matches.into_iter().find(|m| m.start >= from_byte))
-    }
-
-    /// 查找上一个匹配
-    pub fn find_prev(
-        rope: &Rope,
-        pattern: &str,
-        from_byte: usize,
-        case_sensitive: bool,
-        is_regex: bool,
-    ) -> SearchResult<Option<Match>> {
-        let matches = Self::search_sync(rope, pattern, case_sensitive, is_regex)?;
-        Ok(matches.into_iter().rfind(|m| m.start < from_byte))
     }
 }
 

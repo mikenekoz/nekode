@@ -518,53 +518,6 @@ impl super::Store {
                     state_changed,
                 };
             }
-            cmd @ (Command::EditorFoldToggle | Command::EditorFold | Command::EditorUnfold) => {
-                let pane = self.state.ui.editor_layout.active_pane;
-                let Some((path, version, needs_request)) = self
-                    .state
-                    .editor
-                    .pane(pane)
-                    .and_then(|pane_state| pane_state.active_tab())
-                    .and_then(|tab| {
-                        let path = tab.path.as_ref().cloned()?;
-                        let version = tab.edit_version;
-                        let folding_version = tab.folding_version().unwrap_or(0);
-                        let needs_request = !tab.has_folding_ranges() || folding_version < version;
-                        Some((path, version, needs_request))
-                    })
-                else {
-                    return DispatchResult {
-                        effects,
-                        state_changed,
-                    };
-                };
-                if !is_lsp_source_path(&path) {
-                    return DispatchResult {
-                        effects,
-                        state_changed,
-                    };
-                }
-                let supports_folding_range = lsp_server_capabilities_for_path(&self.state, &path)
-                    .is_some_and(|c| c.folding_range);
-                if !supports_folding_range {
-                    return DispatchResult {
-                        effects,
-                        state_changed: false,
-                    };
-                }
-
-                let (changed, cmd_effects) = self.state.editor.apply_command(pane, cmd);
-                let mut effects = effects;
-                effects.extend(cmd_effects);
-                if needs_request {
-                    effects.push(Effect::LspFoldingRangeRequest { path, version });
-                }
-
-                return DispatchResult {
-                    effects,
-                    state_changed: state_changed || changed,
-                };
-            }
             Command::LspCodeAction => {
                 if let Some((_pane, path, line, column, _version)) = lsp_request_target(&self.state)
                 {

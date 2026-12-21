@@ -46,10 +46,6 @@ impl Painter {
         Self::default()
     }
 
-    pub fn clear(&mut self) {
-        self.cmds.clear();
-    }
-
     pub fn cmds(&self) -> &[PaintCmd] {
         &self.cmds
     }
@@ -71,15 +67,6 @@ impl Painter {
         });
     }
 
-    pub fn text(&mut self, pos: Pos, text: impl Into<String>, style: Style) {
-        self.cmds.push(PaintCmd::Text {
-            pos,
-            text: text.into(),
-            style,
-            clip: None,
-        });
-    }
-
     pub fn text_clipped(&mut self, pos: Pos, text: impl Into<String>, style: Style, clip: Rect) {
         self.cmds.push(PaintCmd::Text {
             pos,
@@ -93,7 +80,3 @@ impl Painter {
         self.cmds.push(PaintCmd::Border { rect, style, kind });
     }
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/unit/ui/core/painter.rs"]
-mod tests;

@@ -1,11 +1,11 @@
 use super::super::state::CompletionDocState;
 use super::super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{Key, KeyCode, KeyEvent, KeyModifiers};
 use crate::core::Command;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{KeybindingContext, KeybindingService, LspService};
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, OverlayKind};
-use crate::tui::view::EventResult;
 use std::time::Instant;
 
 impl Workbench {

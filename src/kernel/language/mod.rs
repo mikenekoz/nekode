@@ -5,15 +5,10 @@ use crate::kernel::services::ports::LspServerKind;
 pub mod adapter;
 
 pub use adapter::{
-    CompletionCommitPlan, CompletionContext, CompletionEntry, CompletionNormalizationContext,
-    CompletionNormalizationSnapshot, CompletionProtocolAdapter, CompletionRecord,
-    CompletionReplacePolicy, CompletionResolveState, DefinitionPreviewContext,
-    DefinitionPreviewPolicy, DelimiterRule, HoverBlock, HoverModel, HoverProtocolAdapter,
-    HoverSectionModel, IncludeContext, IncludeDelimiter, LanguageAdapter, LanguageEditingPolicy,
-    LanguageFeatures, LanguageInteractionPolicy, LanguageRuntimeContext, LineContext,
-    LineSuffixIndentRule, LspLaunchContext, LspLaunchPlan, LspLaunchPolicy, MemberAccessKind,
-    SignatureHelpModel, SignatureHelpProtocolAdapter, SyntaxBehavior, SyntaxFacts, TextEditPlan,
-    TextEditStrategy, TextTabstop,
+    CompletionContext, CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord,
+    CompletionResolveState, DefinitionPreviewContext, HoverModel, HoverSectionModel,
+    LanguageAdapter, LanguageEditingPolicy, LanguageRuntimeContext, LspLaunchContext,
+    LspLaunchPlan, SignatureHelpModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

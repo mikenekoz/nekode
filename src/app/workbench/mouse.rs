@@ -1,103 +1,178 @@
-use super::util;
+use super::util::{clamp_sidebar_width, rect_contains};
 use super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::services::adapters::perf;
-use crate::kernel::Action as KernelAction;
-use crate::tui::view::EventResult;
+use crate::kernel::{Action as KernelAction, FocusTarget};
 use crate::ui::core::geom::Pos;
-use crate::ui::core::id::IdPath;
+use crate::ui::core::id::{Id, IdPath};
 use crate::ui::core::input::UiEvent;
 use crate::ui::core::runtime::UiRuntimeOutput;
-use crate::ui::core::tree::Sense;
+use crate::ui::core::tree::{NodeKind, Sense};
+
+/// 一次鼠标事件归哪个部件处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MouseTarget {
+    ContextMenu,
+    CommandLine,
+    Overlay,
+    SidebarSplitter,
+    Outline,
+    Breadcrumbs,
+    StartPage,
+    /// 侧栏和编辑区：先按点击位置切换焦点，再交给有焦点的一方。
+    Focused,
+}
 
 impl Workbench {
-    pub(super) fn editor_pane_at(&self, x: u16, y: u16) -> Option<usize> {
-        self.frame_layout
-            .editor
-            .outer_areas
-            .iter()
-            .enumerate()
-            .find_map(|(i, area)| util::rect_contains(*area, x, y).then_some(i))
-    }
-
-    pub(super) fn handle_mouse_area(&mut self, event: &MouseEvent) -> bool {
-        let _scope = perf::scope("input.mouse.area");
-        match event.kind {
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right) => {
-                if self
-                    .frame_layout
-                    .sidebar_area
-                    .is_some_and(|a| util::rect_contains(a, event.column, event.row))
-                {
-                    return self.dispatch_kernel(KernelAction::RunCommand(Command::FocusExplorer));
-                } else if let Some(pane) = self.editor_pane_at(event.column, event.row) {
-                    return self.dispatch_kernel(KernelAction::EditorSetActivePane { pane });
-                }
-            }
-            _ => {}
+    pub(super) fn mouse_target(&self, event: &MouseEvent) -> MouseTarget {
+        let ui = &self.store.state().ui;
+        if ui.context_menu.visible {
+            return MouseTarget::ContextMenu;
         }
-        false
+        if ui.command_line.active {
+            return MouseTarget::CommandLine;
+        }
+        if ui.overlay.is_visible() {
+            return MouseTarget::Overlay;
+        }
+        if self.interaction.sidebar_split_dragging || self.on_sidebar_splitter(event) {
+            return MouseTarget::SidebarSplitter;
+        }
+
+        // 拖拽途中经过大纲或启动页时，事件仍归拖拽的来源处理。
+        if self.ui_runtime.capture().is_none() {
+            let under_mouse = |area| rect_contains(area, event.column, event.row);
+            if self.frame_layout.outline_list_area.is_some_and(under_mouse) {
+                return MouseTarget::Outline;
+            }
+            if self.breadcrumb_at(event.column, event.row).is_some() {
+                return MouseTarget::Breadcrumbs;
+            }
+            let mut entries = self.frame_layout.start_page.iter();
+            if entries.any(|(area, _)| under_mouse(*area)) {
+                return MouseTarget::StartPage;
+            }
+        }
+        MouseTarget::Focused
     }
 
-    pub(super) fn handle_sidebar_split_mouse(
+    pub(super) fn dispatch_mouse(
         &mut self,
+        target: MouseTarget,
         event: &MouseEvent,
         ui_out: &UiRuntimeOutput,
-    ) -> Option<EventResult> {
-        let _scope = perf::scope("input.mouse.sidebar_split");
-        let splitter_id = IdPath::root("workbench")
-            .push_str("sidebar_splitter")
-            .finish();
-
-        if !self.store.state().ui.sidebar_visible
-            || self.frame_layout.sidebar_container_area.is_none()
-        {
-            self.interaction.sidebar_split_dragging = false;
-            return None;
-        }
-
-        // Arm dragging on mouse down if we hit the splitter node from the last rendered tree.
-        if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
-            let pos = Pos::new(event.column, event.row);
-            let hit = self.ui_tree.hit_test_with_sense(pos, Sense::DRAG_SOURCE);
-            if hit.is_none_or(|n| n.id != splitter_id) {
-                return None;
+    ) -> EventResult {
+        match target {
+            MouseTarget::ContextMenu => self.handle_context_menu_mouse(ui_out),
+            MouseTarget::CommandLine => EventResult::Ignored,
+            MouseTarget::Overlay => self.handle_overlay_mouse(event),
+            MouseTarget::SidebarSplitter => self.handle_sidebar_split_mouse(event),
+            MouseTarget::Outline => self.handle_outline_mouse(event),
+            MouseTarget::Breadcrumbs => self.handle_breadcrumb_mouse(event),
+            MouseTarget::StartPage => self.handle_start_page_mouse(event),
+            MouseTarget::Focused => {
+                let focus_changed = self.focus_clicked_area(event);
+                let result = match self.store.state().ui.focus {
+                    FocusTarget::Explorer => self.handle_explorer_mouse(event, ui_out),
+                    FocusTarget::Editor => self.handle_editor_mouse(event, ui_out),
+                    FocusTarget::Overlay | FocusTarget::CommandLine => EventResult::Ignored,
+                };
+                match result {
+                    EventResult::Ignored if focus_changed => EventResult::Consumed,
+                    result => result,
+                }
             }
-
-            self.interaction.sidebar_split_dragging = true;
-            self.update_sidebar_width(event.column);
-            return Some(EventResult::Consumed);
         }
+    }
 
-        if !self.interaction.sidebar_split_dragging {
-            return None;
+    fn focus_clicked_area(&mut self, event: &MouseEvent) -> bool {
+        if !matches!(
+            event.kind,
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+        ) {
+            return false;
         }
+        let clicked = |area| rect_contains(area, event.column, event.row);
+        let command = if self.frame_layout.sidebar_area.is_some_and(clicked) {
+            Command::FocusExplorer
+        } else if self.frame_layout.editor_area.is_some_and(clicked) {
+            Command::FocusEditor
+        } else {
+            return false;
+        };
+        self.dispatch_kernel(KernelAction::RunCommand(command))
+    }
 
-        let mut handled = false;
-        for ev in &ui_out.events {
-            match ev {
-                UiEvent::DragStart { id, pos } if *id == splitter_id => {
-                    handled = true;
-                    self.update_sidebar_width(pos.x);
+    fn handle_context_menu_mouse(&mut self, ui_out: &UiRuntimeOutput) -> EventResult {
+        let backdrop = IdPath::root("workbench")
+            .push_str("context_menu")
+            .push_str("overlay")
+            .finish();
+        let mut changed = false;
+        for event in &ui_out.events {
+            match *event {
+                UiEvent::HoverChanged { to: Some(id), .. } => {
+                    if let Some(index) = self.menu_item(id) {
+                        changed |=
+                            self.dispatch_kernel(KernelAction::ContextMenuSetSelected { index });
+                    }
                 }
-                UiEvent::DragMove { id, pos, .. } if *id == splitter_id => {
-                    handled = true;
-                    self.update_sidebar_width(pos.x);
+                UiEvent::Click { id, .. } => {
+                    if let Some(index) = self.menu_item(id) {
+                        changed |=
+                            self.dispatch_kernel(KernelAction::ContextMenuSetSelected { index });
+                        changed |= self.dispatch_kernel(KernelAction::ContextMenuConfirm);
+                    } else if id == backdrop {
+                        changed |= self.dispatch_kernel(KernelAction::ContextMenuClose);
+                    }
                 }
-                UiEvent::DragEnd { id, .. } if *id == splitter_id => {
-                    handled = true;
+                UiEvent::ContextMenu { .. } => {
+                    changed |= self.dispatch_kernel(KernelAction::ContextMenuClose);
                 }
                 _ => {}
             }
         }
-
-        if matches!(event.kind, MouseEventKind::Up(MouseButton::Left)) {
-            self.interaction.sidebar_split_dragging = false;
-            handled = true;
+        if changed {
+            EventResult::Consumed
+        } else {
+            EventResult::Ignored
         }
+    }
 
-        handled.then_some(EventResult::Consumed)
+    fn menu_item(&self, id: Id) -> Option<usize> {
+        match self.ui_tree.node(id)?.kind {
+            NodeKind::MenuItem { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+
+    fn on_sidebar_splitter(&self, event: &MouseEvent) -> bool {
+        let splitter = IdPath::root("workbench")
+            .push_str("sidebar_splitter")
+            .finish();
+        self.ui_tree
+            .hit_test_with_sense(Pos::new(event.column, event.row), Sense::DRAG_SOURCE)
+            .is_some_and(|node| node.id == splitter)
+    }
+
+    fn handle_sidebar_split_mouse(&mut self, event: &MouseEvent) -> EventResult {
+        let _scope = perf::scope("input.mouse.sidebar_split");
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.interaction.sidebar_split_dragging = true;
+                self.update_sidebar_width(event.column);
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.interaction.sidebar_split_dragging => {
+                self.update_sidebar_width(event.column);
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.interaction.sidebar_split_dragging = false;
+            }
+            _ => return EventResult::Ignored,
+        }
+        EventResult::Consumed
     }
 
     fn update_sidebar_width(&mut self, column: u16) {
@@ -107,10 +182,9 @@ impl Workbench {
         if area.w == 0 {
             return;
         }
-
-        // The draggable separator is the last column of the sidebar area.
+        // 分隔线是侧栏的最后一列。
         let desired = column.saturating_sub(area.x).saturating_add(1);
-        let width = util::clamp_sidebar_width(area.w, desired);
+        let width = clamp_sidebar_width(area.w, desired);
         let _ = self.dispatch_kernel(KernelAction::SidebarSetWidth { width });
     }
 }

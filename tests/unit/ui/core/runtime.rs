@@ -7,7 +7,7 @@ use slotmap::Key;
 
 fn node(id: u64, rect: Rect, sense: Sense) -> Node {
     Node {
-        id: Id::raw(id),
+        id: Id(id),
         rect,
         layer: 0,
         z: 0,
@@ -31,10 +31,7 @@ struct TestRules;
 impl DragDropRules for TestRules {
     fn payload_for_source(&self, source: &Node) -> Option<DragPayload> {
         match source.kind {
-            NodeKind::Tab { pane, tab_id } => Some(DragPayload::Tab {
-                from_pane: pane,
-                tab_id,
-            }),
+            NodeKind::Tab { tab_id, .. } => Some(DragPayload::Tab { tab_id }),
             NodeKind::ExplorerRow { node_id } => Some(DragPayload::ExplorerNode { node_id }),
             _ => None,
         }
@@ -83,7 +80,7 @@ fn hover_change_triggers_redraw() {
             ..
         }]
     ));
-    assert_eq!(rt.hovered(), Some(Id::raw(1)));
+    assert_eq!(rt.hovered(), Some(Id(1)));
 }
 
 #[test]
@@ -113,7 +110,7 @@ fn left_click_emits_click() {
             id,
             button: MouseButton::Left,
             ..
-        } if *id == Id::raw(1)
+        } if *id == Id(1)
     )));
 }
 
@@ -141,7 +138,7 @@ fn right_click_emits_context_menu_when_supported() {
     assert!(out.needs_redraw);
     assert!(out.events.iter().any(|e| matches!(
         e,
-        UiEvent::ContextMenu { id, .. } if *id == Id::raw(1)
+        UiEvent::ContextMenu { id, .. } if *id == Id(1)
     )));
 }
 
@@ -186,7 +183,7 @@ fn drag_threshold_prevents_accidental_drag() {
         .events
         .iter()
         .any(|e| matches!(e, UiEvent::DragMove { .. })));
-    assert_eq!(rt.capture(), Some(Id::raw(1)));
+    assert_eq!(rt.capture(), Some(Id(1)));
 
     // Release ends drag and clears capture.
     let out = on_input(
@@ -206,7 +203,7 @@ fn drag_drop_emits_drop_for_supported_targets() {
     let mut tree = UiTree::new();
 
     let file = Node {
-        id: Id::raw(1),
+        id: Id(1),
         rect: Rect::new(0, 0, 5, 5),
         layer: 0,
         z: 0,
@@ -216,7 +213,7 @@ fn drag_drop_emits_drop_for_supported_targets() {
         },
     };
     let editor = Node {
-        id: Id::raw(2),
+        id: Id(2),
         rect: Rect::new(10, 0, 10, 10),
         layer: 0,
         z: 0,
@@ -255,7 +252,7 @@ fn drag_drop_emits_drop_for_supported_targets() {
     assert!(out.events.iter().any(|e| matches!(
         e,
         UiEvent::Drop { target, payload, .. }
-            if *target == Id::raw(2) && matches!(payload, DragPayload::ExplorerNode { .. })
+            if *target == Id(2) && matches!(payload, DragPayload::ExplorerNode { .. })
     )));
     assert!(out
         .events
@@ -268,7 +265,7 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
     let mut tree = UiTree::new();
 
     let file = Node {
-        id: Id::raw(1),
+        id: Id(1),
         rect: Rect::new(0, 0, 5, 5),
         layer: 0,
         z: 0,
@@ -281,7 +278,7 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
     // Overlapping drop targets: the TabBar is above the EditorArea in z-order, but it is not
     // compatible with ExplorerNode payloads.
     let editor = Node {
-        id: Id::raw(2),
+        id: Id(2),
         rect: Rect::new(10, 0, 10, 10),
         layer: 0,
         z: 0,
@@ -289,7 +286,7 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
         kind: NodeKind::EditorArea { pane: 0 },
     };
     let tabbar = Node {
-        id: Id::raw(3),
+        id: Id(3),
         rect: Rect::new(10, 0, 10, 10),
         layer: 0,
         z: 0,
@@ -329,66 +326,6 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
     assert!(out.events.iter().any(|e| matches!(
         e,
         UiEvent::Drop { target, payload, .. }
-            if *target == Id::raw(2) && matches!(payload, DragPayload::ExplorerNode { .. })
-    )));
-}
-
-#[test]
-fn drag_drop_emits_drop_for_tab_targets() {
-    let mut tree = UiTree::new();
-
-    let tab = Node {
-        id: Id::raw(1),
-        rect: Rect::new(0, 0, 5, 5),
-        layer: 0,
-        z: 0,
-        sense: Sense::HOVER | Sense::DRAG_SOURCE,
-        kind: NodeKind::Tab {
-            pane: 0,
-            tab_id: 42u64,
-        },
-    };
-    let drop_target = Node {
-        id: Id::raw(2),
-        rect: Rect::new(10, 0, 10, 10),
-        layer: 0,
-        z: 0,
-        sense: Sense::DROP_TARGET,
-        kind: NodeKind::TabBar { pane: 1 },
-    };
-
-    tree.push(tab);
-    tree.push(drop_target);
-
-    let mut rt = UiRuntime::new();
-    let _ = on_input(
-        &mut rt,
-        &mouse(MouseEventKind::Down(MouseButton::Left), 1, 1),
-        &tree,
-    );
-
-    // Start drag.
-    let _ = on_input(
-        &mut rt,
-        &mouse(MouseEventKind::Drag(MouseButton::Left), 3, 1),
-        &tree,
-    );
-    // Move over tab bar drop target.
-    let _ = on_input(
-        &mut rt,
-        &mouse(MouseEventKind::Drag(MouseButton::Left), 12, 1),
-        &tree,
-    );
-
-    let out = on_input(
-        &mut rt,
-        &mouse(MouseEventKind::Up(MouseButton::Left), 12, 1),
-        &tree,
-    );
-    assert!(out.events.iter().any(|e| matches!(
-        e,
-        UiEvent::Drop { target, payload, .. }
-            if *target == Id::raw(2)
-                && matches!(payload, DragPayload::Tab { from_pane: 0, tab_id } if *tab_id == 42u64)
+            if *target == Id(2) && matches!(payload, DragPayload::ExplorerNode { .. })
     )));
 }

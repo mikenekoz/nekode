@@ -30,12 +30,6 @@ pub enum EditorAction {
         pane: usize,
         text: String,
     },
-    ApplyTextEdit {
-        pane: usize,
-        start_byte: usize,
-        end_byte: usize,
-        text: String,
-    },
     ApplyTextEditToTab {
         pane: usize,
         tab_index: usize,
@@ -140,9 +134,9 @@ pub enum EditorAction {
         tab_ids: Vec<u64>,
     },
     MoveTab {
+        pane: usize,
         tab_id: TabId,
-        from_pane: usize,
-        to_pane: usize,
+        /// 插入位置，按标签还没移走时的下标算。
         to_index: usize,
     },
     FileReloaded {
@@ -159,13 +153,5 @@ pub enum EditorAction {
     },
     FileExternallyDeleted {
         path: PathBuf,
-    },
-    AcceptDiskVersion {
-        pane: usize,
-        path: PathBuf,
-        content: String,
-    },
-    KeepMemoryVersion {
-        pane: usize,
     },
 }

@@ -1,34 +1,19 @@
 use crate::kernel::{Action, Effect};
 
+use super::DispatchResult;
+
 impl super::Store {
-    pub(super) fn reduce_explorer_action(&mut self, action: Action) -> super::DispatchResult {
+    pub(super) fn reduce_explorer_action(&mut self, action: Action) -> DispatchResult {
         match action {
-            Action::ExplorerSetViewHeight { height } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.set_view_height(height),
-            },
-            Action::ExplorerMoveSelection { delta } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.move_selection(delta),
-            },
-            Action::ExplorerScroll { delta } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.scroll(delta),
-            },
-            Action::ExplorerActivate => {
-                let (state_changed, effects) = self.state.explorer.activate_selected();
-                super::DispatchResult {
-                    effects,
-                    state_changed,
-                }
+            Action::ExplorerSetViewHeight { height } => {
+                DispatchResult::changed(self.state.explorer.set_view_height(height))
             }
-            Action::ExplorerCollapse => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.collapse_selected(),
-            },
+            Action::ExplorerScroll { delta } => {
+                DispatchResult::changed(self.state.explorer.scroll(delta))
+            }
             Action::ExplorerClickRow { row, now } => {
                 let (state_changed, effects) = self.state.explorer.click_row(row, now);
-                super::DispatchResult {
+                DispatchResult {
                     effects,
                     state_changed,
                 }
@@ -43,13 +28,10 @@ impl super::Store {
                     || !from.starts_with(root)
                     || !to.starts_with(root)
                 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
-                super::DispatchResult {
+                DispatchResult {
                     effects: vec![Effect::RenamePath {
                         from,
                         to,
@@ -58,29 +40,23 @@ impl super::Store {
                     state_changed: false,
                 }
             }
-            Action::DirLoaded { path, entries } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_dir_loaded(path, entries),
-            },
-            Action::DirLoadError { path } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_dir_load_error(path),
-            },
-            Action::ExplorerPathCreated { path, is_dir } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.state.explorer.apply_path_created(path, is_dir),
-            },
-            Action::ExplorerPathDeleted { path } => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: {
-                    let clipboard_changed = self
-                        .state
-                        .explorer
-                        .clear_clipboard_if_deleted_path(path.as_path());
-                    let changed = self.state.explorer.apply_path_deleted(path);
-                    changed || clipboard_changed
-                },
-            },
+            Action::DirLoaded { path, entries } => {
+                DispatchResult::changed(self.state.explorer.apply_dir_loaded(path, entries))
+            }
+            Action::DirLoadError { path } => {
+                DispatchResult::changed(self.state.explorer.apply_dir_load_error(path))
+            }
+            Action::ExplorerPathCreated { path, is_dir } => {
+                DispatchResult::changed(self.state.explorer.apply_path_created(path, is_dir))
+            }
+            Action::ExplorerPathDeleted { path } => DispatchResult::changed({
+                let clipboard_changed = self
+                    .state
+                    .explorer
+                    .clear_clipboard_if_deleted_path(path.as_path());
+                let changed = self.state.explorer.apply_path_deleted(path);
+                changed || clipboard_changed
+            }),
             Action::ExplorerPathRenamed { from, to } => {
                 let mut state_changed = self
                     .state
@@ -117,10 +93,7 @@ impl super::Store {
                     state_changed = true;
                 }
 
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed,
-                }
+                DispatchResult::changed(state_changed)
             }
             _ => unreachable!("non-explorer action passed to reduce_explorer_action"),
         }

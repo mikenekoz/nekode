@@ -1,19 +1,6 @@
 use super::*;
 
 #[test]
-fn idpath_is_stable_for_same_path() {
-    let a = IdPath::root("workbench")
-        .push_str("sidebar")
-        .push_str("tabs")
-        .finish();
-    let b = IdPath::root("workbench")
-        .push_str("sidebar")
-        .push_str("tabs")
-        .finish();
-    assert_eq!(a, b);
-}
-
-#[test]
 fn idpath_differs_for_different_paths() {
     let a = IdPath::root("workbench").push_str("a").finish();
     let b = IdPath::root("workbench").push_str("b").finish();

@@ -7,6 +7,8 @@ use crate::kernel::state::{
 use crate::kernel::{Action, Effect, FocusTarget};
 use std::path::{Path, PathBuf};
 
+use super::DispatchResult;
+
 fn action_entry(label: &'static str, action: ContextMenuAction, enabled: bool) -> ContextMenuEntry {
     if enabled {
         ContextMenuEntry::action(label, action)
@@ -304,16 +306,9 @@ impl super::Store {
         ]
     }
 
-    fn close_tabs_with_unsaved_guard(
-        &mut self,
-        pane: usize,
-        tab_ids: Vec<u64>,
-    ) -> super::DispatchResult {
+    fn close_tabs_with_unsaved_guard(&mut self, pane: usize, tab_ids: Vec<u64>) -> DispatchResult {
         if tab_ids.is_empty() {
-            return super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         }
 
         let has_dirty = self.state.editor.pane(pane).is_some_and(|pane_state| {
@@ -332,10 +327,7 @@ impl super::Store {
             };
             self.state.ui.confirm_dialog.on_confirm =
                 Some(PendingAction::CloseTabsBatch { pane, tab_ids });
-            return super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: true,
-            };
+            return DispatchResult::changed(true);
         }
 
         let mut result = self.dispatch(Action::Editor(EditorAction::CloseTabsById {
@@ -350,16 +342,13 @@ impl super::Store {
         &mut self,
         action: TabMenuAction,
         request: Option<ContextMenuRequest>,
-    ) -> super::DispatchResult {
+    ) -> DispatchResult {
         let Some((pane, request_index)) = request.and_then(|req| match req {
             ContextMenuRequest::Tab { pane, index } => Some((pane, Some(index))),
             ContextMenuRequest::TabBar { pane } => Some((pane, None)),
             _ => None,
         }) else {
-            return super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         };
 
         let tab_ids = self
@@ -381,19 +370,13 @@ impl super::Store {
         match action {
             TabMenuAction::Close => {
                 let Some(index) = target_index else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
                 self.close_tabs_with_unsaved_guard(pane, vec![tab_ids[index]])
             }
             TabMenuAction::CloseOthers => {
                 let Some(index) = target_index else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
 
                 let close_ids = tab_ids
@@ -405,10 +388,7 @@ impl super::Store {
             }
             TabMenuAction::CloseToRight => {
                 let Some(index) = target_index else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
 
                 let close_ids = tab_ids
@@ -422,10 +402,7 @@ impl super::Store {
         }
     }
 
-    fn dispatch_explorer_menu_action(
-        &mut self,
-        action: ExplorerMenuAction,
-    ) -> super::DispatchResult {
+    fn dispatch_explorer_menu_action(&mut self, action: ExplorerMenuAction) -> DispatchResult {
         match action {
             ExplorerMenuAction::NewFile => {
                 let mut result = self.dispatch(Action::RunCommand(Command::ExplorerNewFile));
@@ -449,49 +426,36 @@ impl super::Store {
             }
             ExplorerMenuAction::CopyPath => {
                 let Some(text) = self.explorer_selected_path_text(false) else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    };
+                    return DispatchResult::changed(true);
                 };
 
-                super::DispatchResult {
+                DispatchResult {
                     effects: vec![Effect::SetClipboardText(text)],
                     state_changed: true,
                 }
             }
             ExplorerMenuAction::CopyRelativePath => {
                 let Some(text) = self.explorer_selected_path_text(true) else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    };
+                    return DispatchResult::changed(true);
                 };
 
-                super::DispatchResult {
+                DispatchResult {
                     effects: vec![Effect::SetClipboardText(text)],
                     state_changed: true,
                 }
             }
-            ExplorerMenuAction::Cut => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self
-                    .set_explorer_clipboard_from_selection(ExplorerClipboardMode::Cut),
-            },
-            ExplorerMenuAction::Copy => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self
-                    .set_explorer_clipboard_from_selection(ExplorerClipboardMode::Copy),
-            },
+            ExplorerMenuAction::Cut => DispatchResult::changed(
+                self.set_explorer_clipboard_from_selection(ExplorerClipboardMode::Cut),
+            ),
+            ExplorerMenuAction::Copy => DispatchResult::changed(
+                self.set_explorer_clipboard_from_selection(ExplorerClipboardMode::Copy),
+            ),
             ExplorerMenuAction::Paste => {
                 let Some(effect) = self.explorer_paste_effect() else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
 
-                super::DispatchResult {
+                DispatchResult {
                     effects: vec![effect],
                     state_changed: false,
                 }
@@ -499,17 +463,14 @@ impl super::Store {
         }
     }
 
-    pub(super) fn reduce_context_menu_action(&mut self, action: Action) -> super::DispatchResult {
+    pub(super) fn reduce_context_menu_action(&mut self, action: Action) -> DispatchResult {
         match action {
             Action::ContextMenuOpen { request, x, y } => {
                 if self.state.ui.command_line.active
                     || self.state.ui.input_dialog.visible
                     || self.state.ui.confirm_dialog.visible
                 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let request_for_menu = request.clone();
@@ -532,10 +493,7 @@ impl super::Store {
                         let items = self.build_explorer_context_menu_items();
                         state_changed |= self.open_context_menu(request_for_menu, x, y, items);
 
-                        super::DispatchResult {
-                            effects: Vec::new(),
-                            state_changed,
-                        }
+                        DispatchResult::changed(state_changed)
                     }
                     ContextMenuRequest::Tab { pane, index } => {
                         if self.state.ui.focus != FocusTarget::Editor {
@@ -550,10 +508,7 @@ impl super::Store {
                         let items = self.build_tab_context_menu_items(pane, Some(index));
                         state_changed |= self.open_context_menu(request_for_menu, x, y, items);
 
-                        super::DispatchResult {
-                            effects: Vec::new(),
-                            state_changed,
-                        }
+                        DispatchResult::changed(state_changed)
                     }
                     ContextMenuRequest::TabBar { pane } => {
                         if self.state.ui.focus != FocusTarget::Editor {
@@ -568,10 +523,7 @@ impl super::Store {
                         let items = self.build_tab_context_menu_items(pane, None);
                         state_changed |= self.open_context_menu(request_for_menu, x, y, items);
 
-                        super::DispatchResult {
-                            effects: Vec::new(),
-                            state_changed,
-                        }
+                        DispatchResult::changed(state_changed)
                     }
                     ContextMenuRequest::EditorArea { pane } => {
                         if self.state.ui.focus != FocusTarget::Editor {
@@ -587,80 +539,50 @@ impl super::Store {
                         let items = self.build_editor_area_context_menu_items(pane);
                         state_changed |= self.open_context_menu(request_for_menu, x, y, items);
 
-                        super::DispatchResult {
-                            effects: Vec::new(),
-                            state_changed,
-                        }
+                        DispatchResult::changed(state_changed)
                     }
                 }
             }
             Action::ContextMenuClose => {
                 if !self.state.ui.context_menu.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
                 self.state.ui.context_menu = ContextMenuState::default();
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             Action::ContextMenuMoveSelection { delta } => {
                 if !self.state.ui.context_menu.visible || delta == 0 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let items = &self.state.ui.context_menu.items;
                 let current = self.state.ui.context_menu.selected;
                 let Some(next) = Self::move_context_menu_selection(items, current, delta) else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
 
                 let changed = next != self.state.ui.context_menu.selected;
                 self.state.ui.context_menu.selected = next;
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::ContextMenuSetSelected { index } => {
                 if !self.state.ui.context_menu.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 if index >= self.state.ui.context_menu.items.len()
                     || !self.state.ui.context_menu.items[index].is_selectable()
                 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let changed = index != self.state.ui.context_menu.selected;
                 self.state.ui.context_menu.selected = index;
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::ContextMenuConfirm => {
                 if !self.state.ui.context_menu.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let selected = self.state.ui.context_menu.selected;
@@ -669,10 +591,7 @@ impl super::Store {
                 self.state.ui.context_menu = ContextMenuState::default();
 
                 let Some(action) = item.and_then(|entry| entry.enabled_action().cloned()) else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    };
+                    return DispatchResult::changed(true);
                 };
 
                 let mut result = match action {
@@ -690,10 +609,7 @@ impl super::Store {
                 result.state_changed = true;
                 result
             }
-            _ => super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            },
+            _ => DispatchResult::changed(false),
         }
     }
 }

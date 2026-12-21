@@ -10,11 +10,10 @@ use std::{
 
 mod logging;
 
-use zcode::app::Workbench;
+use zcode::app::{EventResult, Workbench};
 use zcode::core::event::InputEvent;
 use zcode::core::wakeup::WakeupSender;
 use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
-use zcode::tui::view::{EventResult, View};
 use zcode::tui::window::WindowStatus;
 use zcode::tui::{self, terminal_guard::TerminationSignal};
 use zcode::ui::backend::terminal::RatatuiTerminal;
@@ -220,8 +219,8 @@ fn run_app(
                 let input_event: InputEvent = zcode::tui::crossterm::into_input_event(ev);
                 match workbench.handle_input(&input_event) {
                     EventResult::Quit => return Ok(()),
-                    EventResult::Restart { path, hard } => {
-                        root_path = path;
+                    EventResult::Restart(root) => {
+                        root_path = root;
                         refresh_palette(&mut colors);
                         let (new_workbench, new_rx) =
                             restart_workbench(root_path.as_path(), &wakeup_tx, colors)?;
@@ -229,9 +228,7 @@ fn run_app(
                         rx = new_rx;
                         dirty = true;
                         last_tick = Instant::now();
-                        if hard {
-                            tracing::info!("hard reload completed");
-                        }
+                        tracing::info!("workspace restarted");
                         continue 'app;
                     }
                     EventResult::Ignored => {}
@@ -257,8 +254,8 @@ fn run_app(
         while let Ok(msg) = rx.try_recv() {
             workbench.handle_message(msg);
             dirty = true;
-            if let Some((path, hard)) = workbench.take_pending_restart() {
-                root_path = path;
+            if let Some(root) = workbench.take_pending_restart() {
+                root_path = root;
                 refresh_palette(&mut colors);
                 let (new_workbench, new_rx) =
                     restart_workbench(root_path.as_path(), &wakeup_tx, colors)?;
@@ -266,9 +263,7 @@ fn run_app(
                 rx = new_rx;
                 dirty = true;
                 last_tick = Instant::now();
-                if hard {
-                    tracing::info!("hard reload completed");
-                }
+                tracing::info!("workspace restarted");
                 continue 'app;
             }
         }

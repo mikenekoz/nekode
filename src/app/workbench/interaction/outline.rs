@@ -1,9 +1,9 @@
 use super::super::util::rect_contains;
 use super::super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::{Action as KernelAction, EditorAction};
-use crate::tui::view::EventResult;
 
 const SCROLL_STEP: isize = 3;
 

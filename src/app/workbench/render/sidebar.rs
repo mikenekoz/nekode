@@ -7,7 +7,7 @@ use crate::ui::core::geom::Rect as UiRect;
 use crate::ui::core::id::IdPath;
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style as UiStyle;
-use crate::ui::core::tree::{Axis, Node, NodeKind, Sense, UiTree};
+use crate::ui::core::tree::{Node, NodeKind, Sense, UiTree};
 use crate::views::RowProblems;
 
 impl Workbench {
@@ -37,9 +37,7 @@ impl Workbench {
                 layer: 0,
                 z: 0,
                 sense: Sense::HOVER | Sense::DRAG_SOURCE,
-                kind: NodeKind::Splitter {
-                    axis: Axis::Vertical,
-                },
+                kind: NodeKind::Splitter,
             });
 
             let hovered = self.ui_runtime.hovered() == Some(splitter_id)
@@ -114,7 +112,9 @@ impl Workbench {
             self.paint_outline(&mut painter, outline_area);
         }
 
-        self.sync_explorer_view_height(tree_area.h);
+        if tree_area.h > 0 {
+            self.render_cache.explorer_height.set(tree_area.h);
+        }
         let active_open_file_id = {
             let state = self.store.state();
             let active_pane = state.ui.editor_layout.active_pane;

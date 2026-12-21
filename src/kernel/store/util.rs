@@ -1,4 +1,4 @@
-use crate::kernel::{EditorState, FocusTarget, OverlayKind, UiState};
+use crate::kernel::EditorState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -20,43 +20,22 @@ pub(super) fn resolve_renamed_path(
     path
 }
 
-pub(super) fn search_overlay_focused(ui: &UiState) -> bool {
-    ui.focus == FocusTarget::Overlay && ui.overlay.active == Some(OverlayKind::Search)
-}
-
 pub(super) fn is_lsp_source_path(path: &Path) -> bool {
     crate::kernel::lsp_registry::is_lsp_source_path(path)
 }
 
 pub(super) fn find_open_tab(
     editor: &EditorState,
-    preferred_pane: usize,
-    path: &PathBuf,
+    pane: usize,
+    path: &Path,
 ) -> Option<(usize, usize)> {
-    if let Some(pane_state) = editor.panes.get(preferred_pane) {
-        if let Some(index) = pane_state
-            .tabs
-            .iter()
-            .position(|t| t.path.as_ref() == Some(path))
-        {
-            return Some((preferred_pane, index));
-        }
-    }
-
-    for (pane, pane_state) in editor.panes.iter().enumerate() {
-        if pane == preferred_pane {
-            continue;
-        }
-        if let Some(index) = pane_state
-            .tabs
-            .iter()
-            .position(|t| t.path.as_ref() == Some(path))
-        {
-            return Some((pane, index));
-        }
-    }
-
-    None
+    let index = editor
+        .panes
+        .get(pane)?
+        .tabs
+        .iter()
+        .position(|tab| tab.path.as_deref() == Some(path))?;
+    Some((pane, index))
 }
 
 pub(super) fn open_tabs_for_path(editor: &EditorState, path: &PathBuf) -> Vec<(usize, usize)> {

@@ -15,7 +15,6 @@ use zcode::core::event::{
 use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::kernel::services::ports::{LspPositionEncoding, LspServerKind};
 use zcode::kernel::{FocusTarget, OverlayKind};
-use zcode::tui::view::View;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -210,9 +209,6 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
     let (runtime, rx) = create_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
     assert!(workbench.has_lsp_service());
-    let (cmd, args) = workbench.lsp_command_config().unwrap();
-    assert_eq!(cmd, stub_path.to_string_lossy());
-    assert!(args.is_empty());
 
     workbench.handle_message(AppMessage::FileLoaded {
         path: a_path.clone(),
@@ -2904,11 +2900,7 @@ fn test_inlay_hints_are_applied_for_single_line_file() {
         let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
             return false;
         };
-        let Some(lines) = tab.inlay_hint_lines(0, 1) else {
-            return false;
-        };
-        lines
-            .first()
+        tab.inlay_hint_line(0)
             .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint0"))
     });
 
@@ -2971,11 +2963,7 @@ fn test_inlay_hints_refresh_after_viewport_size_change() {
         let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
             return false;
         };
-        let Some(lines) = tab.inlay_hint_lines(22, 23) else {
-            return false;
-        };
-        lines
-            .first()
+        tab.inlay_hint_line(22)
             .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint22"))
     });
 }
@@ -3029,11 +3017,7 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
         let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
             return false;
         };
-        let Some(lines) = tab.inlay_hint_lines(0, 1) else {
-            return false;
-        };
-        lines
-            .first()
+        tab.inlay_hint_line(0)
             .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint0"))
     });
 
@@ -3058,10 +3042,9 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
         let start = tab.viewport.line_offset;
         let target = format!(": hint{start}");
 
-        tab.inlay_hint_lines(0, 1).is_none()
+        tab.inlay_hint_line(0).is_none()
             && tab
-                .inlay_hint_lines(start, start + 1)
-                .and_then(|lines| lines.first())
+                .inlay_hint_line(start)
                 .is_some_and(|hints| hints.iter().any(|hint| hint == &target))
     });
 }
@@ -3345,11 +3328,7 @@ fn test_lsp_progress_end_triggers_inlay_hints_refresh() {
         let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
             return false;
         };
-        let Some(lines) = tab.inlay_hint_lines(0, 1) else {
-            return false;
-        };
-        lines
-            .first()
+        tab.inlay_hint_line(0)
             .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint0"))
     });
 

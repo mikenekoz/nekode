@@ -8,15 +8,16 @@ use crate::kernel::services::ports::{
     LspRange, LspResourceOp, LspServerCapabilities, LspTextEdit, LspWorkspaceEdit,
     LspWorkspaceFileEdit,
 };
-use crate::kernel::state::{CompletionPopupState, SignatureHelpPopupState};
-use crate::kernel::EditorAction;
-use crate::kernel::{Action, Effect, FocusTarget, OverlayKind};
+use crate::kernel::state::{CompletionPopupState, EditorTarget, SignatureHelpPopupState};
+use crate::kernel::{Action, EditorAction, Effect, FocusTarget, OverlayKind};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
-use super::super::util::find_open_tab;
-use super::super::util::{is_lsp_source_path, open_tabs_for_path, resolve_renamed_path};
+use super::super::util::{
+    find_open_tab, is_lsp_source_path, open_tabs_for_path, resolve_renamed_path,
+};
+use super::super::DispatchResult;
 use super::completion::{
     completion_runtime_context, filtered_completion_indices, language_runtime_context,
     normalize_completion_record, sort_completion_items,
@@ -65,14 +66,6 @@ pub(in crate::kernel::store) fn reset_lsp_capability_lookup_perf_counter() {
 #[cfg(test)]
 pub(in crate::kernel::store) fn lsp_capability_lookup_perf_counter() -> usize {
     LSP_CAPABILITY_LOOKUP_CALLS.with(|count| count.get())
-}
-
-pub(in crate::kernel::store) fn problem_byte_offset(
-    tab: &crate::kernel::editor::EditorTabState,
-    range: crate::kernel::panel::problems::ProblemRange,
-    encoding: LspPositionEncoding,
-) -> usize {
-    lsp_position_to_byte_offset(tab, range.start_line, range.start_col, encoding)
 }
 
 pub(in crate::kernel::store) fn lsp_position_to_byte_offset(
@@ -491,16 +484,9 @@ impl super::super::Store {
         any_changed || open_paths_changed
     }
 
-    fn handle_hover_response(
-        &mut self,
-        session: i32,
-        payload: LspHoverPayload,
-    ) -> super::super::DispatchResult {
+    fn handle_hover_response(&mut self, session: i32, payload: LspHoverPayload) -> DispatchResult {
         if session < self.state.ui.hover.session {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         }
 
         let previous_text = self.state.ui.hover.display_text();
@@ -528,22 +514,16 @@ impl super::super::Store {
 
         let updated =
             session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: updated,
-        }
+        DispatchResult::changed(updated)
     }
 
     fn handle_hover_implementation_preview(
         &mut self,
         session: i32,
         payload: LspHoverPreviewPayload,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         if session < self.state.ui.hover.session {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         }
 
         let previous_text = self.state.ui.hover.display_text();
@@ -559,22 +539,16 @@ impl super::super::Store {
 
         let updated =
             session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: updated,
-        }
+        DispatchResult::changed(updated)
     }
 
     fn handle_hover_definition_preview(
         &mut self,
         session: i32,
         payload: LspHoverPreviewPayload,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         if session < self.state.ui.hover.session {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         }
 
         let previous_text = self.state.ui.hover.display_text();
@@ -590,77 +564,7 @@ impl super::super::Store {
 
         let updated =
             session_changed || model_changed || previous_text != self.state.ui.hover.display_text();
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: updated,
-        }
-    }
-
-    fn handle_definition(
-        &mut self,
-        path: std::path::PathBuf,
-        line: u32,
-        column: u32,
-    ) -> super::super::DispatchResult {
-        let prev_focus = self.state.ui.focus;
-        let prev_active_pane = self.state.ui.editor_layout.active_pane;
-        let preferred_pane = self.state.ui.editor_layout.active_pane;
-
-        if let Some((pane, tab_index)) = find_open_tab(&self.state.editor, preferred_pane, &path) {
-            self.state.ui.editor_layout.active_pane = pane;
-            self.state.ui.focus = FocusTarget::Editor;
-
-            let (changed1, mut eff1) =
-                self.state
-                    .editor
-                    .dispatch_action(EditorAction::SetActiveTab {
-                        pane,
-                        index: tab_index,
-                    });
-
-            let byte_offset = self
-                .state
-                .editor
-                .pane(pane)
-                .and_then(|pane_state| pane_state.tabs.get(tab_index))
-                .map(|tab| {
-                    let encoding = lsp_position_encoding_for_path(&self.state, &path);
-                    lsp_position_to_byte_offset(tab, line, column, encoding)
-                })
-                .unwrap_or(0);
-
-            let (changed2, eff2) = self
-                .state
-                .editor
-                .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-            eff1.extend(eff2);
-
-            let ui_changed = prev_focus != FocusTarget::Editor
-                || prev_active_pane != self.state.ui.editor_layout.active_pane;
-            let state_changed = ui_changed || changed1 || changed2;
-
-            return super::super::DispatchResult {
-                effects: eff1,
-                state_changed,
-            };
-        }
-
-        let pane = preferred_pane;
-        self.state.ui.editor_layout.active_pane = pane;
-        self.state.ui.focus = FocusTarget::Editor;
-        self.state.ui.pending_editor_nav = Some(crate::kernel::state::PendingEditorNavigation {
-            pane,
-            path: path.clone(),
-            target: crate::kernel::state::PendingEditorNavigationTarget::LineColumn {
-                line,
-                column,
-            },
-        });
-
-        super::super::DispatchResult {
-            effects: vec![Effect::LoadFile(path)],
-            state_changed: true,
-        }
+        DispatchResult::changed(updated)
     }
 
     fn handle_server_capabilities(
@@ -668,7 +572,7 @@ impl super::super::Store {
         server: crate::kernel::services::ports::LspServerKind,
         root: std::path::PathBuf,
         capabilities: LspServerCapabilities,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let key = LspClientKey { server, root };
         let changed = match self.state.lsp.server_capabilities.get(&key) {
             Some(existing) if existing == &capabilities => false,
@@ -683,7 +587,7 @@ impl super::super::Store {
         let mut effects = Vec::new();
         if changed {
             let Some(caps) = self.state.lsp.server_capabilities.get(&key) else {
-                return super::super::DispatchResult {
+                return DispatchResult {
                     effects,
                     state_changed: changed,
                 };
@@ -736,7 +640,7 @@ impl super::super::Store {
                 }
             }
         }
-        super::super::DispatchResult {
+        DispatchResult {
             effects,
             state_changed: changed,
         }
@@ -748,14 +652,11 @@ impl super::super::Store {
         version: u64,
         range: LspRange,
         hints: Vec<crate::kernel::services::ports::LspInlayHint>,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let start_line = range.start.line as usize;
         let end_line_exclusive = end_line_exclusive_from_range(&range);
         if end_line_exclusive <= start_line {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         }
 
         let mut snapshot = None;
@@ -768,10 +669,7 @@ impl super::super::Store {
                 tab.set_inlay_hints_from_slice(version, start_line, end_line_exclusive, lines);
         }
 
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: changed,
-        }
+        DispatchResult::changed(changed)
     }
 
     fn handle_folding_ranges(
@@ -779,28 +677,22 @@ impl super::super::Store {
         path: std::path::PathBuf,
         version: u64,
         ranges: Vec<crate::kernel::services::ports::LspFoldingRange>,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let mut changed = false;
         for tab in self.state.editor.tabs_at_mut(&path, version) {
             changed |= tab.set_folding_ranges_from_slice(version, &ranges);
         }
 
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: changed,
-        }
+        DispatchResult::changed(changed)
     }
 
     fn handle_completion(
         &mut self,
         items: Vec<crate::kernel::services::ports::LspCompletionItem>,
         is_incomplete: bool,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let Some(req) = self.state.ui.completion.pending_request.clone() else {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         };
 
         let Some(tab) = self
@@ -811,10 +703,7 @@ impl super::super::Store {
         else {
             let had = self.state.ui.completion.is_active();
             self.state.ui.completion = CompletionPopupState::default();
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: had,
-            };
+            return DispatchResult::changed(had);
         };
 
         let valid = tab.path.as_ref() == Some(&req.path) && tab.edit_version >= req.version;
@@ -822,10 +711,7 @@ impl super::super::Store {
         if !valid {
             let had = self.state.ui.completion.is_active();
             self.state.ui.completion = CompletionPopupState::default();
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: had,
-            };
+            return DispatchResult::changed(had);
         }
 
         let adapter = crate::kernel::language::adapter::adapter_for_tab(tab);
@@ -841,10 +727,7 @@ impl super::super::Store {
         if items.is_empty() {
             let had = self.state.ui.completion.is_active();
             self.state.ui.completion = CompletionPopupState::default();
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: had,
-            };
+            return DispatchResult::changed(had);
         }
 
         self.state.ui.hover.clear();
@@ -898,7 +781,7 @@ impl super::super::Store {
         if let Some(record) = self.state.ui.completion.selected_record().cloned() {
             let _ = self.maybe_request_completion_resolve_for_record(&record, &mut effects);
         }
-        super::super::DispatchResult {
+        DispatchResult {
             effects,
             state_changed: true,
         }
@@ -916,7 +799,7 @@ impl super::super::Store {
         replace_range: Option<LspRange>,
         additional_text_edits: Vec<LspTextEdit>,
         command: Option<crate::kernel::services::ports::LspCommand>,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let mut changed = false;
 
         if self.state.ui.completion.resolve_inflight == Some(id) {
@@ -1045,21 +928,15 @@ impl super::super::Store {
             }
         }
 
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: changed,
-        }
+        DispatchResult::changed(changed)
     }
 
     fn handle_signature_help(
         &mut self,
         payload: crate::kernel::services::ports::LspSignatureHelpPayload,
-    ) -> super::super::DispatchResult {
+    ) -> DispatchResult {
         let Some(req) = self.state.ui.signature_help.request.clone() else {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         };
 
         let next_model = self
@@ -1079,10 +956,7 @@ impl super::super::Store {
         let Some(next_model) = next_model else {
             let had = self.state.ui.signature_help.is_active();
             self.state.ui.signature_help = SignatureHelpPopupState::default();
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: had,
-            };
+            return DispatchResult::changed(had);
         };
 
         let previous_text = self.state.ui.signature_help.display_text();
@@ -1091,10 +965,7 @@ impl super::super::Store {
         self.state.ui.signature_help.visible = true;
         self.state.ui.signature_help.model = Some(next_model);
         let changed = changed || previous_text != self.state.ui.signature_help.display_text();
-        super::super::DispatchResult {
-            effects: Vec::new(),
-            state_changed: changed,
-        }
+        DispatchResult::changed(changed)
     }
 
     /// 刚打开的文件可能早就有诊断（例如工程检查的结果），立刻标出来。
@@ -1154,10 +1025,7 @@ impl super::super::Store {
         changed
     }
 
-    pub(in crate::kernel::store) fn go_to_problem(
-        &mut self,
-        forward: bool,
-    ) -> super::super::DispatchResult {
+    pub(in crate::kernel::store) fn go_to_problem(&mut self, forward: bool) -> DispatchResult {
         let pane = self.state.ui.editor_layout.active_pane;
         let target = self
             .state
@@ -1170,47 +1038,34 @@ impl super::super::Store {
                 Some(tab.buffer.rope().char_to_byte(problem.start))
             });
         let Some(byte_offset) = target else {
-            return super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: false,
-            };
+            return DispatchResult::changed(false);
         };
         let focused = std::mem::replace(&mut self.state.ui.focus, FocusTarget::Editor);
         let (moved, effects) = self
             .state
             .editor
             .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-        super::super::DispatchResult {
+        DispatchResult {
             effects,
             state_changed: moved || focused != FocusTarget::Editor,
         }
     }
 
-    pub(in crate::kernel::store) fn reduce_lsp_action(
-        &mut self,
-        action: Action,
-    ) -> super::super::DispatchResult {
+    pub(in crate::kernel::store) fn reduce_lsp_action(&mut self, action: Action) -> DispatchResult {
         match action {
             Action::LspDiagnostics { path, items } => {
                 let listed = self.state.problems.update_path(path.clone(), items);
                 // 列表没变也要重放：标记可能已随编辑移动，以服务器最新给的位置为准。
                 let marked = self.mark_tabs_with_problems(&path);
-                super::super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: listed || marked,
-                }
+                DispatchResult::changed(listed || marked)
             }
-            Action::HoverProblemsAt { char_offset } => super::super::DispatchResult {
-                effects: Vec::new(),
-                state_changed: self.hover_problems_at(char_offset),
-            },
+            Action::HoverProblemsAt { char_offset } => {
+                DispatchResult::changed(self.hover_problems_at(char_offset))
+            }
             Action::LspHoverClear => {
                 let had = self.state.ui.hover.is_active();
                 self.state.ui.hover.clear();
-                super::super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: had,
-                }
+                DispatchResult::changed(had)
             }
             Action::LspHoverResponse { session, payload } => {
                 self.handle_hover_response(session, payload)
@@ -1222,34 +1077,27 @@ impl super::super::Store {
                 self.handle_hover_definition_preview(session, payload)
             }
             Action::LspDefinition { path, line, column } => {
-                self.handle_definition(path, line, column)
+                self.open_location(path, EditorTarget::Lsp { line, column })
             }
-            Action::LspReferences { items } => {
+            Action::LspReferences { mut items } => {
+                items.sort();
+                items.dedup();
                 let mut changed = self.state.locations.set_items(items);
                 changed |= self.open_overlay(OverlayKind::Locations);
 
-                super::super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::LspCodeActions { items } => {
                 let mut changed = self.state.code_actions.set_items(items);
                 changed |= self.open_overlay(OverlayKind::CodeActions);
 
-                super::super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::LspSymbols { items } => {
                 let mut changed = self.state.symbols.set_items(items);
                 changed |= self.open_overlay(OverlayKind::Symbols);
 
-                super::super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::LspServerCapabilities {
                 server,
@@ -1296,7 +1144,7 @@ impl super::super::Store {
             Action::LspApplyWorkspaceEdit { edit } => {
                 let mut effects = Vec::new();
                 let changed = self.apply_workspace_edit(edit, &mut effects);
-                super::super::DispatchResult {
+                DispatchResult {
                     effects,
                     state_changed: changed,
                 }

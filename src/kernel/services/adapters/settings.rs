@@ -1,6 +1,5 @@
 use crate::core::event::Key;
 use crate::core::event::{KeyCode, KeyModifiers};
-use crate::core::Command;
 use crate::kernel::services::ports::settings::Settings;
 use crate::kernel::store::CompletionRanker;
 use std::fs::File;
@@ -55,10 +54,6 @@ pub fn parse_keybinding(value: &str) -> Option<Key> {
     }
     let code = parse_key_code(key_part?)?;
     Some(Key::new(code, modifiers).normalized())
-}
-
-pub fn parse_command(value: &str) -> Command {
-    Command::from_name(value)
 }
 
 fn parse_key_code(value: &str) -> Option<KeyCode> {

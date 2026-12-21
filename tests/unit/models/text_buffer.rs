@@ -1,17 +1,6 @@
 use super::*;
 
 #[test]
-fn test_text_buffer_basic() {
-    let mut buffer = TextBuffer::from_text("hello\nworld");
-
-    assert_eq!(buffer.len_lines(), 2);
-    assert_eq!(buffer.cursor(), (0, 0));
-
-    buffer.set_cursor(1, 2);
-    assert_eq!(buffer.cursor(), (1, 2));
-}
-
-#[test]
 fn replace_range_op_auto_cursor_lands_on_grapheme_column() {
     // "e\u{301}" = 'e' + combining acute = 2 chars but 1 grapheme.
     let mut buffer = TextBuffer::from_text("e\u{301}xy");
@@ -144,13 +133,6 @@ fn test_line_grapheme_len_crlf() {
 
     assert_eq!(buffer.line_grapheme_len(0), 5);
     assert_eq!(buffer.line_grapheme_len(1), 5);
-}
-
-#[test]
-fn test_line_non_contiguous_slice_returns_string() {
-    let long = "a".repeat(5000);
-    let buffer = TextBuffer::from_text(&long);
-    assert_eq!(buffer.line(0).unwrap(), long);
 }
 
 #[test]

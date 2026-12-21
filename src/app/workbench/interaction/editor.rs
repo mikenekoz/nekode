@@ -1,13 +1,13 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
 use super::super::state::IdleHoverTarget;
 use super::super::Workbench;
+use crate::app::EventResult;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::services::adapters::perf;
 use crate::kernel::{Action as KernelAction, EditorAction, PendingAction};
 use crate::models::Granularity;
-use crate::tui::view::EventResult;
 use crate::ui::core::geom::Pos;
 use crate::ui::core::input::{DragPayload, UiEvent};
 use crate::ui::core::runtime::UiRuntimeOutput;
@@ -29,18 +29,8 @@ impl Workbench {
         ui_out: &UiRuntimeOutput,
     ) -> EventResult {
         let _scope = perf::scope("input.mouse.editor");
-        let active_pane = self.store.state().ui.editor_layout.active_pane;
-
-        let pane = if let Some(drag) = self.interaction.editor_scrollbar_drag {
-            drag.pane
-        } else if self.store.state().editor.pane(active_pane).is_some() {
-            active_pane
-        } else {
-            0
-        };
-
-        // `pane` 已钳定为有效 pane（见上），直接取其内层矩形；无布局时返回 None 即忽略。
-        let Some(area) = self.frame_layout.editor.inner(pane) else {
+        let pane = self.active_editor_pane();
+        let Some(area) = self.frame_layout.editor_area else {
             return EventResult::Ignored;
         };
 
@@ -183,13 +173,7 @@ impl Workbench {
                                 coord::resolve_source_col(tab, md, row, x, tab_size)
                             };
                             if let Some(col) = col {
-                                // Ensure per-pane tracker exists
-                                while self.interaction.editor_mouse.len() <= pane {
-                                    self.interaction.editor_mouse.push(
-                                        super::super::mouse_tracker::EditorMouseTracker::new(),
-                                    );
-                                }
-                                let granularity = self.interaction.editor_mouse[pane].click(
+                                let granularity = self.interaction.editor_mouse.click(
                                     event.column,
                                     event.row,
                                     Instant::now(),
@@ -201,7 +185,7 @@ impl Workbench {
                                     let _ = self.dispatch_kernel(KernelAction::Editor(
                                         EditorAction::AddCursorAt { pane, row, col },
                                     ));
-                                    self.interaction.editor_mouse[pane].stop_drag();
+                                    self.interaction.editor_mouse.stop_drag();
                                     return EventResult::Consumed;
                                 }
 
@@ -222,7 +206,7 @@ impl Workbench {
                                                 text: text.to_string(),
                                             },
                                         ));
-                                        self.interaction.editor_mouse[pane].stop_drag();
+                                        self.interaction.editor_mouse.stop_drag();
                                         return EventResult::Consumed;
                                     }
                                 }
@@ -294,13 +278,7 @@ impl Workbench {
                 }
 
                 if let Some(hit) = hit_test_editor_mouse_drag(&layout, event.column, event.row) {
-                    // Ensure per-pane tracker exists
-                    while self.interaction.editor_mouse.len() <= pane {
-                        self.interaction
-                            .editor_mouse
-                            .push(super::super::mouse_tracker::EditorMouseTracker::new());
-                    }
-                    if !self.interaction.editor_mouse[pane].dragging() {
+                    if !self.interaction.editor_mouse.dragging() {
                         return EventResult::Consumed;
                     }
 
@@ -409,7 +387,7 @@ impl Workbench {
                             let Some(intent) = drop_intent(payload, target_node.kind) else {
                                 continue;
                             };
-                            let DragPayload::Tab { from_pane, tab_id } = *payload else {
+                            let DragPayload::Tab { tab_id } = *payload else {
                                 continue;
                             };
                             let tab_id = TabId::new(tab_id);
@@ -419,9 +397,7 @@ impl Workbench {
                                 else {
                                     continue;
                                 };
-                                // to_pane 来自真实 EditorArea 节点的 drop intent，其内层矩形必然已写入；
-                                // 越界则跳过，不再静默回退到 pane 0（避免投放到错误 pane）。
-                                let Some(to_area) = self.frame_layout.editor.inner(to_pane) else {
+                                let Some(to_area) = self.frame_layout.editor_area else {
                                     continue;
                                 };
                                 let config = &self.store.state().editor.config;
@@ -448,15 +424,14 @@ impl Workbench {
 
                                 let _ = self.dispatch_kernel(KernelAction::Editor(
                                     EditorAction::MoveTab {
+                                        pane: to_pane,
                                         tab_id,
-                                        from_pane,
-                                        to_pane,
                                         to_index,
                                     },
                                 ));
-                                let _ = self.dispatch_kernel(KernelAction::EditorSetActivePane {
-                                    pane: to_pane,
-                                });
+                                let _ = self.dispatch_kernel(KernelAction::RunCommand(
+                                    Command::FocusEditor,
+                                ));
                                 handled = true;
                             }
                         }
@@ -468,13 +443,7 @@ impl Workbench {
                     return EventResult::Consumed;
                 }
 
-                // Ensure per-pane tracker exists
-                while self.interaction.editor_mouse.len() <= pane {
-                    self.interaction
-                        .editor_mouse
-                        .push(super::super::mouse_tracker::EditorMouseTracker::new());
-                }
-                self.interaction.editor_mouse[pane].stop_drag();
+                self.interaction.editor_mouse.stop_drag();
                 let _ =
                     self.dispatch_kernel(KernelAction::Editor(EditorAction::EndSelectionGesture {
                         pane,

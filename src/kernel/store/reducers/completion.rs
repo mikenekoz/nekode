@@ -13,18 +13,12 @@ impl super::Store {
         match action {
             Action::CompletionClose => {
                 let had = self.state.ui.completion.close();
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: had,
-                }
+                DispatchResult::changed(had)
             }
             Action::CompletionMoveSelection { delta } => {
                 if !self.state.ui.completion.visible || self.state.ui.completion.visible_len() == 0
                 {
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
                 let len = self.state.ui.completion.visible_len();
                 let prev = self.state.ui.completion.selected;
@@ -47,18 +41,12 @@ impl super::Store {
             Action::CompletionConfirm => {
                 if !self.state.ui.completion.visible || self.state.ui.completion.visible_len() == 0
                 {
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let Some(req) = self.state.ui.completion.request.clone() else {
                     let had = self.state.ui.completion.close();
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: had,
-                    };
+                    return DispatchResult::changed(had);
                 };
 
                 let Some(tab) = self
@@ -68,26 +56,17 @@ impl super::Store {
                     .and_then(|pane| pane.active_tab())
                 else {
                     let had = self.state.ui.completion.close();
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: had,
-                    };
+                    return DispatchResult::changed(had);
                 };
 
                 let valid = tab.path.as_ref() == Some(&req.path);
                 if !valid {
                     let had = self.state.ui.completion.close();
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: had,
-                    };
+                    return DispatchResult::changed(had);
                 }
 
                 let Some(record) = self.state.ui.completion.selected_record().cloned() else {
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 };
                 let entry = record.entry;
 

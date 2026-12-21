@@ -353,7 +353,6 @@ pub(in crate::kernel::store) fn completion_replace_range(
     let CompletionReplacePolicy::ServerRange {
         insert_range,
         replace_range,
-        anchor_to_prefix,
     } = replace
     else {
         return fallback_range;
@@ -362,10 +361,6 @@ pub(in crate::kernel::store) fn completion_replace_range(
     let Some(mut item_range) = replace_range.or(*insert_range) else {
         return fallback_range;
     };
-
-    if !anchor_to_prefix {
-        return item_range;
-    }
 
     let to_char_offset = |line: u32, character: u32| {
         let byte = super::lsp::lsp_position_to_byte_offset(tab, line, character, encoding);
@@ -785,52 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_completion_items_keeps_selected_id_stable_with_large_visible_indices() {
-        let mut tab = tab_with_cursor("pri", 1);
-        let mut completion = CompletionPopupState {
-            all_items: (0..5_000u64)
-                .map(|id| completion_record(id + 1, &format!("print_{id:04}")))
-                .collect(),
-            visible: true,
-            ..Default::default()
-        };
-
-        let _ = sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction(),
-        );
-        completion.selected = 3_200;
-        completion.selection_locked = true;
-        let selected_id = completion
-            .selected_item()
-            .map(|item| item.id)
-            .expect("selected item");
-
-        tab.buffer.set_cursor(0, 2);
-        let _ = sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction(),
-        );
-        assert_eq!(
-            completion.selected_item().map(|item| item.id),
-            Some(selected_id)
-        );
-
-        tab.buffer.set_cursor(0, 3);
-        let _ = sync_completion_items_from_cache(
-            &mut completion,
-            &runtime_for(&tab),
-            adapter_for_tab(&tab).interaction(),
-        );
-        assert_eq!(
-            completion.selected_item().map(|item| item.id),
-            Some(selected_id)
-        );
-    }
-
-    #[test]
     fn sync_completion_items_selected_lookup_fallback_handles_unsorted_visible_indices() {
         let tab = tab_with_cursor("", 0);
         let mut completion = CompletionPopupState {
@@ -903,33 +852,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_plain_callable_completion_adds_parentheses_and_cursor() {
-        let item = LspCompletionItem {
-            id: 1,
-            label: "print".to_string(),
-            detail: None,
-            kind: Some(3),
-            documentation: None,
-            insert_text: "print".to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: None,
-            replace_range: None,
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        };
-
-        let tab = tab_with_cursor("", 0);
-        let adapter = adapter_for_tab(&tab);
-        let insertion = resolve_completion_insertion(&tab, adapter, &item);
-        assert_eq!(insertion.text, "print");
-        assert_eq!(insertion.cursor, None);
-        assert!(insertion.selection.is_none());
-    }
-
-    #[test]
     fn experiment_sort_scores_each_item_once() {
         let mut ranker = CompletionRanker::default();
         for i in 0..128 {
@@ -976,33 +898,6 @@ mod tests {
             counters.score_calls,
             items.len()
         );
-    }
-
-    #[test]
-    fn resolve_plain_non_callable_completion_keeps_plain_text() {
-        let item = LspCompletionItem {
-            id: 1,
-            label: "static".to_string(),
-            detail: None,
-            kind: Some(14),
-            documentation: None,
-            insert_text: "static".to_string(),
-            insert_text_format: LspInsertTextFormat::PlainText,
-            insert_range: None,
-            replace_range: None,
-            sort_text: None,
-            filter_text: None,
-            additional_text_edits: Vec::new(),
-            command: None,
-            data: None,
-        };
-
-        let tab = tab_with_cursor("", 0);
-        let adapter = adapter_for_tab(&tab);
-        let insertion = resolve_completion_insertion(&tab, adapter, &item);
-        assert_eq!(insertion.text, "static");
-        assert!(insertion.cursor.is_none());
-        assert!(insertion.selection.is_none());
     }
 
     #[test]

@@ -3,12 +3,12 @@ use super::super::Workbench;
 use super::{
     classify_lsp_edit_trigger, lsp_debounce_duration, LspDebouncePipeline, LspDebounceTrigger,
 };
+use crate::app::EventResult;
 use crate::core::Command;
 use crate::kernel::lsp_registry;
 use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::KeybindingContext;
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, OverlayKind};
-use crate::tui::view::EventResult;
 use std::path::PathBuf;
 use std::time::Instant;
 

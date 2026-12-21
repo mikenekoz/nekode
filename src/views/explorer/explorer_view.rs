@@ -41,11 +41,6 @@ impl ExplorerView {
         self.area.is_some_and(|a| a.contains(Pos::new(x, y)))
     }
 
-    pub fn view_height(&self) -> Option<usize> {
-        let area = self.area?;
-        Some(area.h as usize)
-    }
-
     fn render_row_parts(
         &self,
         row: &FileTreeRow,

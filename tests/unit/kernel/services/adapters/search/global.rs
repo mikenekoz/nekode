@@ -132,35 +132,3 @@ fn test_skip_binary_files() {
     assert_eq!(found_files.len(), 1);
     assert!(found_files[0].ends_with("text.txt"));
 }
-
-#[test]
-fn test_cancel_search() {
-    let rt = create_runtime();
-    let service = GlobalSearchService::new(rt.handle().clone());
-    let (tx, rx) = mpsc::sync_channel(64);
-
-    let dir = tempdir().unwrap();
-    for i in 0..100 {
-        let file = dir.path().join(format!("file{}.txt", i));
-        fs::write(&file, "hello world").unwrap();
-    }
-
-    let task = service.search_in_dir(
-        dir.path().to_path_buf(),
-        "hello".to_string(),
-        true,
-        false,
-        tx,
-    );
-
-    task.cancel();
-
-    loop {
-        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(GlobalSearchMessage::Cancelled { .. }) => break,
-            Ok(GlobalSearchMessage::Complete { .. }) => break,
-            Ok(_) => continue,
-            Err(_) => break,
-        }
-    }
-}

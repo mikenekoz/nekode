@@ -2,6 +2,7 @@ use super::*;
 use crate::core::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::kernel::editor::{ReloadCause, ReloadRequest};
+use crate::kernel::{FocusTarget, ListPanel, OverlayKind};
 use crate::models::NodeId;
 use crate::ui::backend::test::TestBackend;
 use crate::ui::core::geom::Rect;
@@ -122,7 +123,7 @@ fn mouse_with_modifiers(
 
 fn search_bar_button_pos(workbench: &Workbench, button: SearchBarHitResult) -> Option<(u16, u16)> {
     let state = workbench.store.state();
-    let area = *workbench.frame_layout.editor.inner_areas.first()?;
+    let area = workbench.frame_layout.editor_area?;
     let pane = state.editor.pane(0)?;
     let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
     let search = layout.search_area?;
@@ -132,16 +133,6 @@ fn search_bar_button_pos(workbench: &Workbench, button: SearchBarHitResult) -> O
         }
     }
     None
-}
-
-#[test]
-fn test_workbench_new() {
-    let dir = tempdir().unwrap();
-    let (runtime, _rx) = create_test_runtime();
-    let workbench = Workbench::new(dir.path(), runtime, None).unwrap();
-
-    assert_eq!(workbench.focus(), FocusTarget::Editor);
-    assert!(workbench.sidebar_visible());
 }
 
 #[test]
@@ -167,12 +158,8 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
     }));
 
     let watcher = workbench.file_watcher.as_ref().expect("file watcher");
-    assert_eq!(
-        watcher.workspace_root(),
-        dir.path().canonicalize().expect("canonicalize root")
-    );
-    assert!(watcher.open_files().contains(&open_path));
-    assert!(watcher.open_files().contains(&close_path));
+    assert!(watcher.is_open(&open_path));
+    assert!(watcher.is_open(&close_path));
 
     let close_tab_id = workbench
         .store
@@ -193,11 +180,8 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
     }));
 
     let watcher = workbench.file_watcher.as_ref().expect("file watcher");
-    assert!(watcher.open_files().contains(&open_path));
-    assert!(!watcher.open_files().contains(&close_path));
-    assert!(!watcher
-        .open_files()
-        .contains(&dir.path().join("never-opened.rs")));
+    assert!(watcher.is_open(&open_path));
+    assert!(!watcher.is_open(&close_path));
 
     let created_path = dir.path().join("from-watcher.txt");
     std::fs::write(&created_path, "new").expect("write created path");
@@ -218,7 +202,7 @@ fn test_toggle_sidebar() {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    assert!(workbench.sidebar_visible());
+    assert!(workbench.state().ui.sidebar_visible);
 
     let key_event = KeyEvent {
         code: KeyCode::Char('b'),
@@ -227,8 +211,8 @@ fn test_toggle_sidebar() {
     };
     let result = workbench.handle_input(&InputEvent::Key(key_event));
 
-    assert!(result.is_consumed());
-    assert!(!workbench.sidebar_visible());
+    assert_eq!(result, EventResult::Consumed);
+    assert!(!workbench.state().ui.sidebar_visible);
 }
 
 #[test]
@@ -237,7 +221,7 @@ fn test_ctrl_j_opens_diagnostics_overlay() {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
 
-    assert!(!workbench.overlay_visible());
+    assert!(!workbench.state().ui.overlay.is_visible());
 
     let key_event = KeyEvent {
         code: KeyCode::Char('j'),
@@ -246,9 +230,9 @@ fn test_ctrl_j_opens_diagnostics_overlay() {
     };
     let result = workbench.handle_input(&InputEvent::Key(key_event));
 
-    assert!(result.is_consumed());
-    assert!(workbench.overlay_visible());
-    assert_eq!(workbench.focus(), FocusTarget::Overlay);
+    assert_eq!(result, EventResult::Consumed);
+    assert!(workbench.state().ui.overlay.is_visible());
+    assert_eq!(workbench.state().ui.focus, FocusTarget::Overlay);
 }
 
 #[test]
@@ -284,19 +268,22 @@ fn test_problems_overlay_click_uses_problems_scroll_offset() {
 
     // 打开诊断浮层，焦点转到 Overlay。
     let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenDiagnostics));
-    assert_eq!(workbench.focus(), FocusTarget::Overlay);
+    assert_eq!(workbench.state().ui.focus, FocusTarget::Overlay);
 
     // 渲染一次以填充 frame_layout.overlay_area。
     render_once(&mut workbench, 80, 24);
 
     // 定死视口高度让滚动确定（max_scroll = 8 - 3 = 5）。
-    let _ = workbench.dispatch_kernel(KernelAction::ProblemsSetViewHeight { height: 3 });
+    let _ = workbench.dispatch_kernel(KernelAction::ListSetViewHeight {
+        kind: OverlayKind::Problems,
+        height: 3,
+    });
 
     // 向下滚动 Problems 列表：scroll(3) → problems.scroll_offset == 3，
-    // 而 search 浮层的 panel_view.scroll_offset 始终保持 0。
+    // 而 search 浮层的滚动位置 始终保持 0。
     let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::SearchResultsScrollDown));
-    assert_eq!(workbench.store.state().problems.scroll_offset(), 3);
-    assert_eq!(workbench.store.state().search.panel_view.scroll_offset, 0);
+    assert_eq!(workbench.store.state().problems.list().scroll_offset(), 3);
+    assert_eq!(workbench.store.state().search.list.scroll_offset(), 0);
 
     // 点击可见区第一行（visible_row = 0）。Problems 的列表从 popup.y + 2 起
     // （内层去边框 +1，标题 +1，见 overlay.rs 的 list_top 计算）。
@@ -311,12 +298,12 @@ fn test_problems_overlay_click_uses_problems_scroll_offset() {
         list_top,
     );
     let result = workbench.handle_input(&click);
-    assert!(result.is_consumed());
+    assert_eq!(result, EventResult::Consumed);
 
     // 修复前：误用 search 偏移 0 → row = 0 + 0 = 0（click_row(0) 因已选中 0 而 no-op），selected 仍为 0。
     // 修复后：用 problems 偏移 3 → row = 0 + 3 = 3，selected 变为 3。
     assert_eq!(
-        workbench.store.state().problems.selected_index(),
+        workbench.store.state().problems.list().selected_index(),
         3,
         "点击滚动后浮层的第一可见行，应选中 problems.scroll_offset 对应的诊断项"
     );
@@ -335,7 +322,7 @@ fn test_command_line_opens_and_runs_command() {
         kind: KeyEventKind::Press,
     }));
     assert!(workbench.store.state().ui.command_line.active);
-    assert_eq!(workbench.focus(), FocusTarget::CommandLine);
+    assert_eq!(workbench.state().ui.focus, FocusTarget::CommandLine);
 
     // 输入命令名（匹配 "View: Diagnostics"）后回车执行 → 打开诊断浮层。
     for ch in "diagnostics".chars() {
@@ -354,8 +341,8 @@ fn test_command_line_opens_and_runs_command() {
     }));
 
     assert!(!workbench.store.state().ui.command_line.active);
-    assert!(workbench.overlay_visible());
-    assert_eq!(workbench.focus(), FocusTarget::Overlay);
+    assert!(workbench.state().ui.overlay.is_visible());
+    assert_eq!(workbench.state().ui.focus, FocusTarget::Overlay);
 }
 
 #[test]
@@ -377,7 +364,7 @@ fn test_command_line_escape_closes() {
         kind: KeyEventKind::Press,
     }));
     assert!(!workbench.store.state().ui.command_line.active);
-    assert_eq!(workbench.focus(), FocusTarget::Editor);
+    assert_eq!(workbench.state().ui.focus, FocusTarget::Editor);
 }
 
 #[test]
@@ -515,12 +502,7 @@ fn test_command_line_active_mouse_down_does_not_steal_focus() {
     assert!(workbench.store.state().ui.command_line.active);
     assert_eq!(workbench.store.state().ui.focus, FocusTarget::CommandLine);
 
-    let editor_area = *workbench
-        .frame_layout
-        .editor
-        .inner_areas
-        .first()
-        .expect("editor area");
+    let editor_area = workbench.frame_layout.editor_area.expect("editor area");
     let click_x = editor_area.x.saturating_add(1);
     let click_y = editor_area.y.saturating_add(1);
 
@@ -1451,55 +1433,6 @@ fn test_open_file_and_save_runs_async_runtime() {
 }
 
 #[test]
-fn test_editor_search_runs_async_task_and_updates_matches() {
-    let dir = tempdir().unwrap();
-    let file_path = dir.path().join("a.txt");
-    std::fs::write(&file_path, "hello world\nhello again\n").unwrap();
-
-    let (runtime, rx) = create_test_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
-
-    let _ = workbench.dispatch_kernel(KernelAction::OpenPath(file_path.clone()));
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .editor
-            .pane(0)
-            .and_then(|p| p.active_tab())
-            .and_then(|t| t.path.as_ref())
-            .is_some_and(|p| p == &file_path)
-    });
-
-    let find = KeyEvent {
-        code: KeyCode::Char('f'),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(find));
-
-    for ch in "hello".chars() {
-        let ev = KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        };
-        let _ = workbench.handle_input(&InputEvent::Key(ev));
-    }
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store
-            .state()
-            .editor
-            .pane(0)
-            .is_some_and(|p| !p.search_bar.searching && !p.search_bar.matches.is_empty())
-    });
-
-    let pane = workbench.store.state().editor.pane(0).unwrap();
-    assert!(pane.search_bar.visible);
-    assert!(!pane.search_bar.matches.is_empty());
-}
-
-#[test]
 fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("a.txt");
@@ -1563,7 +1496,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
 
     let next_result =
         workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), next_x, row));
-    assert!(next_result.is_consumed());
+    assert_eq!(next_result, EventResult::Consumed);
     assert_eq!(
         workbench
             .store
@@ -1578,7 +1511,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
 
     let prev_result =
         workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), prev_x, row));
-    assert!(prev_result.is_consumed());
+    assert_eq!(prev_result, EventResult::Consumed);
     assert_eq!(
         workbench
             .store
@@ -1596,7 +1529,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
         close_x,
         row,
     ));
-    assert!(close_result.is_consumed());
+    assert_eq!(close_result, EventResult::Consumed);
     assert!(
         !workbench
             .store
@@ -1639,12 +1572,12 @@ fn test_global_search_runs_async_task_and_populates_results() {
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let s = &w.store.state().search;
-        !s.searching && s.total_matches > 0 && !s.items.is_empty()
+        !s.searching && s.total_matches > 0 && s.list.row_count() > 0
     });
 
     let s = &workbench.store.state().search;
     assert!(s.total_matches >= 2);
-    assert!(!s.items.is_empty());
+    assert!(s.list.row_count() > 0);
 }
 
 #[test]
@@ -1709,7 +1642,8 @@ fn test_explorer_create_dir_then_expand_loads_entries() {
         row: dir_row,
         now: Instant::now(),
     });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerActivate);
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusExplorer));
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerActivate));
 
     let child_name = OsString::from("child.txt");
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
@@ -1747,7 +1681,9 @@ fn test_explorer_expand_dir_load_error_collapses_node() {
         row,
         now: Instant::now(),
     });
-    let _ = workbench.dispatch_kernel(KernelAction::ExplorerActivate);
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::FocusExplorer));
+    let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ExplorerActivate));
+    assert!(workbench.state().explorer.rows[row].is_expanded);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
         let maybe_row = w
@@ -1954,12 +1890,7 @@ fn test_context_menu_visible_mouse_events_do_not_steal_focus() {
     let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::OpenDiagnostics));
     assert_eq!(workbench.store.state().ui.focus, FocusTarget::Overlay);
 
-    let editor_area = *workbench
-        .frame_layout
-        .editor
-        .inner_areas
-        .first()
-        .expect("editor area");
+    let editor_area = workbench.frame_layout.editor_area.expect("editor area");
     let menu_x = editor_area.x.saturating_add(1);
     let menu_y = editor_area.y.saturating_add(1);
 
@@ -2011,12 +1942,7 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
 
     let (click_x, click_y) = {
         let state = workbench.store.state();
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let pane = state.editor.pane(0).expect("pane");
         let layout = crate::views::compute_editor_pane_layout(area, pane, &state.editor.config);
         let token_col = line.find("content").expect("content token") as u16;
@@ -2077,12 +2003,7 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
 
     let (drag_start_x, drag_end_x, right_click_x, click_y) = {
         let state = workbench.store.state();
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let pane = state.editor.pane(0).expect("pane");
         let layout = crate::views::compute_editor_pane_layout(area, pane, &state.editor.config);
 
@@ -2179,12 +2100,7 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
     render_once(&mut workbench, 120, 40);
 
     let (start_x, start_y, overflow_drag_y, inside_drag_y, far_right_x) = {
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
         let pane = state.editor.pane(0).expect("pane");
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2261,12 +2177,7 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
     render_once(&mut workbench, 120, 40);
 
     let (x, y) = {
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
         let pane = state.editor.pane(0).expect("pane");
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2285,10 +2196,10 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
         .editor
         .pane(0)
         .and_then(|pane| pane.active_tab())
-        .and_then(|tab| tab.buffer.line(1))
+        .and_then(|tab| tab.buffer.line_slice(1))
         .expect("line 1");
     assert_eq!(
-        line_after_click.trim_end_matches('\n'),
+        line_after_click.to_string().trim_end_matches('\n'),
         "- [x] finish refactor"
     );
 }
@@ -2310,12 +2221,7 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
     render_once(&mut workbench, 120, 40);
 
     let (x, y, line_before) = {
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
         let pane = state.editor.pane(0).expect("pane");
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2365,12 +2271,7 @@ fn test_editor_vertical_scrollbar_shows_only_on_right_edge_hover() {
     render_once(&mut workbench, 120, 40);
 
     let (scrollbar, hover_y) = {
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
         let pane = state.editor.pane(0).expect("pane");
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2440,12 +2341,7 @@ fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
     render_once(&mut workbench, 120, 40);
 
     let (thumb_x, down_y, drag_y) = {
-        let area = *workbench
-            .frame_layout
-            .editor
-            .inner_areas
-            .first()
-            .expect("editor area");
+        let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
         let pane = state.editor.pane(0).expect("pane");
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2606,7 +2502,7 @@ fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     render_once(&mut workbench, w, h);
 
     let (cax, cay) = {
-        let area = *workbench.frame_layout.editor.inner_areas.first().unwrap();
+        let area = workbench.frame_layout.editor_area.unwrap();
         let state = workbench.store.state();
         let pane = state.editor.pane(0).unwrap();
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
@@ -2854,7 +2750,7 @@ fn outline_click_jumps_to_the_symbol_and_focuses_the_editor() {
         workbench.active_editor_tab().unwrap().buffer.cursor(),
         (3, 4)
     );
-    assert_eq!(workbench.focus(), FocusTarget::Editor);
+    assert_eq!(workbench.state().ui.focus, FocusTarget::Editor);
 
     let _ = workbench.dispatch_kernel(KernelAction::RunCommand(Command::ToggleOutline));
     let rows = screen(&mut workbench, 120, 30);

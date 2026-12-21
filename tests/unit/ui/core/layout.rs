@@ -28,25 +28,17 @@ fn intersect_disjoint_is_empty() {
 }
 
 #[test]
-fn split_top_and_bottom() {
+fn split_bottom_takes_rows_from_the_end() {
     let r = Rect::new(0, 0, 10, 5);
-    let (top, rest) = r.split_top(2);
-    assert_eq!(top, Rect::new(0, 0, 10, 2));
-    assert_eq!(rest, Rect::new(0, 2, 10, 3));
-
     let (rest, bottom) = r.split_bottom(2);
     assert_eq!(rest, Rect::new(0, 0, 10, 3));
     assert_eq!(bottom, Rect::new(0, 3, 10, 2));
 }
 
 #[test]
-fn split_left_and_right() {
+fn split_left_takes_columns_from_the_start() {
     let r = Rect::new(0, 0, 10, 5);
     let (left, rest) = r.split_left(4);
     assert_eq!(left, Rect::new(0, 0, 4, 5));
     assert_eq!(rest, Rect::new(4, 0, 6, 5));
-
-    let (rest, right) = r.split_right(4);
-    assert_eq!(rest, Rect::new(0, 0, 6, 5));
-    assert_eq!(right, Rect::new(6, 0, 4, 5));
 }

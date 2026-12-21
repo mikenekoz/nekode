@@ -46,9 +46,7 @@ pub enum Effect {
         case_sensitive: bool,
         use_regex: bool,
     },
-    CancelEditorSearch {
-        pane: usize,
-    },
+    CancelEditorSearch,
     ComputeSyntaxHighlights {
         tab_id: TabId,
         version: u64,
@@ -144,8 +142,7 @@ pub enum Effect {
         edits: Vec<LspWorkspaceFileEdit>,
     },
     Restart {
-        path: PathBuf,
-        hard: bool,
+        root: PathBuf,
     },
     ReloadFile(ReloadRequest),
 }

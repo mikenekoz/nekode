@@ -1,6 +1,5 @@
 use super::*;
 use std::path::Path;
-use std::time::Instant;
 
 fn mk_problem(path: &Path, line: u32, col: u32, message: &str) -> ProblemItem {
     ProblemItem {
@@ -198,56 +197,4 @@ fn test_update_path_remove_middle_shifts_following_ranges() {
         path_c,
         vec![mk_problem(&PathBuf::from("src/c.rs"), 7, 0, "c-7")]
     ));
-}
-
-#[test]
-fn experiment_problems_update_path_scale_baseline() {
-    let mut state = ProblemsState::default();
-    let files = 900usize;
-    let per_file = 8usize;
-    let loops = 220usize;
-
-    for file in 0..files {
-        let path = PathBuf::from(format!("src/file_{file:04}.rs"));
-        let items: Vec<ProblemItem> = (0..per_file)
-            .map(|i| mk_problem(&path, (i * 3) as u32, (i % 7) as u32, "seed"))
-            .collect();
-        assert!(state.update_path(path, items));
-    }
-    let baseline_total = files * per_file;
-    assert_eq!(state.items().len(), baseline_total);
-
-    let hot_path = PathBuf::from(format!("src/file_{:04}.rs", files / 2));
-    let mut changed_count = 0usize;
-    let start = Instant::now();
-    for round in 0..loops {
-        let shift = (round % 2) as u32;
-        let items: Vec<ProblemItem> = (0..per_file)
-            .map(|i| {
-                mk_problem(
-                    &hot_path,
-                    (i * 3) as u32 + shift,
-                    (i % 7) as u32,
-                    if shift == 0 { "hot-even" } else { "hot-odd" },
-                )
-            })
-            .collect();
-        changed_count += usize::from(state.update_path(hot_path.clone(), items));
-    }
-    let elapsed = start.elapsed();
-    let avg_us = elapsed.as_secs_f64() * 1_000_000.0 / loops as f64;
-
-    eprintln!(
-        "[experiment] problems_update_path loops={} files={} per_file={} total_items={} elapsed_ms={} avg_us={:.2} changed_count={}",
-        loops,
-        files,
-        per_file,
-        state.items().len(),
-        elapsed.as_millis(),
-        avg_us,
-        changed_count
-    );
-
-    assert_eq!(state.items().len(), baseline_total);
-    assert_eq!(changed_count, loops);
 }

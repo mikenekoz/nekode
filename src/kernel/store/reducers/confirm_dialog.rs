@@ -12,17 +12,11 @@ impl super::Store {
                 self.state.ui.confirm_dialog.visible = true;
                 self.state.ui.confirm_dialog.message = message;
                 self.state.ui.confirm_dialog.on_confirm = Some(on_confirm);
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             Action::ConfirmDialogAccept => {
                 if !self.state.ui.confirm_dialog.visible {
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let pending = self.state.ui.confirm_dialog.on_confirm.take();
@@ -49,10 +43,7 @@ impl super::Store {
                         PendingAction::DeletePath { path, is_dir } => {
                             let root = self.state.workspace_root.as_path();
                             if path.as_path() == root || !path.starts_with(root) {
-                                return DispatchResult {
-                                    effects: Vec::new(),
-                                    state_changed: true,
-                                };
+                                return DispatchResult::changed(true);
                             }
                             return DispatchResult {
                                 effects: vec![Effect::DeletePath { path, is_dir }],
@@ -70,10 +61,7 @@ impl super::Store {
                                 || !from.starts_with(root)
                                 || !to.starts_with(root)
                             {
-                                return DispatchResult {
-                                    effects: Vec::new(),
-                                    state_changed: true,
-                                };
+                                return DispatchResult::changed(true);
                             }
 
                             return DispatchResult {
@@ -96,10 +84,7 @@ impl super::Store {
                                 || !from.starts_with(root)
                                 || !to.starts_with(root)
                             {
-                                return DispatchResult {
-                                    effects: Vec::new(),
-                                    state_changed: true,
-                                };
+                                return DispatchResult::changed(true);
                             }
 
                             return DispatchResult {
@@ -114,27 +99,18 @@ impl super::Store {
                     }
                 }
 
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             Action::ConfirmDialogCancel => {
                 if !self.state.ui.confirm_dialog.visible {
-                    return DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 self.state.ui.confirm_dialog.visible = false;
                 self.state.ui.confirm_dialog.message.clear();
                 self.state.ui.confirm_dialog.on_confirm = None;
 
-                DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             _ => unreachable!("non-confirm-dialog action passed to reduce_confirm_dialog_action"),
         }

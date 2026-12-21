@@ -17,10 +17,7 @@ pub(super) const WORKBENCH_DND_RULES: WorkbenchDragDropRules = WorkbenchDragDrop
 
 pub(super) fn drag_payload_for_source(kind: NodeKind) -> Option<DragPayload> {
     match kind {
-        NodeKind::Tab { pane, tab_id } => Some(DragPayload::Tab {
-            from_pane: pane,
-            tab_id,
-        }),
+        NodeKind::Tab { tab_id, .. } => Some(DragPayload::Tab { tab_id }),
         NodeKind::ExplorerRow { node_id } => Some(DragPayload::ExplorerNode { node_id }),
         _ => None,
     }

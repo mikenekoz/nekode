@@ -179,7 +179,7 @@ impl UiRuntime {
                 let dist = dx.unsigned_abs() + dy.unsigned_abs();
 
                 let threshold = match pressed.drag_source {
-                    Some(node) if matches!(node.kind, super::tree::NodeKind::Splitter { .. }) => 0,
+                    Some(node) if matches!(node.kind, super::tree::NodeKind::Splitter) => 0,
                     _ => 2,
                 };
 

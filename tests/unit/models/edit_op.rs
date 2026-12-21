@@ -12,7 +12,7 @@ fn test_insert_apply() {
         (0, 5),
         (0, 11),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "hello world");
 }
 
@@ -27,7 +27,7 @@ fn test_delete_apply() {
         (0, 11),
         (0, 5),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "hello");
 }
 
@@ -37,7 +37,7 @@ fn test_inverse() {
     let delete_kind = insert_op.inverse();
 
     let mut rope = Rope::new();
-    insert_op.apply(&mut rope);
+    insert_op.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "hello");
 
     delete_kind.apply(&mut rope);
@@ -56,7 +56,7 @@ fn test_replace_apply() {
         (0, 11),
         (0, 10),
     );
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "hello rust");
 }
 
@@ -96,7 +96,7 @@ fn test_batch_apply() {
         extra_cursors_after: None,
     };
 
-    op.apply(&mut rope);
+    op.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "0CD3456ab9");
 }
 
@@ -128,7 +128,7 @@ fn test_batch_inverse_roundtrip() {
         extra_cursors_after: None,
     };
 
-    forward.apply(&mut rope);
+    forward.kind.apply(&mut rope);
     assert_eq!(rope.to_string(), "hey rust");
 
     let inverse = forward.inverse();

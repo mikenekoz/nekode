@@ -3,12 +3,6 @@ use crate::models::LoadState;
 use slotmap::Key;
 
 #[test]
-fn test_explorer_view_new() {
-    let view = ExplorerView::new();
-    assert!(view.area.is_none());
-}
-
-#[test]
 fn test_explorer_active_open_file_uses_header_bold_style() {
     let view = ExplorerView::new();
     let theme = Theme::default();

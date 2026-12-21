@@ -75,6 +75,11 @@ impl FileWatcherService {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_open(&self, path: &Path) -> bool {
+        self.open_files.contains(path)
+    }
+
     pub fn sync_open_files<'a, I>(&mut self, paths: I)
     where
         I: IntoIterator<Item = &'a Path>,
@@ -103,14 +108,6 @@ impl FileWatcherService {
         self.open_files = open_files;
         self.open_file_keys = open_file_keys;
         self.open_file_fingerprints = open_file_fingerprints;
-    }
-
-    pub fn workspace_root(&self) -> &Path {
-        &self.workspace_root
-    }
-
-    pub fn open_files(&self) -> &FxHashSet<PathBuf> {
-        &self.open_files
     }
 
     pub fn acknowledge_write(&mut self, path: &Path) {
@@ -565,11 +562,6 @@ mod tests {
 
         let events = service.drain_events();
         assert!(events.contains(&FileWatchEvent::EditorModified(alias_path)));
-    }
-
-    #[test]
-    fn watch_poll_interval_is_two_hundred_fifty_ms() {
-        assert_eq!(WATCHER_POLL_INTERVAL, Duration::from_millis(250));
     }
 
     #[test]

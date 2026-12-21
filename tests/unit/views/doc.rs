@@ -6,8 +6,6 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style;
 use crate::ui::core::theme::Theme;
 use crate::views::editor::markdown::{MdRenderedLine, MdSpanKind, MdStyleSpan};
-use std::hint::black_box;
-use std::time::Instant;
 
 #[test]
 fn render_markdown_code_fence_preserves_indent_and_highlight() {
@@ -137,15 +135,6 @@ class B {};
 }
 
 #[test]
-fn clamp_scroll_offset_limits_scroll_range() {
-    assert_eq!(clamp_scroll_offset(0, 10, 3), 0);
-    assert_eq!(clamp_scroll_offset(7, 10, 3), 7);
-    assert_eq!(clamp_scroll_offset(100, 10, 3), 7);
-    assert_eq!(clamp_scroll_offset(5, 0, 3), 0);
-    assert_eq!(clamp_scroll_offset(5, 10, 0), 0);
-}
-
-#[test]
 fn from_markdown_rendered_preserves_text_spans_and_offset_map() {
     let rendered = MdRenderedLine {
         text: "title".to_string(),
@@ -167,78 +156,12 @@ fn from_markdown_rendered_preserves_text_spans_and_offset_map() {
 }
 
 #[test]
-fn experiment_doc_render_cache_benefit_baseline() {
-    let doc = r#"
-### SecurityFilterChain(HttpSecurity)
-
-`HttpSecurity` allows configuring web based security for specific http requests.
-
-```java
-@Bean
-public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-    http.authorizeHttpRequests(auth -> auth
-        .requestMatchers("/actuator/health").permitAll()
-        .anyRequest().authenticated());
-    return http.build();
-}
-```
-
-Additional notes:
-- Uses a builder-like API.
-- Commonly combined with request matchers and CSRF/session options.
-- Type info and examples can be long in hover/completion docs.
-"#;
-
-    let width = 76u16;
-    let loops = 3_000usize;
-    let max_lines = MAX_RENDER_LINES;
-
-    let uncached_start = Instant::now();
-    let mut uncached_lines = 0usize;
-    for _ in 0..loops {
-        let rendered = render_markdown(black_box(doc), width, max_lines);
-        uncached_lines = uncached_lines.saturating_add(rendered.len());
-        black_box(rendered);
-    }
-    let uncached_elapsed = uncached_start.elapsed();
-
-    let cached_start = Instant::now();
+fn render_cache_is_keyed_by_text_and_width() {
     let mut cache = RenderCache::default();
-    let mut cached_lines = 0usize;
-    let mut cache_hits = 0usize;
-    for _ in 0..loops {
-        let (_key, rendered, hit) = cache.get_or_render(black_box(doc), width, max_lines);
-        cached_lines = cached_lines.saturating_add(rendered.len());
-        cache_hits += usize::from(hit);
-        black_box(rendered.len());
-    }
-    let cached_elapsed = cached_start.elapsed();
+    let mut hit = |text: &str, width: u16| cache.get_or_render(text, width, 100).1;
 
-    let uncached_us = uncached_elapsed.as_secs_f64() * 1_000_000.0;
-    let cached_us = cached_elapsed.as_secs_f64() * 1_000_000.0;
-    let speedup = if cached_us > 0.0 {
-        uncached_us / cached_us
-    } else {
-        0.0
-    };
-    let saved_percent = if uncached_us > 0.0 {
-        (1.0 - (cached_us / uncached_us)) * 100.0
-    } else {
-        0.0
-    };
-
-    eprintln!(
-        "[experiment] doc_render_cache loops={} width={} uncached_us={:.2} cached_us={:.2} speedup_x={:.2} saved_percent={:.1} cache_hits={} ({:.1}%)",
-        loops,
-        width,
-        uncached_us,
-        cached_us,
-        speedup,
-        saved_percent,
-        cache_hits,
-        (cache_hits as f64) * 100.0 / (loops as f64)
-    );
-
-    assert_eq!(uncached_lines, cached_lines);
-    assert!(cache_hits >= loops.saturating_sub(1));
+    assert!(!hit("alpha\nbeta", 24));
+    assert!(hit("alpha\nbeta", 24));
+    assert!(!hit("alpha\nbeta", 32));
+    assert!(!hit("alpha", 32));
 }

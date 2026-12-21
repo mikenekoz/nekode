@@ -1,10 +1,10 @@
 use super::super::render::MAX_RECENT;
 use super::super::state::StartAction;
 use super::super::{util, Workbench};
+use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::kernel::services::adapters::KeybindingContext;
 use crate::kernel::Action as KernelAction;
-use crate::tui::view::EventResult;
 
 impl Workbench {
     pub(in super::super) fn handle_start_page_mouse(&mut self, event: &MouseEvent) -> EventResult {

@@ -1,36 +1,4 @@
-use std::io;
 use std::path::PathBuf;
-
-pub type Result<T> = std::result::Result<T, SearchError>;
-
-#[derive(Debug)]
-pub enum SearchError {
-    Io(io::Error),
-    InvalidRegex(regex::Error),
-}
-
-impl std::fmt::Display for SearchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SearchError::Io(e) => write!(f, "IO error: {}", e),
-            SearchError::InvalidRegex(e) => write!(f, "Invalid regex: {}", e),
-        }
-    }
-}
-
-impl std::error::Error for SearchError {}
-
-impl From<io::Error> for SearchError {
-    fn from(e: io::Error) -> Self {
-        SearchError::Io(e)
-    }
-}
-
-impl From<regex::Error> for SearchError {
-    fn from(e: regex::Error) -> Self {
-        SearchError::InvalidRegex(e)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Match {
@@ -71,6 +39,13 @@ pub enum SearchMessage {
     },
 }
 
+impl SearchMessage {
+    /// 这次搜索到此为止，不会再有消息。
+    pub fn ends_search(&self) -> bool {
+        !matches!(self, Self::Matches { .. })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileMatches {
     pub path: PathBuf,
@@ -100,4 +75,11 @@ pub enum GlobalSearchMessage {
         search_id: u64,
         message: String,
     },
+}
+
+impl GlobalSearchMessage {
+    /// 这次搜索到此为止，不会再有消息。
+    pub fn ends_search(&self) -> bool {
+        !matches!(self, Self::FileMatches { .. } | Self::Progress { .. })
+    }
 }

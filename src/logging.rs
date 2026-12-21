@@ -17,13 +17,11 @@ impl LoggingGuard {
 }
 
 pub fn init() -> Option<LoggingGuard> {
-    let log_dir = zcode::kernel::services::adapters::ensure_log_dir()
-        .or_else(|_| -> std::io::Result<PathBuf> {
-            let dir = std::env::temp_dir().join("zcode").join("logs");
-            std::fs::create_dir_all(&dir)?;
-            Ok(dir)
-        })
-        .ok()?;
+    let log_dir = app_data_dir()
+        .into_iter()
+        .chain([std::env::temp_dir().join("zcode")])
+        .map(|dir| dir.join("logs"))
+        .find(|dir| std::fs::create_dir_all(dir).is_ok())?;
 
     let file_appender = tracing_appender::rolling::daily(&log_dir, "zcode.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
@@ -54,4 +52,18 @@ pub fn init() -> Option<LoggingGuard> {
         _guard: guard,
         log_dir,
     })
+}
+
+/// 应用数据目录：macOS 是 `~/Library/Application Support/zcode`，Windows 是 `%APPDATA%\zcode`，
+/// 其余系统是 `$XDG_DATA_HOME/zcode`，默认 `~/.local/share/zcode`。
+fn app_data_dir() -> Option<PathBuf> {
+    let env_dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        env_dir("HOME")?.join("Library/Application Support")
+    } else if cfg!(target_os = "windows") {
+        env_dir("APPDATA")?
+    } else {
+        env_dir("XDG_DATA_HOME").or_else(|| Some(env_dir("HOME")?.join(".local/share")))?
+    };
+    Some(base.join("zcode"))
 }

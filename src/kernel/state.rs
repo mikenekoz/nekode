@@ -7,12 +7,10 @@ use crate::kernel::language::{
     CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord, CompletionResolveState,
     HoverModel, HoverSectionModel, SignatureHelpModel,
 };
-use crate::kernel::services::ports::DirEntryInfo;
-use crate::kernel::services::ports::EditorConfig;
-use crate::kernel::services::ports::LspClientKey;
-use crate::kernel::services::ports::LspServerCapabilities;
-use crate::kernel::services::ports::LspServerKind;
-use crate::kernel::{CodeActionsState, LocationsState, ProblemsState, SymbolsState};
+use crate::kernel::services::ports::{
+    DirEntryInfo, EditorConfig, LspClientKey, LspCodeAction, LspServerCapabilities, LspServerKind,
+};
+use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
 use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
 
 use super::editor::EditorState;
@@ -39,19 +37,9 @@ pub enum OverlayKind {
     Symbols,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EditorLayoutState {
-    pub panes: usize,
     pub active_pane: usize,
-}
-
-impl Default for EditorLayoutState {
-    fn default() -> Self {
-        Self {
-            panes: 1,
-            active_pane: 0,
-        }
-    }
 }
 
 /// vim 风格 `:` 命令行：命令与搜索的输入载体，替代命令面板。
@@ -129,17 +117,22 @@ impl OverlayState {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum PendingEditorNavigationTarget {
-    ByteOffset { byte_offset: usize },
-    LineColumn { line: u32, column: u32 },
+/// 跳转到文件里的哪个位置。
+#[derive(Debug, Clone, Copy)]
+pub enum EditorTarget {
+    ByteOffset(usize),
+    /// 语言服务器给的行列；列的单位由服务器协商的编码决定。
+    Lsp {
+        line: u32,
+        column: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct PendingEditorNavigation {
     pub pane: usize,
     pub path: PathBuf,
-    pub target: PendingEditorNavigationTarget,
+    pub target: EditorTarget,
 }
 
 #[derive(Debug, Clone)]
@@ -538,9 +531,9 @@ pub struct AppState {
     pub search: SearchState,
     pub editor: EditorState,
     pub problems: ProblemsState,
-    pub code_actions: CodeActionsState,
-    pub locations: LocationsState,
-    pub symbols: SymbolsState,
+    pub code_actions: ListSelectionState<LspCodeAction>,
+    pub locations: ListSelectionState<LocationItem>,
+    pub symbols: ListSelectionState<SymbolItem>,
 }
 
 impl AppState {
@@ -554,9 +547,29 @@ impl AppState {
             search: SearchState::default(),
             editor,
             problems: ProblemsState::default(),
-            code_actions: CodeActionsState::default(),
-            locations: LocationsState::default(),
-            symbols: SymbolsState::default(),
+            code_actions: ListSelectionState::default(),
+            locations: ListSelectionState::default(),
+            symbols: ListSelectionState::default(),
+        }
+    }
+
+    pub fn overlay_list(&self, kind: OverlayKind) -> &dyn ListPanel {
+        match kind {
+            OverlayKind::Problems => self.problems.list(),
+            OverlayKind::CodeActions => &self.code_actions,
+            OverlayKind::Locations => &self.locations,
+            OverlayKind::Symbols => &self.symbols,
+            OverlayKind::Search => &self.search.list,
+        }
+    }
+
+    pub(in crate::kernel) fn overlay_list_mut(&mut self, kind: OverlayKind) -> &mut dyn ListPanel {
+        match kind {
+            OverlayKind::Problems => self.problems.list_mut(),
+            OverlayKind::CodeActions => &mut self.code_actions,
+            OverlayKind::Locations => &mut self.locations,
+            OverlayKind::Symbols => &mut self.symbols,
+            OverlayKind::Search => &mut self.search.list,
         }
     }
 }

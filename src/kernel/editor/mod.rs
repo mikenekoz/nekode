@@ -21,8 +21,8 @@ pub use outline::{
 };
 pub(crate) use state::SnippetTabstop;
 pub use state::{
-    DiskSnapshot, DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState,
-    ReloadCause, ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
+    DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState, ReloadCause,
+    ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
 pub(crate) use syntax::compute_highlight_patches;
 pub use syntax::{

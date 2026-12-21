@@ -4,4 +4,4 @@
 
 mod workbench;
 
-pub use workbench::Workbench;
+pub use workbench::{EventResult, Workbench};

@@ -16,22 +16,6 @@ pub(in crate::app::workbench) enum StartAction {
     Run(Command),
 }
 
-/// 每个编辑器 pane 的几何。`outer_areas` / `inner_areas` 与 pane 索引对齐。
-/// render 消费 `outer_areas`（分隔线、pane 命中），interaction 消费 `inner_areas`（文本区映射）。
-/// 二者目前恒等，但分属不同层、保留独立向量，便于将来 pane 内边距等扩展。
-#[derive(Debug, Default)]
-pub(in crate::app::workbench) struct EditorFrameLayout {
-    pub(in crate::app::workbench) outer_areas: Vec<Rect>,
-    pub(in crate::app::workbench) inner_areas: Vec<Rect>,
-}
-
-impl EditorFrameLayout {
-    /// 指定 pane 的内层矩形；越界返回 None（不静默回退到 pane 0）。
-    pub(in crate::app::workbench) fn inner(&self, pane: usize) -> Option<Rect> {
-        self.inner_areas.get(pane).copied()
-    }
-}
-
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) render_area: Option<Rect>,
@@ -44,5 +28,5 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
     /// 启动页各行的位置；不在启动页时为空。
     pub(in crate::app::workbench) start_page: Vec<(Rect, StartAction)>,
-    pub(in crate::app::workbench) editor: EditorFrameLayout,
+    pub(in crate::app::workbench) editor_area: Option<Rect>,
 }

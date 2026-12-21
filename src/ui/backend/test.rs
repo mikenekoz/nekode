@@ -148,24 +148,6 @@ fn style_rect(buf: &mut TestBuffer, rect: Rect, style: Style) {
 }
 
 // 仅余直接单测覆盖（PaintCmd::HLine 已删，无渲染路径再调用它）。
-#[cfg(test)]
-fn draw_hline(buf: &mut TestBuffer, pos: Pos, len: u16, ch: char, style: Style) {
-    if len == 0 {
-        return;
-    }
-    let rect = Rect::new(pos.x, pos.y, len, 1);
-    let clip = rect.intersect(buf.area());
-    if clip.is_empty() {
-        return;
-    }
-    for x in clip.x..clip.right() {
-        let Some(cell) = buf.cell_mut(x, clip.y) else {
-            continue;
-        };
-        cell.symbol = ch.to_string();
-        cell.style = style;
-    }
-}
 
 fn draw_vline(buf: &mut TestBuffer, pos: Pos, len: u16, ch: char, style: Style) {
     if len == 0 {

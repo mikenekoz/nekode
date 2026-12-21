@@ -1,23 +1,17 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
-
-use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::LspServerKind;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LspLaunchContext<'a> {
     pub workspace_root: &'a Path,
     pub language_root: &'a Path,
-    pub language: LanguageId,
-    pub server: LspServerKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LspLaunchPlan {
     pub command: Option<String>,
     pub args: Vec<String>,
-    pub initialization_options: Option<Value>,
     pub install_hint: &'static str,
 }
 
@@ -42,7 +36,6 @@ impl LspLaunchPolicy for RustAnalyzerLspLaunchPolicy {
         launch_plan(
             resolve_rust_analyzer_command(ctx.language_root),
             &[],
-            None,
             "install rust-analyzer (e.g. `rustup component add rust-analyzer`)",
         )
     }
@@ -56,7 +49,6 @@ impl LspLaunchPolicy for GoplsLspLaunchPolicy {
         launch_plan(
             resolve_gopls_command(),
             &[],
-            Some(json!({ "semanticTokens": true })),
             "install gopls (e.g. `go install golang.org/x/tools/gopls@latest`)",
         )
     }
@@ -70,7 +62,6 @@ impl LspLaunchPolicy for PyrightLspLaunchPolicy {
         launch_plan(
             resolve_pyright_langserver_command(ctx.workspace_root, ctx.language_root),
             &["--stdio"],
-            None,
             "install pyright-langserver (e.g. `npm i -g pyright` or `pip install pyright`)",
         )
     }
@@ -84,7 +75,6 @@ impl LspLaunchPolicy for TypeScriptLanguageServerLaunchPolicy {
         launch_plan(
             resolve_typescript_language_server_command(ctx.workspace_root, ctx.language_root),
             &["--stdio"],
-            None,
             "install typescript-language-server (e.g. `npm i -g typescript-language-server typescript`)",
         )
     }
@@ -98,7 +88,6 @@ impl LspLaunchPolicy for ClangdLspLaunchPolicy {
         launch_plan(
             resolve_clangd_command(),
             &[CLANGD_FALLBACK_STYLE_ARG],
-            None,
             "install clangd (usually from llvm/clang toolchain packages)",
         )
     }
@@ -112,7 +101,6 @@ impl LspLaunchPolicy for JdtlsLspLaunchPolicy {
         launch_plan(
             resolve_jdtls_command(),
             &[],
-            None,
             "install jdtls (Eclipse JDT Language Server) and ensure `jdtls` is in PATH",
         )
     }
@@ -146,13 +134,11 @@ pub(crate) fn launch_policy_for(server: Option<LspServerKind>) -> &'static dyn L
 fn launch_plan(
     command: Option<String>,
     args: &[&str],
-    initialization_options: Option<Value>,
     install_hint: &'static str,
 ) -> LspLaunchPlan {
     LspLaunchPlan {
         command,
         args: args.iter().map(|arg| (*arg).to_string()).collect(),
-        initialization_options,
         install_hint,
     }
 }

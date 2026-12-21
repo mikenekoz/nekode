@@ -5,18 +5,12 @@ pub type Result<T> = std::result::Result<T, ServiceError>;
 
 #[derive(Debug)]
 pub enum ServiceError {
-    NotFound(String),
-    InitializationFailed(String),
     AlreadyRegistered(String),
 }
 
 impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ServiceError::NotFound(name) => write!(f, "Service not found: {}", name),
-            ServiceError::InitializationFailed(msg) => {
-                write!(f, "Service initialization failed: {}", msg)
-            }
             ServiceError::AlreadyRegistered(name) => {
                 write!(f, "Service already registered: {}", name)
             }

@@ -123,12 +123,6 @@ impl EditorState {
                 height,
             } => self.set_viewport_size(pane, width, height),
             EditorAction::InsertText { pane, text } => self.insert_text(pane, &text),
-            EditorAction::ApplyTextEdit {
-                pane,
-                start_byte,
-                end_byte,
-                text,
-            } => self.apply_text_edit(pane, start_byte, end_byte, &text),
             EditorAction::ApplyTextEditToTab {
                 pane,
                 tab_index,
@@ -186,11 +180,10 @@ impl EditorState {
             EditorAction::CloseTabAt { pane, index } => self.close_tab_at(pane, index),
             EditorAction::CloseTabsById { pane, tab_ids } => self.close_tabs_by_id(pane, &tab_ids),
             EditorAction::MoveTab {
+                pane,
                 tab_id,
-                from_pane,
-                to_pane,
                 to_index,
-            } => self.move_tab(tab_id, from_pane, to_pane, to_index),
+            } => self.move_tab(pane, tab_id, to_index),
             EditorAction::FileReloaded { content, request } => self.file_reloaded(request, content),
             EditorAction::ApplySyntaxHighlightPatches {
                 tab_id,
@@ -199,12 +192,6 @@ impl EditorState {
             } => self.apply_syntax_highlight_patches(tab_id, version, patches),
             EditorAction::FileExternallyModified { path } => self.file_externally_modified(path),
             EditorAction::FileExternallyDeleted { path } => self.file_externally_deleted(path),
-            EditorAction::AcceptDiskVersion {
-                pane,
-                path,
-                content,
-            } => self.accept_disk_version(pane, path, content),
-            EditorAction::KeepMemoryVersion { pane } => self.keep_memory_version(pane),
         };
 
         changed |= self.maybe_schedule_syntax_highlights(&mut effects);
@@ -274,7 +261,7 @@ impl EditorState {
         }
 
         let changed = pane_state.search_bar.hide();
-        (changed, vec![Effect::CancelEditorSearch { pane }])
+        (changed, vec![Effect::CancelEditorSearch])
     }
 
     fn open_file(
@@ -521,124 +508,31 @@ impl EditorState {
         (changed, effects)
     }
 
-    fn move_tab(
-        &mut self,
-        tab_id: TabId,
-        from_pane: usize,
-        to_pane: usize,
-        to_index: usize,
-    ) -> (bool, Vec<Effect>) {
-        if to_pane >= self.panes.len() {
+    fn move_tab(&mut self, pane: usize, tab_id: TabId, to_index: usize) -> (bool, Vec<Effect>) {
+        let Some(pane_state) = self.panes.get_mut(pane) else {
             return (false, Vec::new());
-        }
-
-        let Some((from_pane, from_index)) = self
-            .panes
-            .get(from_pane)
-            .and_then(|pane_state| {
-                pane_state
-                    .tabs
-                    .iter()
-                    .position(|t| t.id == tab_id)
-                    .map(|idx| (from_pane, idx))
-            })
-            .or_else(|| {
-                self.panes
-                    .iter()
-                    .enumerate()
-                    .find_map(|(pane, pane_state)| {
-                        pane_state
-                            .tabs
-                            .iter()
-                            .position(|t| t.id == tab_id)
-                            .map(|idx| (pane, idx))
-                    })
-            })
-        else {
+        };
+        let Some(from_index) = pane_state.tabs.iter().position(|tab| tab.id == tab_id) else {
             return (false, Vec::new());
         };
 
-        if from_pane == to_pane {
-            let pane_state = &mut self.panes[from_pane];
-            let len = pane_state.tabs.len();
-            if len == 0 || from_index >= len {
-                return (false, Vec::new());
-            }
-
-            let mut to_index = to_index.min(len);
-            if to_index > from_index {
-                to_index = to_index.saturating_sub(1);
-            }
-            if to_index == from_index {
-                return (false, Vec::new());
-            }
-
-            let moving_active = pane_state.active == from_index;
-
-            let tab = pane_state.tabs.remove(from_index);
-            if !moving_active && pane_state.active > from_index {
-                pane_state.active = pane_state.active.saturating_sub(1);
-            }
-
-            to_index = to_index.min(pane_state.tabs.len());
-            pane_state.tabs.insert(to_index, tab);
-
-            if moving_active {
-                pane_state.active = to_index;
-            } else if pane_state.active >= to_index {
-                pane_state.active = pane_state.active.saturating_add(1);
-            }
-
-            let mut effects = Vec::new();
-            if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-                if let Some(effect) = pane_state.trigger_search(from_pane) {
-                    effects.push(effect);
-                }
-            }
-            return (true, effects);
+        let mut to_index = to_index.min(pane_state.tabs.len());
+        if to_index > from_index {
+            to_index -= 1;
+        }
+        if to_index == from_index {
+            return (false, Vec::new());
         }
 
-        let tab = {
-            let from_state = &mut self.panes[from_pane];
-            if from_index >= from_state.tabs.len() {
-                return (false, Vec::new());
-            }
-
-            let moving_active = from_state.active == from_index;
-            let tab = from_state.tabs.remove(from_index);
-
-            if moving_active {
-                if from_state.tabs.is_empty() {
-                    from_state.active = 0;
-                } else if from_state.active >= from_state.tabs.len() {
-                    from_state.active = from_state.tabs.len().saturating_sub(1);
-                }
-            } else if from_state.active > from_index {
-                from_state.active = from_state.active.saturating_sub(1);
-            }
-
-            tab
-        };
-
-        {
-            let to_state = &mut self.panes[to_pane];
-            let idx = to_index.min(to_state.tabs.len());
-            to_state.tabs.insert(idx, tab);
-            to_state.active = idx;
-        }
-
-        let mut effects = Vec::new();
-        for pane in [from_pane, to_pane] {
-            let Some(pane_state) = self.panes.get_mut(pane) else {
-                continue;
-            };
-            if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-                if let Some(effect) = pane_state.trigger_search(pane) {
-                    effects.push(effect);
-                }
-            }
-        }
-        (true, effects)
+        let active_id = pane_state.tabs[pane_state.active].id;
+        let tab = pane_state.tabs.remove(from_index);
+        pane_state.tabs.insert(to_index, tab);
+        pane_state.active = pane_state
+            .tabs
+            .iter()
+            .position(|tab| tab.id == active_id)
+            .unwrap_or(0);
+        (true, Vec::new())
     }
 
     fn toggle_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
@@ -648,7 +542,7 @@ impl EditorState {
 
         if pane_state.search_bar.visible {
             let changed = pane_state.search_bar.hide();
-            let effects = vec![Effect::CancelEditorSearch { pane }];
+            let effects = vec![Effect::CancelEditorSearch];
             return (changed, effects);
         }
 
@@ -790,23 +684,6 @@ impl EditorState {
         };
         let changed = tab.insert_text(text, tab_size);
         (changed, Vec::new())
-    }
-
-    fn apply_text_edit(
-        &mut self,
-        pane: usize,
-        start_byte: usize,
-        end_byte: usize,
-        text: &str,
-    ) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        Self::apply_text_edit_to_tab_state(tab_size, tab, start_byte, end_byte, text)
     }
 
     fn apply_text_edit_to_tab(
@@ -1525,40 +1402,6 @@ impl EditorState {
             }
         }
         (changed, Vec::new())
-    }
-
-    fn accept_disk_version(
-        &mut self,
-        pane: usize,
-        path: std::path::PathBuf,
-        content: String,
-    ) -> (bool, Vec<Effect>) {
-        let config = self.config.clone();
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state
-            .tabs
-            .iter_mut()
-            .find(|t| t.path.as_ref() == Some(&path))
-        else {
-            return (false, Vec::new());
-        };
-        tab.next_reload_request_id();
-        tab.reload_from_content(&content, &config);
-        self.open_paths_version = self.open_paths_version.saturating_add(1);
-        (true, Vec::new())
-    }
-
-    fn keep_memory_version(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        tab.disk_state = DiskState::InSync;
-        (true, Vec::new())
     }
 }
 

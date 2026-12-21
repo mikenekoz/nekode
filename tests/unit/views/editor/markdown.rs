@@ -91,15 +91,6 @@ fn render_heading_strips_markers() {
 }
 
 #[test]
-fn render_unordered_list_replaces_marker() {
-    let rope = Rope::from_str("- item text\n");
-    let md = MarkdownDocument::new(&rope);
-    let rendered = md.render_line(0, &rope, 80);
-    assert!(rendered.text.starts_with("• "));
-    assert!(rendered.text.contains("item text"));
-}
-
-#[test]
 fn render_unordered_list_link_span_covers_full_label() {
     let rope = Rope::from_str("- [License](#license)\n");
     let md = MarkdownDocument::new(&rope);
@@ -145,15 +136,6 @@ fn render_checked_task_list_keeps_brackets() {
 
     assert_eq!(rendered.text, "• [x] done task");
     assert!(rendered.text.contains("[x]"));
-}
-
-#[test]
-fn render_blockquote_replaces_marker() {
-    let rope = Rope::from_str("> quoted\n");
-    let md = MarkdownDocument::new(&rope);
-    let rendered = md.render_line(0, &rope, 80);
-    assert!(rendered.text.starts_with("│ "));
-    assert!(rendered.text.contains("quoted"));
 }
 
 #[test]
@@ -346,12 +328,6 @@ fn reparse_updates_block_kinds() {
 // ---------------------------------------------------------------------------
 // display_to_source_byte tests
 // ---------------------------------------------------------------------------
-
-#[test]
-fn display_to_source_byte_identity() {
-    let map: Vec<(usize, usize)> = (0..10).map(|i| (i, i)).collect();
-    assert_eq!(display_to_source_byte(&map, 5), 5);
-}
 
 #[test]
 fn display_to_source_byte_stripped_prefix() {

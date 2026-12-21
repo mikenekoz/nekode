@@ -1,18 +1,14 @@
 use crate::kernel::{Action, Effect, InputDialogKind, OverlayKind};
 
+use super::DispatchResult;
+
 impl super::Store {
-    pub(super) fn reduce_input_dialog_action(
-        &mut self,
-        action: Action,
-    ) -> super::super::DispatchResult {
+    pub(super) fn reduce_input_dialog_action(&mut self, action: Action) -> DispatchResult {
         match action {
             Action::InputDialogAppend(ch) => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 dialog.error = None;
@@ -21,18 +17,12 @@ impl super::Store {
                 }
                 dialog.value.insert(dialog.cursor, ch);
                 dialog.cursor += ch.len_utf8();
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             Action::InputDialogBackspace => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible || dialog.cursor == 0 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 dialog.error = None;
@@ -43,18 +33,12 @@ impl super::Store {
                     .unwrap_or(0);
                 dialog.value.drain(prev..dialog.cursor);
                 dialog.cursor = prev;
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             Action::InputDialogCursorLeft => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible || dialog.cursor == 0 {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let prev = dialog.value[..dialog.cursor]
@@ -64,18 +48,12 @@ impl super::Store {
                     .unwrap_or(0);
                 let changed = prev != dialog.cursor;
                 dialog.cursor = prev;
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::InputDialogCursorRight => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible || dialog.cursor >= dialog.value.len() {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let next = dialog.value[dialog.cursor..]
@@ -85,26 +63,17 @@ impl super::Store {
                     .unwrap_or(dialog.value.len());
                 let changed = next != dialog.cursor;
                 dialog.cursor = next;
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: changed,
-                }
+                DispatchResult::changed(changed)
             }
             Action::InputDialogAccept => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
 
                 let Some(kind) = dialog.kind.as_ref() else {
                     dialog.reset();
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    };
+                    return DispatchResult::changed(true);
                 };
 
                 let value = dialog.value.trim();
@@ -114,10 +83,9 @@ impl super::Store {
                     | InputDialogKind::ExplorerRename { .. } => {
                         if value.is_empty() {
                             let prev = dialog.error.replace("Name required".to_string());
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: prev.as_deref() != dialog.error.as_deref(),
-                            };
+                            return DispatchResult::changed(
+                                prev.as_deref() != dialog.error.as_deref(),
+                            );
                         }
                         if value.contains('/')
                             || value.contains('\\')
@@ -125,37 +93,33 @@ impl super::Store {
                             || value == ".."
                         {
                             let prev = dialog.error.replace("Invalid name".to_string());
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: prev.as_deref() != dialog.error.as_deref(),
-                            };
+                            return DispatchResult::changed(
+                                prev.as_deref() != dialog.error.as_deref(),
+                            );
                         }
                     }
                     InputDialogKind::LspRename { .. } => {
                         if value.is_empty() {
                             let prev = dialog.error.replace("Name required".to_string());
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: prev.as_deref() != dialog.error.as_deref(),
-                            };
+                            return DispatchResult::changed(
+                                prev.as_deref() != dialog.error.as_deref(),
+                            );
                         }
                         if value.chars().any(|ch| ch.is_whitespace()) {
                             let prev = dialog
                                 .error
                                 .replace("Name cannot contain spaces".to_string());
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: prev.as_deref() != dialog.error.as_deref(),
-                            };
+                            return DispatchResult::changed(
+                                prev.as_deref() != dialog.error.as_deref(),
+                            );
                         }
                     }
                     InputDialogKind::LspWorkspaceSymbols => {
                         if value.is_empty() {
                             let prev = dialog.error.replace("Query required".to_string());
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: prev.as_deref() != dialog.error.as_deref(),
-                            };
+                            return DispatchResult::changed(
+                                prev.as_deref() != dialog.error.as_deref(),
+                            );
                         }
                     }
                 }
@@ -165,10 +129,7 @@ impl super::Store {
                 dialog.reset();
 
                 let Some(kind) = kind else {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: true,
-                    };
+                    return DispatchResult::changed(true);
                 };
 
                 let effect = match kind {
@@ -180,17 +141,11 @@ impl super::Store {
                     }
                     InputDialogKind::ExplorerRename { from } => {
                         let Some(parent) = from.parent() else {
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: true,
-                            };
+                            return DispatchResult::changed(true);
                         };
                         let to = parent.join(&value);
                         if to == from {
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: true,
-                            };
+                            return DispatchResult::changed(true);
                         }
                         let root = self.state.workspace_root.as_path();
                         if from.as_path() == root
@@ -198,10 +153,7 @@ impl super::Store {
                             || !from.starts_with(root)
                             || !to.starts_with(root)
                         {
-                            return super::DispatchResult {
-                                effects: Vec::new(),
-                                state_changed: true,
-                            };
+                            return DispatchResult::changed(true);
                         }
                         Effect::RenamePath {
                             from,
@@ -222,7 +174,7 @@ impl super::Store {
                     }
                 };
 
-                super::DispatchResult {
+                DispatchResult {
                     effects: vec![effect],
                     state_changed: true,
                 }
@@ -230,16 +182,10 @@ impl super::Store {
             Action::InputDialogCancel => {
                 let dialog = &mut self.state.ui.input_dialog;
                 if !dialog.visible {
-                    return super::DispatchResult {
-                        effects: Vec::new(),
-                        state_changed: false,
-                    };
+                    return DispatchResult::changed(false);
                 }
                 dialog.reset();
-                super::DispatchResult {
-                    effects: Vec::new(),
-                    state_changed: true,
-                }
+                DispatchResult::changed(true)
             }
             _ => unreachable!("non-input-dialog action passed to reduce_input_dialog_action"),
         }

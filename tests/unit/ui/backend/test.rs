@@ -37,15 +37,6 @@ fn style_rect_preserves_existing_symbols() {
 }
 
 #[test]
-fn draw_hline_writes_characters() {
-    let mut buf = TestBuffer::new(Rect::new(0, 0, 3, 1));
-    draw_hline(&mut buf, Pos::new(0, 0), 3, '-', Style::default());
-    assert_eq!(buf.cell(0, 0).unwrap().symbol, "-");
-    assert_eq!(buf.cell(1, 0).unwrap().symbol, "-");
-    assert_eq!(buf.cell(2, 0).unwrap().symbol, "-");
-}
-
-#[test]
 fn draw_vline_writes_characters() {
     let mut buf = TestBuffer::new(Rect::new(0, 0, 1, 3));
     draw_vline(&mut buf, Pos::new(0, 0), 3, '|', Style::default());
