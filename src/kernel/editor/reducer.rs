@@ -1329,39 +1329,19 @@ fn goto_match(
     viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
 }
 
+/// 把光标移到 `byte_offset`。目标不在屏幕上时把它放到中间，前后都看得见。
 fn goto_byte_offset(tab: &mut super::state::EditorTabState, byte_offset: usize, tab_size: u8) {
     let rope = tab.buffer.rope();
-    if rope.len_bytes() == 0 {
-        tab.buffer.set_cursor(0, 0);
-        tab.reset_cursor_goal_col();
-        tab.buffer.clear_selection();
-        viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
-        return;
-    }
-
-    let byte_offset = byte_offset.min(rope.len_bytes());
-    let char_offset = rope.byte_to_char(byte_offset);
-    let row = rope.char_to_line(char_offset);
-    let line_char_start = rope.line_to_char(row);
-    let col_chars = char_offset.saturating_sub(line_char_start);
-
-    let slice = rope.line(row);
-    let line = crate::models::slice_to_cow(slice);
-
-    let mut taken_chars = 0usize;
-    let mut col_graphemes = 0usize;
-    for g in unicode_segmentation::UnicodeSegmentation::graphemes(line.as_ref(), true) {
-        let g_chars = g.chars().count();
-        if taken_chars + g_chars > col_chars {
-            break;
-        }
-        taken_chars += g_chars;
-        col_graphemes += 1;
-    }
-
-    tab.buffer.set_cursor(row, col_graphemes);
+    let char_offset = rope.byte_to_char(byte_offset.min(rope.len_bytes()));
+    let (row, col) = tab.buffer.cursor_pos_from_char_offset(char_offset);
+    tab.buffer.set_cursor(row, col);
     tab.reset_cursor_goal_col();
     tab.buffer.clear_selection();
+
+    let view = &mut tab.viewport;
+    if !(view.line_offset..view.line_offset + view.height).contains(&row) {
+        view.line_offset = row.saturating_sub(view.height / 2);
+    }
     viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
 }
 

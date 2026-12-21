@@ -407,6 +407,10 @@ impl Workbench {
                 });
                 self.run_command(Command::FocusEditor);
             }
+            AppMessage::FilesListed(files) => {
+                let files = self.recent_first(files);
+                self.dispatch_kernel(KernelAction::FilesListed(files));
+            }
             AppMessage::FileSaved {
                 pane,
                 path,
@@ -495,6 +499,22 @@ impl Workbench {
                 });
             }
         }
+    }
+
+    /// 最近打开的文件排到前面。正在看的那个排在它们最后，这样直接回车就是回到上一个文件。
+    fn recent_first(&self, files: Vec<String>) -> Vec<String> {
+        let mut recent: Vec<String> = self
+            .recent_files
+            .existing()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        let active = self.active_editor_tab().and_then(|tab| tab.path.as_deref());
+        let active = active.map(|path| self.store.state().relative_label(path));
+        recent.sort_by_key(|file| active.as_ref() == Some(file));
+        let others = files.into_iter().filter(|file| !recent.contains(file));
+        let others: Vec<String> = others.collect();
+        recent.extend(others);
+        recent
     }
 
     /// 在状态栏上说明一次操作没有成功。

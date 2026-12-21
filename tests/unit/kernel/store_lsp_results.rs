@@ -3,6 +3,7 @@ use crate::kernel::services::ports::{
     EditorConfig, LspFoldingRange, LspInlayHint, LspPosition, LspRange,
 };
 use crate::models::FileTree;
+use std::path::Path;
 
 fn store_with_rust_file() -> (Store, PathBuf) {
     let root = std::env::temp_dir();

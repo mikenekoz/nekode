@@ -158,9 +158,10 @@ impl Workbench {
         }
     }
 
-    /// 把文字送进正在输入的那一行：搜索栏、命令行或搜索浮层。没有这样的输入框时返回 `false`。
+    /// 把文字送进正在输入的那一行：搜索栏、命令行、搜索或快速打开的浮层。没有这样的输入框时返回 `false`。
     pub(super) fn type_into_line(&mut self, context: KeybindingContext, text: &str) -> bool {
-        let is_search = self.store.state().ui.overlay.active == Some(OverlayKind::Search);
+        let overlay = self.store.state().ui.overlay.active;
+        let takes_input = matches!(overlay, Some(OverlayKind::Search | OverlayKind::Files));
         match context {
             KeybindingContext::EditorSearchBar => {
                 let pane = self.active_editor_pane();
@@ -173,11 +174,8 @@ impl Workbench {
                     self.dispatch_kernel(KernelAction::CommandLineAppend(ch));
                 }
             }
-            KeybindingContext::Overlay if is_search => {
-                for ch in text.chars() {
-                    self.dispatch_kernel(KernelAction::SearchAppend(ch));
-                }
-                self.run_command(Command::GlobalSearchStart);
+            KeybindingContext::Overlay if takes_input => {
+                self.dispatch_kernel(KernelAction::OverlayInput(text.to_string()));
             }
             _ => return false,
         }

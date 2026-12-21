@@ -302,11 +302,9 @@ fn escape_is_noop_when_idle_in_editor() {
 #[test]
 fn escape_closes_command_line_first() {
     let mut store = new_store();
-    store.state.ui.command_line.active = true;
-    store.state.ui.command_line.input = "x".to_string();
-    store.state.ui.command_line.cursor = 1;
-    store.state.ui.command_line.selected = 1;
-    store.state.ui.focus = FocusTarget::CommandLine;
+    let _ = store.dispatch(Action::RunCommand(Command::OpenCommandLine));
+    let _ = store.dispatch(Action::CommandLineAppend('x'));
+    assert_eq!(store.state.ui.focus, FocusTarget::CommandLine);
 
     let result = store.dispatch(Action::RunCommand(Command::Escape));
 
@@ -314,8 +312,20 @@ fn escape_closes_command_line_first() {
     assert!(result.state_changed);
     assert!(!store.state.ui.command_line.active);
     assert!(store.state.ui.command_line.input.is_empty());
-    assert_eq!(store.state.ui.command_line.selected, 0);
     assert_eq!(store.state.ui.focus, FocusTarget::Editor);
+}
+
+#[test]
+fn an_unknown_command_is_reported() {
+    let mut store = new_store();
+    let _ = store.dispatch(Action::RunCommand(Command::OpenCommandLine));
+    for ch in "zzz".chars() {
+        let _ = store.dispatch(Action::CommandLineAppend(ch));
+    }
+    let _ = store.dispatch(Action::RunCommand(Command::CommandLineConfirm));
+    let notice = store.state.ui.notice.as_ref().unwrap();
+    assert_eq!(notice.text, "No such command: zzz");
+    assert!(!store.state.ui.command_line.active);
 }
 
 #[test]

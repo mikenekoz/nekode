@@ -34,5 +34,7 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) start_page: Vec<(Rect, StartAction)>,
     /// 对话框的按钮，以及点它等于按哪个键。
     pub(in crate::app::workbench) dialog_buttons: Vec<(Rect, KeyCode)>,
+    /// 命令行上方每条候选的位置与序号。
+    pub(in crate::app::workbench) command_matches: Vec<(Rect, usize)>,
     pub(in crate::app::workbench) editor_area: Option<Rect>,
 }

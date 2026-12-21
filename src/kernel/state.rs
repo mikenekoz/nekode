@@ -17,8 +17,11 @@ use crate::kernel::services::ports::{
 use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
 use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
 
+use super::command_line::CommandLineState;
 use super::editor::{EditorState, EditorTabState, TabId};
 use super::effect::Effect;
+use super::file_finder::FileFinder;
+use super::jumps::JumpHistory;
 use super::lsp_registry::{client_key_for_path, is_lsp_source_path};
 use super::lsp_status::LspServerStatus;
 use super::search::SearchState;
@@ -35,6 +38,7 @@ pub enum FocusTarget {
 /// （`ProblemsState` 等），这里只记录当前活动的是哪一种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
+    Files,
     Search,
     Problems,
     CodeActions,
@@ -45,22 +49,6 @@ pub enum OverlayKind {
 #[derive(Debug, Clone, Default)]
 pub struct EditorLayoutState {
     pub active_pane: usize,
-}
-
-/// vim 风格 `:` 命令行：命令与搜索的输入载体，替代命令面板。
-/// `input` 是 `:` 之后键入的内容；`selected` 指向命令名补全列表中的高亮项。
-#[derive(Debug, Clone, Default)]
-pub struct CommandLineState {
-    pub active: bool,
-    pub input: String,
-    pub cursor: usize,
-    pub selected: usize,
-}
-
-impl CommandLineState {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +113,11 @@ impl OverlayState {
 #[derive(Debug, Clone, Copy)]
 pub enum EditorTarget {
     ByteOffset(usize),
+    /// 行列都从 0 数起。没有给列时去这一行的第一个非空白字符。
+    Line {
+        line: usize,
+        column: Option<usize>,
+    },
     /// 语言服务器给的行列；列的单位由服务器协商的编码决定。
     Lsp {
         line: u32,
@@ -544,6 +537,8 @@ pub struct AppState {
     pub lsp: LspState,
     pub explorer: ExplorerState,
     pub search: SearchState,
+    pub file_finder: FileFinder,
+    pub jumps: JumpHistory,
     pub editor: EditorState,
     pub problems: ProblemsState,
     pub code_actions: ListSelectionState<LspCodeAction>,
@@ -560,6 +555,8 @@ impl AppState {
             lsp: LspState::default(),
             explorer: ExplorerState::new(file_tree),
             search: SearchState::default(),
+            file_finder: FileFinder::default(),
+            jumps: JumpHistory::default(),
             editor,
             problems: ProblemsState::default(),
             code_actions: ListSelectionState::default(),
@@ -630,6 +627,7 @@ impl AppState {
             OverlayKind::Locations => &self.locations,
             OverlayKind::Symbols => &self.symbols,
             OverlayKind::Search => &self.search.list,
+            OverlayKind::Files => &self.file_finder.list,
         }
     }
 
@@ -640,6 +638,7 @@ impl AppState {
             OverlayKind::Locations => &mut self.locations,
             OverlayKind::Symbols => &mut self.symbols,
             OverlayKind::Search => &mut self.search.list,
+            OverlayKind::Files => &mut self.file_finder.list,
         }
     }
 }

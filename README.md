@@ -89,6 +89,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | --- | --- |
 | `Ctrl + q` | Quit (asks first if there are unsaved changes) |
 | `Ctrl + s` | Save current file |
+| `Ctrl + p` | Quick open: type part of a file name to find and open it; `name:line` goes straight to that line |
 | `F1` / `Ctrl + Shift + p` | Open the command line (see [Command Line](#command-line)) |
 | `Ctrl + ,` | Open `setting.json` |
 | `Ctrl + b` | Toggle sidebar |
@@ -96,6 +97,8 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + Shift + f` | Open the global search overlay |
 | `Ctrl + j` | Open the diagnostics (Problems) overlay |
 | `F8` / `Shift + F8` | Go to the next / previous problem |
+| `Ctrl + o` / `Alt + ←` | Go back to where you were before a jump |
+| `Ctrl + i` / `Alt + →` | Go forward (`Ctrl + i` needs a terminal with the enhanced keyboard protocol) |
 | `Esc` | Close the current overlay / search bar / completion, etc. |
 
 **Tabs**
@@ -126,7 +129,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 
 | Key | Action |
 | --- | --- |
-| `Ctrl + ←` / `→` | Move by word |
+| `Ctrl + ←` / `→`, `Alt + b` / `f` | Move by word (in macOS terminals, `Option + ←` / `→`) |
 | `Ctrl + Home` / `End` | Go to start / end of file |
 | `Shift + Arrows` / `Home` / `End` | Extend selection |
 | `Ctrl + Shift + ←` / `→` | Extend selection by word |
@@ -189,7 +192,7 @@ Signature help and Format Document / Selection have no default key; run them fro
 | `Shift + a` | New folder |
 | `d` | Delete |
 
-**Overlay lists** (global search, diagnostics, references, symbols, etc.)
+**Overlay lists** (quick open, global search, diagnostics, references, symbols, etc.)
 
 | Key | Action |
 | --- | --- |
@@ -201,9 +204,13 @@ Signature help and Format Document / Selection have no default key; run them fro
 
 ### Command Line
 
-`F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Type to filter commands by name, use `↑` / `↓` to choose, `Enter` to run, and `Esc` to close.
+`F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Use `↑` / `↓` or the mouse to choose, `Enter` to run, and `Esc` to close.
 
-Available commands include: view toggles and focus, Explorer new / delete / cut / copy / paste, every LSP action (including signature help and Format Document / Selection), fold / unfold, multi-cursor actions, diagnostics, reloading settings (`Settings: Reload`), opening the settings file, reloading the current file from disk (`File: Reload from Disk`), restarting the editor (`App: Hard Reload`), and quit.
+* **By name**: Matching is fuzzy, so initials are enough and words can come in any order: `ts` finds Toggle Sidebar, `def go` finds Go to Definition. The matching key is shown on the right.
+* **Abbreviations**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:e` is quick open, `:bd` closes the tab, and `:bn` / `:bp` switch tabs.
+* **Line numbers**: `:42` goes to line 42, `:42:7` to column 7 of that line.
+
+Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
 
 ### Mouse Support
 
@@ -242,7 +249,7 @@ Available commands include: view toggles and focus, Explorer new / delete / cut 
   * Monorepo-friendly: LSP root is detected per language by searching the nearest marker file (then spawns per-(language,root)).
   * Server discovery: prefers project-local `node_modules/.bin` and Python virtualenvs when available.
   * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
-* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. In-file find supports regex, case sensitivity, and replace.
+* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, anything in `.gitignore`, `node_modules`, and build caches, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. In-file find supports regex, case sensitivity, and replace.
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
 * **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.

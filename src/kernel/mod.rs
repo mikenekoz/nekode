@@ -1,12 +1,14 @@
 //! Headless application core (state/action/effect).
 
 pub mod action;
+pub mod command_line;
 pub mod editor;
 pub mod effect;
+pub mod file_finder;
+pub mod jumps;
 pub mod language;
 pub mod lsp_registry;
 pub mod lsp_status;
-pub mod palette;
 pub mod panel;
 pub mod search;
 pub mod services;

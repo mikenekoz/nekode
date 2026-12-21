@@ -13,7 +13,7 @@ impl super::Store {
         self.state.editor.panes.iter().flat_map(|pane| &pane.tabs)
     }
 
-    fn unsaved_tabs(&self, among: impl Fn(TabId) -> bool) -> Vec<TabId> {
+    pub(super) fn unsaved_tabs(&self, among: impl Fn(TabId) -> bool) -> Vec<TabId> {
         let unsaved = self.tabs().filter(|tab| tab.dirty && among(tab.id));
         unsaved.map(|tab| tab.id).collect()
     }

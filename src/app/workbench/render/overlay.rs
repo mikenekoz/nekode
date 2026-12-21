@@ -1,4 +1,5 @@
 use super::super::Workbench;
+use super::highlight_matches;
 use crate::core::text_window::keep_tail;
 use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
@@ -25,10 +26,11 @@ struct OverlayLayout {
     preview: Option<UiRect>,
 }
 
-/// 浮层里除列表外固定占用的行数：上下边框与标题；搜索另有输入行与统计行。
+/// 浮层里除列表外固定占用的行数：上下边框与标题；能输入的另有输入行，搜索还有统计行。
 fn chrome_rows(kind: OverlayKind) -> u16 {
     match kind {
         OverlayKind::Search => 5,
+        OverlayKind::Files => 4,
         _ => 3,
     }
 }
@@ -39,7 +41,10 @@ fn overlay_layout(kind: OverlayKind, area: UiRect, rows: usize, keep_full: bool)
     let max_h = (area.h.saturating_mul(70) / 100)
         .max(chrome + 1)
         .min(area.h);
-    let with_preview = matches!(kind, OverlayKind::Search | OverlayKind::Locations);
+    let with_preview = matches!(
+        kind,
+        OverlayKind::Search | OverlayKind::Files | OverlayKind::Locations
+    );
     let percent = |p: u16| (u32::from(area.w) * u32::from(p) / 100) as u16;
     let width = if with_preview && percent(86) >= PREVIEW_MIN_INNER_WIDTH + 2 {
         percent(86)
@@ -129,10 +134,10 @@ struct ListState {
     empty_message: &'static str,
 }
 
-/// 预览要定位到的地方；`columns` 是需要标出的字节范围。
+/// 预览要定位到的地方。没有行号时从头显示，不标出哪一行；`columns` 是需要标出的字节范围。
 struct PreviewTarget {
     path: PathBuf,
-    line: usize,
+    line: Option<usize>,
     columns: Option<(usize, usize)>,
 }
 
@@ -150,8 +155,13 @@ impl Workbench {
             .frame_layout
             .overlay_area
             .is_some_and(|last| last.h > chrome_rows(kind));
-        let keep_full = kind == OverlayKind::Search
-            && (state.len > 0 || (was_full && self.store.state().search.searching));
+        let keep_full = match kind {
+            OverlayKind::Search => {
+                state.len > 0 || (was_full && self.store.state().search.searching)
+            }
+            OverlayKind::Files => true,
+            _ => false,
+        };
         let layout = overlay_layout(kind, area, state.len, keep_full);
         self.frame_layout.overlay_area = Some(layout.popup);
         self.frame_layout.overlay_list_area = Some(layout.list);
@@ -176,8 +186,13 @@ impl Workbench {
             return;
         }
         self.paint_overlay_title(painter, &layout, kind, &state);
-        if kind == OverlayKind::Search {
-            self.paint_search_head(painter, layout.content);
+        match kind {
+            OverlayKind::Search => self.paint_search_head(painter, layout.content),
+            OverlayKind::Files => {
+                let query = &self.store.state().file_finder.query;
+                self.paint_query(painter, layout.content, query, "File name, or name:line");
+            }
+            _ => {}
         }
 
         if layout.list.h > 0 {
@@ -218,6 +233,8 @@ impl Workbench {
                 OverlayKind::CodeActions => "No code actions here",
                 OverlayKind::Locations => "No references",
                 OverlayKind::Symbols => "No symbols",
+                OverlayKind::Files if self.store.state().file_finder.scanning => "Listing files…",
+                OverlayKind::Files => "No matching files",
                 OverlayKind::Search => "",
             },
         }
@@ -250,10 +267,9 @@ impl Workbench {
         }
     }
 
-    /// 搜索的输入行与统计行。
-    fn paint_search_head(&self, painter: &mut Painter, area: UiRect) {
+    /// 浮层的输入行；还没有输入时显示 `hint`。
+    fn paint_query(&self, painter: &mut Painter, area: UiRect, query: &str, hint: &str) {
         let theme = &self.theme.core;
-        let search = &self.store.state().search;
         let prompt = " / ";
         painter.text_clipped(
             Pos::new(area.x, area.y),
@@ -261,18 +277,27 @@ impl Workbench {
             UiStyle::default().fg(theme.accent_fg),
             area,
         );
-        let query_x = area.x + prompt.width() as u16;
-        painter.text_clipped(
-            Pos::new(query_x, area.y),
-            &search.query,
-            UiStyle::default().fg(theme.palette_fg).add_mod(Mod::BOLD),
-            area,
-        );
+        let x = area.x + prompt.width() as u16;
+        let (text, style) = match query {
+            "" => (hint, UiStyle::default().fg(theme.palette_muted_fg)),
+            query => {
+                let style = UiStyle::default().fg(theme.palette_fg);
+                (query, style.add_mod(Mod::BOLD))
+            }
+        };
+        painter.text_clipped(Pos::new(x, area.y), text, style, area);
         // 输入恒在末尾，画一格反色当光标。
         painter.style_rect(
-            UiRect::new(query_x + search.query.width() as u16, area.y, 1, 1).intersect(area),
+            UiRect::new(x + query.width() as u16, area.y, 1, 1).intersect(area),
             UiStyle::default().add_mod(Mod::REVERSE),
         );
+    }
+
+    /// 搜索的输入行与统计行。
+    fn paint_search_head(&self, painter: &mut Painter, area: UiRect) {
+        let theme = &self.theme.core;
+        let search = &self.store.state().search;
+        self.paint_query(painter, area, &search.query, "Type to search in all files");
 
         let summary = if search.searching {
             format!(
@@ -289,7 +314,7 @@ impl Workbench {
         } else if !search.query.is_empty() {
             "No results".to_string()
         } else {
-            "Type to search in all files".to_string()
+            String::new()
         };
         let summary_row = UiRect::new(area.x, area.y + 1, area.w, 1).intersect(area);
         let muted = UiStyle::default().fg(theme.palette_muted_fg);
@@ -321,6 +346,7 @@ impl Workbench {
                 OverlayKind::Locations => self.location_row(index),
                 OverlayKind::Symbols => self.symbol_row(index),
                 OverlayKind::Search => self.search_row(index),
+                OverlayKind::Files => self.file_row(index),
             };
             let Some(row) = row else {
                 continue;
@@ -414,6 +440,30 @@ impl Workbench {
         )
     }
 
+    /// 文件名在前，目录跟在后面。
+    fn file_row(&self, index: usize) -> Option<Row> {
+        let theme = &self.theme.core;
+        let file = self.store.state().file_finder.list.items().get(index)?;
+        let name_start = file.path.rfind('/').map_or(0, |slash| slash + 1);
+        let (folder, name) = file.path.split_at(name_start);
+        let matched = UiStyle::default().fg(theme.accent_fg).add_mod(Mod::BOLD);
+        let parts = |text, offset, color| {
+            let base = UiStyle::default().fg(color);
+            highlight_matches(text, offset, &file.positions, base, matched)
+        };
+        let mut row = Row::default();
+        for (text, style) in parts(name, name_start, theme.palette_fg) {
+            row = row.text(text, style);
+        }
+        if !folder.is_empty() {
+            row = row.text("  ", matched);
+            for (text, style) in parts(folder.trim_end_matches('/'), 0, theme.palette_muted_fg) {
+                row = row.text(text, style);
+            }
+        }
+        Some(row)
+    }
+
     fn code_action_row(&self, index: usize) -> Option<Row> {
         let theme = &self.theme.core;
         let action = self.store.state().code_actions.items().get(index)?;
@@ -491,7 +541,7 @@ impl Workbench {
                 let item = state.locations.items().get(selected)?;
                 Some(PreviewTarget {
                     path: item.path.clone(),
-                    line: item.line as usize,
+                    line: Some(item.line as usize),
                     columns: None,
                 })
             }
@@ -507,8 +557,17 @@ impl Workbench {
                 let mat = file.matches.get(match_index)?;
                 Some(PreviewTarget {
                     path: file.path.clone(),
-                    line: mat.line,
+                    line: Some(mat.line),
                     columns: Some((mat.col, mat.col + mat.end.saturating_sub(mat.start))),
+                })
+            }
+            OverlayKind::Files => {
+                let file = state.file_finder.list.items().get(selected)?;
+                let position = state.file_finder.position();
+                Some(PreviewTarget {
+                    path: state.workspace_root.join(&file.path),
+                    line: position.map(|(line, _)| line.saturating_sub(1)),
+                    columns: None,
                 })
             }
             _ => None,
@@ -547,9 +606,12 @@ impl Workbench {
             .flat_map(|pane| &pane.tabs)
             .find(|tab| tab.path.as_deref() == Some(target.path.as_path()));
         let code = UiRect::new(area.x, area.y + 1, area.w, area.h - 1);
-        let (first, lines) =
-            self.preview
-                .lines_around(&target.path, target.line, code.h as usize, open_tab);
+        let (first, lines) = self.preview.lines_around(
+            &target.path,
+            target.line.unwrap_or(0),
+            code.h as usize,
+            open_tab,
+        );
         if lines.is_empty() {
             painter.text_clipped(
                 Pos::new(code.x, code.y),
@@ -564,7 +626,7 @@ impl Workbench {
         for (i, line) in lines.iter().enumerate() {
             let y = code.y + i as u16;
             let row = UiRect::new(code.x, y, code.w, 1);
-            let is_target = first + i == target.line;
+            let is_target = Some(first + i) == target.line;
             let number_color = if is_target {
                 painter.fill_rect(row, UiStyle::default().bg(theme.preview_line_bg()));
                 theme.header_fg
@@ -640,6 +702,7 @@ fn paint_match(
 fn overlay_title(kind: OverlayKind) -> &'static str {
     match kind {
         OverlayKind::Search => "Search",
+        OverlayKind::Files => "Open File",
         OverlayKind::Problems => "Diagnostics",
         OverlayKind::CodeActions => "Code Actions",
         OverlayKind::Locations => "References",

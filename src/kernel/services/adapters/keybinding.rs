@@ -162,6 +162,7 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::simple(KeyCode::Esc), Command::Escape);
 
     bindings.insert(Key::ctrl(KeyCode::Char('q')), Command::Quit);
+    bindings.insert(Key::ctrl(KeyCode::Char('p')), Command::OpenFile);
     bindings.insert(Key::ctrl(KeyCode::Char('s')), Command::Save);
     bindings.insert(Key::ctrl(KeyCode::Char('w')), Command::CloseTab);
     bindings.insert(Key::ctrl(KeyCode::Tab), Command::NextTab);
@@ -244,6 +245,13 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
         Key::ctrl_shift(KeyCode::Char('l')),
         Command::AddCursorAtAllMatches,
     );
+    bindings.insert(Key::ctrl(KeyCode::Char('o')), Command::JumpBack);
+    bindings.insert(Key::alt(KeyCode::Left), Command::JumpBack);
+    bindings.insert(Key::ctrl(KeyCode::Char('i')), Command::JumpForward);
+    bindings.insert(Key::alt(KeyCode::Right), Command::JumpForward);
+    // macOS 的终端把 Option+←/→ 发成 Alt+B/F。
+    bindings.insert(Key::alt(KeyCode::Char('b')), Command::CursorWordLeft);
+    bindings.insert(Key::alt(KeyCode::Char('f')), Command::CursorWordRight);
     bindings.insert(Key::simple(KeyCode::F(2)), Command::LspHover);
     bindings.insert(Key::simple(KeyCode::F(12)), Command::LspDefinition);
     bindings.insert(Key::shift(KeyCode::F(12)), Command::LspReferences);
@@ -384,6 +392,7 @@ fn default_overlay_keybindings() -> FxHashMap<Key, Command> {
         Key::simple(KeyCode::Tab),
         Command::SearchResultsToggleExpand,
     );
+    bindings.insert(Key::simple(KeyCode::Backspace), Command::OverlayBackspace);
     bindings.insert(Key::simple(KeyCode::PageUp), Command::SearchResultsScrollUp);
     bindings.insert(
         Key::simple(KeyCode::PageDown),

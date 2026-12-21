@@ -9,6 +9,7 @@ pub mod color;
 pub mod command;
 pub mod env;
 pub mod event;
+pub mod fuzzy;
 pub mod perf;
 pub mod service;
 pub mod text_input;

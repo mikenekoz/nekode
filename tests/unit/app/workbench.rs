@@ -491,29 +491,41 @@ fn test_drag_sidebar_splitter_updates_sidebar_width() {
 }
 
 #[test]
-fn test_command_line_active_mouse_down_does_not_steal_focus() {
+fn command_line_entries_can_be_clicked_and_clicks_elsewhere_close_it() {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime, None).unwrap();
+    let mut open_and_click = |input: &str, at: Option<(u16, u16)>| {
+        workbench.run_command(Command::OpenCommandLine);
+        for ch in input.chars() {
+            workbench.dispatch_kernel(KernelAction::CommandLineAppend(ch));
+        }
+        render_once(&mut workbench, 120, 40);
+        let (first, _) = workbench.frame_layout.command_matches[0];
+        let (x, y) = at.unwrap_or((first.x + 1, first.y));
+        let _ = workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        assert!(!workbench.store.state().ui.command_line.active);
+        workbench.store.state().ui.sidebar_visible
+    };
+    assert!(open_and_click("toggle sidebar", Some((60, 5))));
+    assert!(!open_and_click("toggle sidebar", None));
+}
 
-    render_once(&mut workbench, 120, 40);
-
-    workbench.run_command(Command::OpenCommandLine);
-    assert!(workbench.store.state().ui.command_line.active);
-    assert_eq!(workbench.store.state().ui.focus, FocusTarget::CommandLine);
-
-    let editor_area = workbench.frame_layout.editor_area.expect("editor area");
-    let click_x = editor_area.x.saturating_add(1);
-    let click_y = editor_area.y.saturating_add(1);
-
-    let _ = workbench.handle_input(&mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        click_x,
-        click_y,
-    ));
-
-    assert!(workbench.store.state().ui.command_line.active);
-    assert_eq!(workbench.store.state().ui.focus, FocusTarget::CommandLine);
+#[test]
+fn quick_open_lists_recent_files_first_and_the_open_one_last_among_them() {
+    let files = [("src/a.txt", ""), ("src/b.txt", ""), ("src/c.txt", "")];
+    let mut test = ExplorerDrag::new(&files);
+    for name in ["src/b.txt", "src/c.txt"] {
+        let path = test.root.join(name);
+        test.workbench.runtime.load_file(path.clone());
+        test.wait(|w| w.active_editor_tab().and_then(|tab| tab.path.as_ref()) == Some(&path));
+        let _ = test.workbench.tick();
+    }
+    test.workbench.run_command(Command::OpenFile);
+    test.wait(|w| !w.store.state().file_finder.scanning);
+    let found = test.workbench.store.state().file_finder.list.items();
+    let found: Vec<_> = found.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(found, ["src/b.txt", "src/c.txt", "src/a.txt"]);
 }
 
 #[test]

@@ -2,8 +2,7 @@ use super::super::util::rect_contains;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
-use crate::core::Command;
-use crate::kernel::EditorAction;
+use crate::kernel::Action as KernelAction;
 
 const SCROLL_STEP: isize = 3;
 
@@ -50,20 +49,7 @@ impl Workbench {
         let Some(line) = self.outline.items().get(index).map(|item| item.line) else {
             return false;
         };
-        let Some(rope) = self.active_editor_tab().map(|tab| tab.buffer.rope()) else {
-            return false;
-        };
-        // 大纲可能比正文旧一拍，行号按当前内容收紧。
-        let line = line.min(rope.len_lines().saturating_sub(1));
-        let indent: usize = rope
-            .line(line)
-            .chars()
-            .take_while(|ch| matches!(ch, ' ' | '\t'))
-            .count();
-        let byte_offset = rope.line_to_byte(line) + indent;
-        let pane = self.active_editor_pane();
-        self.run_command(Command::FocusEditor);
-        self.dispatch_editor(EditorAction::GotoByteOffset { pane, byte_offset });
+        self.dispatch_kernel(KernelAction::JumpToLine(line));
         true
     }
 }

@@ -6,9 +6,10 @@
 
 use super::searcher::{SearchConfig, StreamSearcher};
 use super::task::SearchTask;
+use super::walk::walk_workspace;
 use crate::core::Service;
 use crate::kernel::services::ports::search::{FileMatches, GlobalSearchMessage, Match};
-use ignore::{WalkBuilder, WalkState};
+use ignore::WalkState;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -114,13 +115,7 @@ fn search_dir_parallel(
     let files_with_matches = Arc::new(AtomicUsize::new(0));
     let total_matches = Arc::new(AtomicUsize::new(0));
 
-    // 不读任何 git 相关的 ignore 文件（git 子系统已移除）；仅隐藏 dotfile。
-    let walker = WalkBuilder::new(root)
-        .hidden(true)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .build_parallel();
+    let walker = walk_workspace(root).build_parallel();
 
     walker.run(|| {
         // 每个线程的局部状态

@@ -14,7 +14,7 @@ use crate::kernel::services::ports::{
     LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
 use crate::kernel::state::{EditorTarget, HoverPopupState};
-use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, OverlayKind};
+use crate::kernel::{Action, AppState, EditorAction, Effect, OverlayKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -593,23 +593,16 @@ impl super::super::Store {
     }
 
     pub(in crate::kernel::store) fn go_to_problem(&mut self, forward: bool) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
         let target = self.state.active_tab().and_then(|tab| {
             let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
             let problem = tab.diagnostics().next_from(cursor, forward)?;
             Some(tab.buffer.rope().char_to_byte(problem.start))
         });
-        let Some(byte_offset) = target else {
-            return DispatchResult::changed(false);
-        };
-        let focused = std::mem::replace(&mut self.state.ui.focus, FocusTarget::Editor);
-        let (moved, effects) = self
-            .state
-            .editor
-            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset });
-        DispatchResult {
-            effects,
-            state_changed: moved || focused != FocusTarget::Editor,
+        match (self.active_path(), target) {
+            (Some(path), Some(offset)) => {
+                self.jump_to(path, Some(EditorTarget::ByteOffset(offset)))
+            }
+            _ => DispatchResult::changed(false),
         }
     }
 
@@ -642,7 +635,7 @@ impl super::super::Store {
                 self.update_hover(session, |hover| hover.definition_preview = preview)
             }
             Action::LspDefinition { path, line, column } => {
-                self.open_location(path, EditorTarget::Lsp { line, column })
+                self.jump_to(path, Some(EditorTarget::Lsp { line, column }))
             }
             Action::LspReferences { mut items } => {
                 items.sort();

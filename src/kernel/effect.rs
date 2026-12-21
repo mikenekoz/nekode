@@ -33,6 +33,10 @@ pub enum Effect {
     },
     ReloadSettings,
     OpenSettings,
+    /// 列出工作区里的所有文件。
+    ListFiles {
+        root: PathBuf,
+    },
     StartGlobalSearch {
         root: PathBuf,
         pattern: String,

@@ -22,6 +22,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     workbench.frame_layout.breadcrumbs.clear();
     workbench.frame_layout.start_page.clear();
     workbench.frame_layout.dialog_buttons.clear();
+    workbench.frame_layout.command_matches.clear();
 
     let (body_area, status_area) = area.split_bottom(super::super::STATUS_HEIGHT);
 

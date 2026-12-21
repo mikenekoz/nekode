@@ -184,6 +184,7 @@ impl Workbench {
             KernelEffect::OpenSettings => self.open_settings(),
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
+            KernelEffect::ListFiles { root } => self.runtime.list_files(root),
             KernelEffect::StartGlobalSearch {
                 root,
                 pattern,

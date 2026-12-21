@@ -2,6 +2,7 @@ use super::message::AppMessage;
 use crate::kernel::editor::ReloadRequest;
 use crate::kernel::editor::TabId;
 use crate::kernel::language::LanguageId;
+use crate::kernel::services::adapters::search::list_files;
 use crate::kernel::services::ports::lsp::{char_at_position, edits_back_to_front};
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::kernel::services::ports::{
@@ -59,6 +60,13 @@ impl AsyncRuntime {
                 version,
                 patches,
             });
+        });
+    }
+
+    pub fn list_files(&self, root: PathBuf) {
+        let tx = self.tx.clone();
+        self.runtime.spawn_blocking(move || {
+            let _ = tx.send(AppMessage::FilesListed(list_files(&root)));
         });
     }
 

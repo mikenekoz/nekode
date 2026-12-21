@@ -1,21 +1,17 @@
-use crate::core::{perf, text_input, Command};
+use crate::core::{perf, Command};
 use crate::kernel::editor::DiskState;
 use crate::kernel::language::{
     adapter::{adapter_for_tab, SyntaxFacts},
     CompletionNormalizationSnapshot, LanguageId, LanguageRuntimeContext,
 };
-use crate::kernel::services::ports::lsp::char_at_position;
-use crate::kernel::services::ports::{LspCompletionTriggerContext, LspPosition};
-use std::path::{Path, PathBuf};
+use crate::kernel::services::ports::LspCompletionTriggerContext;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::palette;
-use super::state::{
-    CommandLineState, CompletionRequestContext, EditorTarget, InputDialogState, Notice,
-    PendingAction, PendingEditorNavigation,
-};
+use super::state::{CompletionRequestContext, InputDialogState, Notice, PendingAction};
 use super::{Action, AppState, EditorAction, Effect, FocusTarget, InputDialogKind, OverlayKind};
 
+mod command_line;
 mod completion;
 mod confirm_dialog;
 mod context_menu;
@@ -25,14 +21,13 @@ mod explorer_command;
 mod input_dialog;
 pub(crate) mod intel;
 mod lsp_command;
-mod search;
-mod search_command;
+mod navigation;
+mod overlay;
 mod unsaved;
 mod util;
 
 use intel::completion::{language_runtime_context, should_close_completion_on_editor_action};
 pub use intel::completion_rank::CompletionRanker;
-use util::find_open_tab;
 
 /// 临时提示在状态栏上停留多久。
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
@@ -194,57 +189,6 @@ impl Store {
         self.show_known_problems(&path);
         self.schedule_lsp_requests_for_opened_file(pane, &path, &mut result.effects);
         result
-    }
-
-    /// 切到这个文件的某个位置；还没打开就先加载，内容到了再跳。
-    fn open_location(&mut self, path: PathBuf, target: EditorTarget) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
-        let focus_changed = self.state.ui.focus != FocusTarget::Editor;
-        self.state.ui.focus = FocusTarget::Editor;
-
-        let Some((pane, index)) = find_open_tab(&self.state.editor, pane, &path) else {
-            self.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-                pane,
-                path: path.clone(),
-                target,
-            });
-            return DispatchResult {
-                effects: vec![Effect::LoadFile(path)],
-                state_changed: true,
-            };
-        };
-
-        let mut result: DispatchResult = self
-            .state
-            .editor
-            .dispatch_action(EditorAction::SetActiveTab { pane, index })
-            .into();
-        let (changed, effects) = self.goto(pane, &path, target);
-        result.state_changed |= changed || focus_changed;
-        result.effects.extend(effects);
-        result
-    }
-
-    /// 把当前标签页（就是 `path`）的光标移到目标处。
-    fn goto(&mut self, pane: usize, path: &Path, target: EditorTarget) -> (bool, Vec<Effect>) {
-        let byte_offset = match target {
-            EditorTarget::ByteOffset(offset) => offset,
-            EditorTarget::Lsp { line, column } => {
-                let encoding = self.state.lsp_position_encoding(path);
-                let position = LspPosition {
-                    line,
-                    character: column,
-                };
-                let tab = self.state.editor.pane(pane).and_then(|p| p.active_tab());
-                tab.map_or(0, |tab| {
-                    let rope = tab.buffer.rope();
-                    rope.char_to_byte(char_at_position(rope, position, encoding))
-                })
-            }
-        };
-        self.state
-            .editor
-            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset })
     }
 
     /// 关闭浮层，焦点回到编辑区。
@@ -496,10 +440,18 @@ impl Store {
             | action @ Action::ExplorerPathCreated { .. }
             | action @ Action::ExplorerPathDeleted { .. }
             | action @ Action::ExplorerPathRenamed { .. } => self.reduce_explorer_action(action),
-            action @ Action::SearchAppend(_)
-            | action @ Action::SearchBackspace
-            | action @ Action::SearchStarted { .. }
-            | action @ Action::SearchMessage(_) => self.reduce_search_action(action),
+            Action::OverlayInput(text) => self.edit_overlay_query(|query| query.push_str(&text)),
+            Action::FilesListed(files) => {
+                self.state.file_finder.set_files(files);
+                DispatchResult::changed(true)
+            }
+            Action::JumpToLine(line) => self.jump_to_line(line, None),
+            Action::SearchStarted { search_id } => {
+                DispatchResult::changed(self.state.search.set_active_search_id(search_id))
+            }
+            Action::SearchMessage(msg) => {
+                DispatchResult::changed(self.state.search.apply_message(msg))
+            }
             Action::ListClickRow { kind, row } => {
                 DispatchResult::changed(self.state.overlay_list_mut(kind).click_row(row))
             }
@@ -559,12 +511,15 @@ impl Store {
             }
             Action::CommandLineAppend(ch) => {
                 let line = &mut self.state.ui.command_line;
-                if !line.active {
-                    return DispatchResult::changed(false);
+                let active = line.active;
+                if active {
+                    line.insert(ch);
                 }
-                text_input::insert(&mut line.input, &mut line.cursor, ch);
-                line.selected = 0;
-                DispatchResult::changed(true)
+                DispatchResult::changed(active)
+            }
+            Action::CommandLineChoose(index) => {
+                self.state.ui.command_line.selected = index;
+                self.run_command_line()
             }
             Action::SetHoveredTab { pane, index } => {
                 let prev = self.state.ui.hovered_tab;
@@ -590,16 +545,6 @@ impl Store {
         }
     }
 
-    /// 关掉命令行，焦点回到编辑区。
-    fn close_command_line(&mut self) -> bool {
-        let was_active = self.state.ui.command_line.active;
-        self.state.ui.command_line.reset();
-        if self.state.ui.focus == FocusTarget::CommandLine {
-            self.state.ui.focus = FocusTarget::Editor;
-        }
-        was_active
-    }
-
     /// 从最上层开始，一次 Esc 只收起一样东西；都没有就什么也不做。
     fn escape(&mut self) -> DispatchResult {
         if self.close_command_line() || self.close_overlay() {
@@ -623,31 +568,6 @@ impl Store {
             _ => return DispatchResult::changed(false),
         };
         self.state.editor.apply_command(pane, command).into()
-    }
-
-    /// 执行选中的候选；没有候选时把输入当作命令名。
-    fn confirm_command_line(&mut self) -> DispatchResult {
-        let line = &self.state.ui.command_line;
-        if !line.active {
-            return DispatchResult::changed(false);
-        }
-        let input = line.input.trim().to_string();
-        let matches = palette::match_items(&input);
-        let command = matches
-            .get(line.selected)
-            .or(matches.last())
-            .map(|item| item.command.clone())
-            .or_else(|| (!input.is_empty()).then(|| Command::from_name(&input)))
-            .filter(|command| !matches!(command, Command::Custom(_)));
-        self.close_command_line();
-
-        let mut result = match command {
-            Some(command) => self.dispatch_command(command),
-            None if input.is_empty() => DispatchResult::changed(true),
-            None => self.show_notice(format!("No such command: {input}")),
-        };
-        result.state_changed = true;
-        result
     }
 
     fn dispatch_command(&mut self, command: Command) -> DispatchResult {
@@ -697,31 +617,22 @@ impl Store {
             Command::NextProblem => self.go_to_problem(true),
             Command::PrevProblem => self.go_to_problem(false),
             Command::CloseOverlay => DispatchResult::changed(self.close_overlay()),
-            Command::OpenCommandLine => {
-                self.state.ui.command_line = CommandLineState {
-                    active: true,
-                    ..Default::default()
-                };
-                self.state.ui.focus = FocusTarget::CommandLine;
-                DispatchResult::changed(true)
+            Command::SaveAndQuit => {
+                let quit = Some(Box::new(PendingAction::Quit));
+                self.save_tabs(self.unsaved_tabs(|_| true), false, quit)
             }
-            Command::CommandLineClose => DispatchResult::changed(self.close_command_line()),
-            Command::CommandLineBackspace => {
-                let line = &mut self.state.ui.command_line;
-                if !line.active {
-                    return DispatchResult::changed(false);
-                }
-                if text_input::backspace(&mut line.input, &mut line.cursor) {
-                    line.selected = 0;
-                } else {
-                    // 空行退格关闭命令行（vim 习惯）。
-                    self.close_command_line();
-                }
-                DispatchResult::changed(true)
+            Command::OpenFile => self.find_file(),
+            Command::JumpBack => self.step_jump(true),
+            Command::JumpForward => self.step_jump(false),
+            Command::GoToLine { line, column } => {
+                self.jump_to_line(line.saturating_sub(1), column.map(|c| c.saturating_sub(1)))
             }
-            Command::CommandLineMoveUp => self.move_command_line_selection(-1),
-            Command::CommandLineMoveDown => self.move_command_line_selection(1),
-            Command::CommandLineConfirm => self.confirm_command_line(),
+            cmd @ (Command::OpenCommandLine
+            | Command::CommandLineClose
+            | Command::CommandLineBackspace
+            | Command::CommandLineMoveUp
+            | Command::CommandLineMoveDown
+            | Command::CommandLineConfirm) => self.reduce_command_line(cmd),
             cmd @ (Command::ExplorerUp
             | Command::ExplorerDown
             | Command::ExplorerActivate
@@ -735,7 +646,7 @@ impl Store {
             | Command::ExplorerCut
             | Command::ExplorerCopy
             | Command::ExplorerPaste) => self.reduce_explorer_command(cmd),
-            cmd @ (Command::GlobalSearchStart
+            cmd @ (Command::OverlayBackspace
             | Command::SearchResultsMoveUp
             | Command::SearchResultsMoveDown
             | Command::SearchResultsScrollUp
@@ -757,17 +668,6 @@ impl Store {
             | Command::LspCodeAction) => self.reduce_lsp_command(cmd),
             cmd => self.reduce_editor_command(cmd),
         }
-    }
-
-    /// 候选有几条由渲染时的匹配结果决定，这里只保证不低于 0。
-    fn move_command_line_selection(&mut self, delta: isize) -> DispatchResult {
-        let line = &mut self.state.ui.command_line;
-        let next = line.selected.saturating_add_signed(delta);
-        let changed = line.active && next != line.selected;
-        if changed {
-            line.selected = next;
-        }
-        DispatchResult::changed(changed)
     }
 }
 

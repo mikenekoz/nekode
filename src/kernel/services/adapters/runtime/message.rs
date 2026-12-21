@@ -13,6 +13,8 @@ pub enum AppMessage {
         path: PathBuf,
         error: String,
     },
+    /// 工作区里的所有文件，相对根目录，用 `/` 分隔。
+    FilesListed(Vec<String>),
     FileLoaded {
         path: PathBuf,
         content: String,

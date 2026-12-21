@@ -71,7 +71,7 @@ impl Workbench {
         match target {
             MouseTarget::Dialog => self.handle_dialog_mouse(event),
             MouseTarget::ContextMenu => self.handle_context_menu_mouse(ui_out),
-            MouseTarget::CommandLine => EventResult::Ignored,
+            MouseTarget::CommandLine => self.handle_command_line_mouse(event),
             MouseTarget::Overlay => self.handle_overlay_mouse(event),
             MouseTarget::SidebarSplitter => self.handle_sidebar_split_mouse(event),
             MouseTarget::Outline => self.handle_outline_mouse(event),
@@ -120,6 +120,29 @@ impl Workbench {
             }
             _ => EventResult::Ignored,
         }
+    }
+
+    /// 点候选就执行它，点别处收起命令行，滚轮上下选。
+    fn handle_command_line_mouse(&mut self, event: &MouseEvent) -> EventResult {
+        let at = Pos::new(event.column, event.row);
+        let mut matches = self.frame_layout.command_matches.iter();
+        let clicked = matches.find(|(area, _)| area.contains(at));
+        match (event.kind, clicked) {
+            (MouseEventKind::Down(MouseButton::Left), Some(&(_, index))) => {
+                self.dispatch_kernel(KernelAction::CommandLineChoose(index));
+            }
+            (MouseEventKind::Down(_), None) => {
+                self.run_command(Command::CommandLineClose);
+            }
+            (MouseEventKind::ScrollUp, _) => {
+                self.run_command(Command::CommandLineMoveUp);
+            }
+            (MouseEventKind::ScrollDown, _) => {
+                self.run_command(Command::CommandLineMoveDown);
+            }
+            _ => return EventResult::Ignored,
+        }
+        EventResult::Consumed
     }
 
     fn handle_context_menu_mouse(&mut self, ui_out: &UiRuntimeOutput) -> EventResult {

@@ -9,6 +9,33 @@ use super::DispatchResult;
 const SCROLL_ROWS: isize = 3;
 
 impl super::Store {
+    /// 打开「快速打开」，并重新列出工作区里的文件。
+    pub(super) fn find_file(&mut self) -> DispatchResult {
+        self.state.file_finder.start();
+        self.open_overlay(OverlayKind::Files);
+        DispatchResult {
+            effects: vec![Effect::ListFiles {
+                root: self.state.workspace_root.clone(),
+            }],
+            state_changed: true,
+        }
+    }
+
+    /// 改动浮层的输入框，列表随之更新。只有搜索和快速打开有输入框。
+    pub(super) fn edit_overlay_query(&mut self, edit: impl FnOnce(&mut String)) -> DispatchResult {
+        match self.state.ui.overlay.active {
+            Some(OverlayKind::Search) => {
+                edit(&mut self.state.search.query);
+                self.start_global_search()
+            }
+            Some(OverlayKind::Files) => {
+                self.state.file_finder.edit_query(edit);
+                DispatchResult::changed(true)
+            }
+            _ => DispatchResult::changed(false),
+        }
+    }
+
     /// 浮层列表的命令。命令名里的 `SearchResults` 是历史叫法，对所有浮层都生效。
     pub(super) fn reduce_search_command(&mut self, command: Command) -> DispatchResult {
         let kind = match self.state.ui.overlay.active {
@@ -26,10 +53,11 @@ impl super::Store {
                 kind == OverlayKind::Search && self.state.search.toggle_selected_file()
             }
             Command::SearchResultsOpenSelected => return self.open_selected(kind),
-            Command::GlobalSearchStart if kind == OverlayKind::Search => {
-                return self.start_global_search()
+            Command::OverlayBackspace => {
+                return self.edit_overlay_query(|query| {
+                    query.pop();
+                })
             }
-            Command::GlobalSearchStart => false,
             _ => unreachable!("non-search command passed to reduce_search_command"),
         };
         DispatchResult::changed(changed)
@@ -37,7 +65,7 @@ impl super::Store {
 
     fn start_global_search(&mut self) -> DispatchResult {
         if !self.state.search.begin_search() {
-            return DispatchResult::changed(false);
+            return DispatchResult::changed(true);
         }
         DispatchResult {
             effects: vec![Effect::StartGlobalSearch {
@@ -55,6 +83,7 @@ impl super::Store {
         let target = match kind {
             OverlayKind::CodeActions => return self.apply_selected_code_action(),
             OverlayKind::Search => self.selected_search_target(),
+            OverlayKind::Files => return self.open_found_file(),
             OverlayKind::Problems => self.state.problems.selected().map(|item| {
                 let (line, column) = (item.range.start_line, item.range.start_col);
                 (item.path.clone(), EditorTarget::Lsp { line, column })
@@ -69,9 +98,23 @@ impl super::Store {
             }),
         };
         match target {
-            Some((path, target)) => self.open_location(path, target),
+            Some((path, target)) => self.jump_to(path, Some(target)),
             None => DispatchResult::changed(false),
         }
+    }
+
+    fn open_found_file(&mut self) -> DispatchResult {
+        let finder = &self.state.file_finder;
+        let Some(file) = finder.list.selected() else {
+            return DispatchResult::changed(false);
+        };
+        let path = self.state.workspace_root.join(&file.path);
+        let target = finder.position().map(|(line, column)| EditorTarget::Line {
+            line: line.saturating_sub(1),
+            column: column.map(|column| column.saturating_sub(1)),
+        });
+        self.close_overlay();
+        self.jump_to(path, target)
     }
 
     /// 选中文件标题时跳到它的第一处匹配。
@@ -112,3 +155,7 @@ impl super::Store {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/kernel/store/overlay.rs"]
+mod tests;

@@ -40,6 +40,8 @@ pub enum Action {
     InputDialogAccept,
     InputDialogCancel,
     CommandLineAppend(char),
+    /// 点了命令行的第几条候选。
+    CommandLineChoose(usize),
     SidebarSetWidth {
         width: u16,
     },
@@ -79,8 +81,12 @@ pub enum Action {
         kind: OverlayKind,
         height: usize,
     },
-    SearchAppend(char),
-    SearchBackspace,
+    /// 往浮层的输入框里输入文字。
+    OverlayInput(String),
+    /// 工作区里的文件列好了，最近打开的在前。
+    FilesListed(Vec<String>),
+    /// 跳到当前文件的某一行，从 0 数起。
+    JumpToLine(usize),
     SearchStarted {
         search_id: u64,
     },

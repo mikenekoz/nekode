@@ -2,6 +2,7 @@ use super::Workbench;
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
+use crate::ui::core::style::Style as UiStyle;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -16,6 +17,32 @@ mod overlay;
 mod sidebar;
 mod start_page;
 mod status;
+
+/// 把 `text` 按匹配位置切成几段，匹配上的用 `matched` 样式。
+/// `positions` 是字节位置，从 `offset` 处数起，落在 `text` 外面的不管。
+fn highlight_matches<'a>(
+    text: &'a str,
+    offset: usize,
+    positions: &[usize],
+    base: UiStyle,
+    matched: UiStyle,
+) -> Vec<(&'a str, UiStyle)> {
+    let is_match = |at: usize| positions.binary_search(&(offset + at)).is_ok();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, _) in text.char_indices().skip(1) {
+        if is_match(at) != is_match(start) {
+            parts.push((start, at));
+            start = at;
+        }
+    }
+    parts.push((start, text.len()));
+    let styled = |(start, end)| {
+        let style = if is_match(start) { matched } else { base };
+        (&text[start..end], style)
+    };
+    parts.into_iter().map(styled).collect()
+}
 
 pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area: Rect) {
     layout::render(workbench, backend, area);

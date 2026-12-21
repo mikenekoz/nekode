@@ -66,11 +66,21 @@ pub enum Command {
 
     // ==================== 文件操作 ====================
     Save,
+    SaveAndQuit,
     OpenFile,
     CloseTab,
     NextTab,
     PrevTab,
     ReloadFromDisk,
+
+    // ==================== 跳转 ====================
+    JumpBack,
+    JumpForward,
+    /// 从 1 数起。
+    GoToLine {
+        line: usize,
+        column: Option<usize>,
+    },
 
     // ==================== Explorer（侧边栏） ====================
     ExplorerUp,
@@ -116,9 +126,6 @@ pub enum Command {
     EditorSearchBarReplaceCurrent,
     EditorSearchBarReplaceAll,
 
-    // ==================== Global Search（居中浮层 Search） ====================
-    GlobalSearchStart,
-
     // ==================== Search Results（居中浮层） ====================
     SearchResultsMoveUp,
     SearchResultsMoveDown,
@@ -126,6 +133,7 @@ pub enum Command {
     SearchResultsScrollDown,
     SearchResultsToggleExpand,
     SearchResultsOpenSelected,
+    OverlayBackspace,
 
     // ==================== LSP ====================
     LspHover,
@@ -222,11 +230,14 @@ impl Command {
             "pageUp" => Command::PageUp,
             "pageDown" => Command::PageDown,
             "save" => Command::Save,
+            "saveAndQuit" => Command::SaveAndQuit,
             "openFile" => Command::OpenFile,
             "closeTab" => Command::CloseTab,
             "nextTab" => Command::NextTab,
             "prevTab" => Command::PrevTab,
             "reloadFromDisk" => Command::ReloadFromDisk,
+            "jumpBack" => Command::JumpBack,
+            "jumpForward" => Command::JumpForward,
             "explorerUp" => Command::ExplorerUp,
             "explorerDown" => Command::ExplorerDown,
             "explorerActivate" => Command::ExplorerActivate,
@@ -263,13 +274,13 @@ impl Command {
             "editorSearchBarDeleteForward" => Command::EditorSearchBarDeleteForward,
             "editorSearchBarReplaceCurrent" => Command::EditorSearchBarReplaceCurrent,
             "editorSearchBarReplaceAll" => Command::EditorSearchBarReplaceAll,
-            "globalSearchStart" => Command::GlobalSearchStart,
             "searchResultsMoveUp" => Command::SearchResultsMoveUp,
             "searchResultsMoveDown" => Command::SearchResultsMoveDown,
             "searchResultsScrollUp" => Command::SearchResultsScrollUp,
             "searchResultsScrollDown" => Command::SearchResultsScrollDown,
             "searchResultsToggleExpand" => Command::SearchResultsToggleExpand,
             "searchResultsOpenSelected" => Command::SearchResultsOpenSelected,
+            "overlayBackspace" => Command::OverlayBackspace,
             "lspHover" => Command::LspHover,
             "lspDefinition" => Command::LspDefinition,
             "lspCompletion" => Command::LspCompletion,

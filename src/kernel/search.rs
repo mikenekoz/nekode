@@ -36,12 +36,9 @@ pub struct SearchState {
 }
 
 impl SearchState {
+    /// 清空上次的结果。没有输入时返回 `false`，不用搜索。
     pub fn begin_search(&mut self) -> bool {
-        if self.query.is_empty() {
-            return false;
-        }
-
-        self.searching = true;
+        self.searching = !self.query.is_empty();
         self.active_search_id = None;
         self.files_searched = 0;
         self.files_with_matches = 0;
@@ -50,8 +47,7 @@ impl SearchState {
         self.files.clear();
         self.list.clear();
         self.last_error = None;
-
-        true
+        self.searching
     }
 
     pub fn set_active_search_id(&mut self, search_id: u64) -> bool {
@@ -60,16 +56,6 @@ impl SearchState {
         }
         self.active_search_id = Some(search_id);
         true
-    }
-
-    pub fn append_query_char(&mut self, ch: char) -> bool {
-        // 搜索框无文本光标，编辑恒在末尾，等价 push/pop。
-        self.query.push(ch);
-        true
-    }
-
-    pub fn backspace_query(&mut self) -> bool {
-        self.query.pop().is_some()
     }
 
     pub fn apply_message(&mut self, msg: GlobalSearchMessage) -> bool {
