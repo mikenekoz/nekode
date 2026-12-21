@@ -115,7 +115,8 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + y` / `Ctrl + Shift + z` | Redo |
 | `Ctrl + k` | Delete to end of line |
 | `Ctrl + Shift + k` | Delete line |
-| `Tab` / `Shift + Tab` | Indent; in a snippet, jump to the next / previous placeholder |
+| `Tab` | Insert one indent level; in a snippet, jump to the next placeholder |
+| `Shift + Tab` | In a snippet, jump to the previous placeholder |
 
 **Cursor & Selection**
 
@@ -196,7 +197,7 @@ Signature help and Format Document / Selection have no default key; run them fro
 
 ### Command Line
 
-`F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Type to fuzzy-filter commands, use `↑` / `↓` to choose, `Enter` to run, and `Esc` to close.
+`F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Type to filter commands by name, use `↑` / `↓` to choose, `Enter` to run, and `Esc` to close.
 
 Available commands include: view toggles and focus, Explorer new / delete / cut / copy / paste, every LSP action (including signature help and Format Document / Selection), fold / unfold, multi-cursor actions, diagnostics, reloading settings (`Settings: Reload`), opening the settings file, reloading the current file from disk (`File: Reload from Disk`), restarting the editor (`App: Hard Reload`), and quit.
 
