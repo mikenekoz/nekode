@@ -19,6 +19,7 @@
 - [安装](#安装)
 - [操作指南](#操作指南)
   - [常用快捷键 (Keybindings)](#常用快捷键-keybindings)
+  - [命令行](#命令行)
   - [鼠标操作](#鼠标操作)
 - [核心功能](#核心功能)
 - [配置](#配置)
@@ -80,96 +81,208 @@ zcode
 
 ### 常用快捷键 (Keybindings)
 
-默认键位映射如下：
+以下是默认键位，均可在 `setting.json` 中修改（见[键位配置](#键位配置)）。
 
-* **通用**:
-  
-  * `Ctrl + q`: 退出编辑器
-  * `Ctrl + s`: 保存当前文件
-  * `Ctrl + ,`: 打开设置 (Settings)
-  * `Ctrl + b`: 切换侧边栏显示
+**通用**
 
-* **编辑器**:
-  
-  * `Ctrl + f`: 打开文件内搜索
-  * `Ctrl + h`: 打开替换
-  * `F3` / `Ctrl + g`: 查找下一个
-  * `Shift + F3` / `Ctrl + Shift + g`: 查找上一个
-  * `Ctrl + \`: 垂直拆分编辑器 (Split Vertical)
-  * `Ctrl + Shift + \`: 关闭拆分的编辑器
-  * `Ctrl + Shift + e`: 聚焦文件资源管理器
-  * `Ctrl + Shift + f`: 聚焦全局搜索面板
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + q` | 退出编辑器 |
+| `Ctrl + s` | 保存当前文件 |
+| `F1` / `Ctrl + Shift + p` | 打开命令行（见[命令行](#命令行)） |
+| `Ctrl + ,` | 打开设置文件 `setting.json` |
+| `Ctrl + b` | 显示 / 隐藏侧边栏 |
+| `Ctrl + Shift + e` | 聚焦文件资源管理器 |
+| `Ctrl + Shift + f` | 打开全局搜索浮层 |
+| `Ctrl + j` | 打开诊断（Problems）浮层 |
+| `Esc` | 关闭当前浮层 / 搜索栏 / 补全等 |
 
-* **标签页**:
-  
-  * `Ctrl + w`: 关闭当前标签页
-  * `Ctrl + Tab`: 切换到下一个标签页
-  * `Ctrl + Shift + Tab`: 切换到上一个标签页
+**标签页**
 
-* **光标与选区**:
-  
-  * `Ctrl + a`: 全选
-  * `Ctrl + c` / `x` / `v`: 复制 / 剪切 / 粘贴
-  * `Ctrl + z`: 撤销
-  * `Ctrl + y`: 重做
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + w` | 关闭当前标签页 |
+| `Ctrl + Tab` | 切换到下一个标签页 |
+| `Ctrl + Shift + Tab` | 切换到上一个标签页 |
 
-* **LSP（当对应语言服务可用时）**:
-  
-  * `F2`: 悬停提示 (Hover)
-  * `F12`: 跳转定义 (Go to Definition)
-  * `Shift + F12`: 查找引用 (Find References)
-  * `Alt + Enter`: Code Action
-  * `Ctrl + Space`: 自动补全 (Completion)
-  * `Ctrl + Shift + r`: 重命名 (Rename)
+**编辑**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + a` | 全选 |
+| `Ctrl + c` / `x` / `v` | 复制 / 剪切 / 粘贴 |
+| `Ctrl + z` | 撤销 |
+| `Ctrl + y` / `Ctrl + Shift + z` | 重做 |
+| `Ctrl + k` | 删除到行尾 |
+| `Ctrl + Shift + k` | 删除整行 |
+| `Tab` / `Shift + Tab` | 插入缩进；在代码片段中跳到下一个 / 上一个占位符 |
+
+**光标与选区**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + ←` / `→` | 按单词移动 |
+| `Ctrl + Home` / `End` | 跳到文件开头 / 结尾 |
+| `Shift + 方向键` / `Home` / `End` | 扩展选区 |
+| `Ctrl + Shift + ←` / `→` | 按单词扩展选区 |
+| `PageUp` / `PageDown` | 翻页 |
+
+**多光标**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + d` | 在下一个相同内容处添加光标 |
+| `Ctrl + Shift + l` | 在所有相同内容处添加光标 |
+| `Ctrl + Alt + ↑` / `↓` | 在上一行 / 下一行添加光标 |
+| `Alt + 鼠标左键` | 在点击位置添加光标 |
+
+**查找与替换**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + f` | 打开文件内查找 |
+| `Ctrl + h` | 打开替换 |
+| `F3` / `Ctrl + g` | 查找下一个 |
+| `Shift + F3` / `Ctrl + Shift + g` | 查找上一个 |
+
+搜索栏打开时：
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Enter` / `Shift + Enter` | 下一个 / 上一个匹配 |
+| `Tab` | 在查找框和替换框之间切换 |
+| `Ctrl + Enter` | 替换当前匹配 |
+| `Ctrl + Shift + Enter` | 全部替换 |
+| `Alt + c` | 切换大小写敏感 |
+| `Alt + x` | 切换正则表达式 |
+| `Alt + r` | 切换替换模式 |
+
+**LSP（当对应语言服务可用时）**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `F2` | 悬停提示 (Hover) |
+| `F12` | 跳转定义 (Go to Definition) |
+| `Shift + F12` | 查找引用 (Find References) |
+| `Alt + Enter` | Code Action |
+| `Ctrl + Space` / `Ctrl + .` | 自动补全 (Completion) |
+| `Ctrl + Shift + r` | 重命名 (Rename) |
+| `Ctrl + Shift + o` | 当前文件符号 (Document Symbols) |
+| `Ctrl + t` | 工作区符号 (Workspace Symbols) |
+| `Ctrl + Shift + [` / `]` | 折叠 / 展开代码块（折叠范围由 LSP 提供） |
+
+签名帮助、格式化文档 / 选区没有默认快捷键，可以通过[命令行](#命令行)执行。
+
+**文件资源管理器（聚焦时）**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `↑` / `↓` | 移动选中项 |
+| `Enter` / `→` | 打开文件 / 展开文件夹 |
+| `←` | 折叠文件夹 |
+| `a` | 新建文件 |
+| `Shift + a` | 新建文件夹 |
+| `d` | 删除 |
+
+**浮层列表（全局搜索、诊断、引用、符号等）**
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `↑` / `↓` | 移动选中项 |
+| `Enter` | 打开选中项 |
+| `Space` | 展开 / 折叠分组 |
+| `PageUp` / `PageDown` | 翻页 |
+| `Esc` | 关闭浮层 |
+
+### 命令行
+
+按 `F1` 或 `Ctrl + Shift + p` 会在底部打开一个 vim 风格的 `:` 命令行。输入关键字即可模糊匹配命令，用 `↑` / `↓` 选择，`Enter` 执行，`Esc` 关闭。
+
+可用命令包括：视图切换与聚焦、资源管理器的新建 / 删除 / 剪切 / 复制 / 粘贴、所有 LSP 操作（含签名帮助、格式化文档 / 选区）、折叠 / 展开、多光标操作、打开诊断、重新加载设置（`Settings: Reload`）、打开设置文件、从磁盘重新加载当前文件（`File: Reload from Disk`）、硬重启编辑器（`App: Hard Reload`）以及退出。
 
 ### 鼠标操作
 
-`zcode` 对鼠标操作有完善的支持：
-
-* **文件导航**: 在左侧资源管理器中，点击文件夹可展开/折叠，双击文件可打开。
-* **标签页管理**: 
-  * **左键点击**: 切换标签页。
-  * **中键点击**: 关闭标签页。
-  * **点击 'x'**: 关闭标签页。
-* **分屏调整**: 拖动编辑器之间的分割线可调整分屏大小。
-* **光标定位**: 在编辑器区域点击可直接移动光标。
+* **文件资源管理器**：
+  * 单击选中，双击打开文件或展开 / 折叠文件夹。
+  * 右键菜单：新建文件 / 文件夹、剪切、复制、粘贴、重命名、删除、复制路径、复制相对路径。
+  * 把文件或文件夹拖到另一个文件夹上即可移动；拖到编辑区则打开该文件。
+* **标签页**：
+  * 左键点击切换，中键点击或点击 `x` 关闭（有未保存修改时会弹出确认）。
+  * 拖动标签页可以调整顺序。
+  * 右键菜单：关闭、关闭其他、关闭右侧、全部关闭。
+* **编辑区**：
+  * 单击定位光标，双击选中单词，三击选中整行，按住拖动选择文本。
+  * `Alt + 单击` 添加一个光标。
+  * 滚轮滚动（支持横向滚动），也可以拖动滚动条。
+  * 鼠标停在符号上片刻会显示 LSP 悬停提示。
+  * 右键菜单：剪切、复制、粘贴、全选、跳转定义、查找引用、重命名、格式化文档、Code Action。
+  * 在 Markdown 文件中点击任务列表的复选框（`- [ ]`）可以直接勾选或取消。
 
 ## 核心功能
 
-* **现代化 TUI 编辑器**: 基于 `ratatui` 和 `crossterm` 构建，支持侧边栏、底部面板、多标签页与分屏编辑。
-* **多语言语法高亮**: 基于 tree-sitter，为 Rust/Go/Python/JavaScript/TypeScript（含 JSX/TSX）、Java、C、C++ 提供语法高亮兜底。
-* **多语言 LSP 支持（可选）**: 为 Rust/Go/Python/JS/TS、Java、C、C++ 提供诊断、悬停、补全、跳转定义等功能。
-  * monorepo 友好：按语言“就近 marker”识别 root，并按 (language, root) 启动/复用 server。
+* **现代化 TUI 编辑器**：基于 `ratatui` 和 `crossterm` 构建，界面由常驻的文件资源管理器、多标签页编辑区、状态栏、底部 `:` 命令行和居中浮层（telescope 风格）组成。
+* **多语言语法高亮**：主要基于 tree-sitter，支持 Rust、Go、Python、JavaScript、TypeScript（含 JSX/TSX）、Java、C、C++（含 CUDA `.cu`/`.cuh`）、JSON、YAML、TOML、HTML（含内嵌 CSS/JS）、XML、CSS、SQL、Bash。另有括号配对高亮和缩进引导线。
+* **Markdown 所见即所得**：非光标所在行按渲染效果显示（隐藏标记符号、应用格式），光标所在行显示源码，文件内容始终是原始 Markdown。
+* **多语言 LSP 支持（可选）**：为 Rust、Go、Python、JS/TS、Java、C、C++ 提供诊断、悬停、补全（含代码片段）、签名帮助、跳转定义、查找引用、重命名、Code Action、格式化、文档 / 工作区符号、Inlay Hints 和代码折叠。
+  * monorepo 友好：按语言“就近 marker”识别 root，并按 (language, root) 启动 / 复用 server。
   * server 自动发现：优先使用项目内 `node_modules/.bin` 与 Python 虚拟环境（如果存在）。
-* **强大的搜索**: 内置基于 `ripgrep` 的高性能全局搜索和文件内实时搜索。
-* **键位映射**: 支持灵活的键位绑定配置 (Keybindings)，用户可自定义快捷键。
-* **剪贴板集成**: 与系统剪贴板无缝互通。
-* **主题编辑器**: 内置可视化主题编辑器，用于自定义语法高亮配色。通过命令面板打开（`Ctrl + Shift + p` > "Open Theme Editor"）。
-  * **色彩选择器**: 色相条（竖条）+ 饱和度/亮度色谱面板，点击或拖拽选色，右侧代码预览实时更新。
-  * **自动保存**: 颜色修改会自动保存到 `setting.json`（300ms 防抖），无需手动保存。
-  * **键盘操作**: `Tab` 切换焦点（Token 列表 / 色相条 / SL 面板）。方向键调节数值（`Shift` 加大步进）。`l` 切换预览语言。`Ctrl + r` 重置当前 Token 为默认颜色。`Esc` 关闭。
-  * **鼠标操作**: 点击或拖拽色相条改变色相；点击或拖拽 SL 面板改变饱和度/亮度；点击 Token 列表选择要编辑的语法元素。
+  * 补全排序会记住你常选的条目，保存在 `completion_rank.json`。
+* **搜索**：全局搜索使用 ripgrep 同款的 `ignore` / `regex` crate 多线程遍历工作区，跳过隐藏文件，结果按文件分组显示在居中浮层中；文件内查找支持正则、大小写敏感和替换。
+* **多光标编辑**：支持按匹配内容、上下行或鼠标点击添加光标。
+* **统一硬 Tab 缩进**：Tab 键、换行自动缩进、括号展开都使用 `\t`，避免 tab / 空格混用；C/C++/CUDA 一级缩进为两个 Tab，其他语言为一个 Tab。`tab_size` 只决定 Tab 的显示宽度。
+* **文件监听**：文件被外部修改时，没有未保存修改的标签页会自动重新加载；有未保存修改的标签页会标记为冲突，不会被覆盖；文件被删除时也会标记出来。也可以通过命令行手动从磁盘重新加载。
+* **键位映射**：所有快捷键都可以在 `setting.json` 中按上下文重新绑定或解绑。
+* **剪贴板集成**：与系统剪贴板互通；系统剪贴板不可用时（例如通过 SSH 使用），复制会自动退回到 OSC 52。
+* **设置热重载**：修改并保存 `setting.json` 后会自动生效，无需重启。
 
 ## 配置
 
 配置文件位置：
 
-* Linux: `~/.cache/.zcode/setting.json`
+* Linux: `~/.cache/.zcode/setting.json`（如果设置了 `$XDG_CACHE_HOME`，则为 `$XDG_CACHE_HOME/.zcode/setting.json`）
 * macOS: `~/Library/Caches/.zcode/setting.json`
 
-### 编辑器配置
+首次启动时会自动生成默认配置。按 `Ctrl + ,` 可以直接在编辑器里打开它，保存后自动生效。
 
-你可以在 `setting.json` 里控制是否显示缩进引导线：
+### 编辑器配置
 
 ```json
 {
   "editor": {
-    "show_indent_guides": true
+    "tab_size": 4,
+    "show_line_numbers": true,
+    "auto_indent": true,
+    "show_indent_guides": true,
+    "scroll_lines": 1
   }
 }
 ```
 
-设置为 `false` 即可关闭。也兼容 `showIndentGuides` 写法。
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `tab_size` | `4` | Tab 字符的显示宽度（缩进本身始终使用硬 Tab） |
+| `show_line_numbers` | `true` | 是否显示行号 |
+| `auto_indent` | `true` | 换行时是否自动缩进 |
+| `show_indent_guides` | `true` | 是否显示缩进引导线（也兼容 `showIndentGuides` 写法） |
+| `scroll_lines` | `1` | 每次滚轮滚动的行数 |
+
+### 键位配置
+
+在 `keybindings` 数组中添加规则即可覆盖默认键位：
+
+```json
+{
+  "keybindings": [
+    { "key": "ctrl+p", "command": "openCommandLine" },
+    { "key": "ctrl+shift+d", "command": "deleteLine", "context": "editor" },
+    { "key": "ctrl+j", "command": "" }
+  ]
+}
+```
+
+* `key`：修饰键用 `+` 连接，支持 `ctrl`、`shift`、`alt`，以及 `enter`、`tab`、`esc`、`space`、`f1`–`f12`、方向键、`pageup` / `pagedown` 等。
+* `command`：命令名（例如 `save`、`find`、`toggleSidebar`、`lspDefinition`），完整列表见 `src/core/command.rs`。留空表示解绑该按键。
+* `context`（可选，默认 `global`）：`global`、`editor`、`searchbar`、`explorer`、`commandline`、`overlay`。
 
 ### LSP 配置
 
@@ -195,6 +308,8 @@ zcode
   }
 }
 ```
+
+可用的 server 名称：`rust-analyzer`、`gopls`、`pyright`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
 
 对 Go 而言，如果 `gopls` 安装在 `~/go/bin`，建议像上面一样显式配置绝对路径。
 
@@ -267,6 +382,23 @@ macOS默认终端有极小概率出现不响应鼠标的情况，这个是终端
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
+```
+
+### 代码结构
+
+```
+src/
+├── core/          输入事件、Command 定义、唤醒管道
+├── models/        纯数据模型：文本缓冲区（ropey）、光标 / 选区、撤销历史、文件树
+├── kernel/        不依赖 UI 的核心：State → Action → Reducer → Effect
+│   ├── store/     dispatch 入口与各类 reducer
+│   ├── editor/    编辑状态、语法高亮、括号配对、视口
+│   ├── language/  按语言的适配器（补全策略、编辑行为、LSP 启动）
+│   └── services/  ports（接口）与 adapters（LSP、搜索、文件监听、剪贴板、配置、键位）
+├── ui/            UI 基础层（布局、绘制、主题）与 ratatui / 测试后端
+├── views/         编辑区渲染、点击定位、Markdown 渲染、资源管理器
+├── app/workbench/ 连接 kernel 与界面：输入和鼠标分发、渲染、定时任务
+└── bin/           ui_bench（性能测试）、zcode_lsp_stub（集成测试用的模拟 LSP）
 ```
 
 ## License

@@ -19,6 +19,7 @@
 - [Install](#install)
 - [Usage Guide](#usage-guide)
   - [Keybindings](#keybindings)
+  - [Command Line](#command-line)
   - [Mouse Support](#mouse-support)
 - [Core Features](#core-features)
 - [Configuration](#configuration)
@@ -80,96 +81,208 @@ If you use `./install.sh --user`, make sure `~/.local/bin` is in your `PATH`.
 
 ### Keybindings
 
-Default key mappings are as follows:
+These are the defaults. Every binding can be changed in `setting.json` (see [Keybinding configuration](#keybinding-configuration)).
 
-* **General**:
-  
-  * `Ctrl + q`: Quit editor
-  * `Ctrl + s`: Save current file
-  * `Ctrl + ,`: Open Settings
-  * `Ctrl + b`: Toggle Sidebar visibility
+**General**
 
-* **Editor**:
-  
-  * `Ctrl + f`: Open Find in file
-  * `Ctrl + h`: Open Replace
-  * `F3` / `Ctrl + g`: Find Next
-  * `Shift + F3` / `Ctrl + Shift + g`: Find Previous
-  * `Ctrl + \`: Split Editor Vertically
-  * `Ctrl + Shift + \`: Close Split
-  * `Ctrl + Shift + e`: Focus Explorer
-  * `Ctrl + Shift + f`: Focus Global Search
+| Key | Action |
+| --- | --- |
+| `Ctrl + q` | Quit |
+| `Ctrl + s` | Save current file |
+| `F1` / `Ctrl + Shift + p` | Open the command line (see [Command Line](#command-line)) |
+| `Ctrl + ,` | Open `setting.json` |
+| `Ctrl + b` | Toggle sidebar |
+| `Ctrl + Shift + e` | Focus Explorer |
+| `Ctrl + Shift + f` | Open the global search overlay |
+| `Ctrl + j` | Open the diagnostics (Problems) overlay |
+| `Esc` | Close the current overlay / search bar / completion, etc. |
 
-* **Tabs**:
-  
-  * `Ctrl + w`: Close current tab
-  * `Ctrl + Tab`: Switch to next tab
-  * `Ctrl + Shift + Tab`: Switch to previous tab
+**Tabs**
 
-* **Cursor & Selection**:
-  
-  * `Ctrl + a`: Select All
-  * `Ctrl + c` / `x` / `v`: Copy / Cut / Paste
-  * `Ctrl + z`: Undo
-  * `Ctrl + y`: Redo
+| Key | Action |
+| --- | --- |
+| `Ctrl + w` | Close current tab |
+| `Ctrl + Tab` | Next tab |
+| `Ctrl + Shift + Tab` | Previous tab |
 
-* **LSP** (when a language server is available):
-  
-  * `F2`: Hover
-  * `F12`: Go to Definition
-  * `Shift + F12`: Find References
-  * `Alt + Enter`: Code Action
-  * `Ctrl + Space`: Completion
-  * `Ctrl + Shift + r`: Rename
+**Editing**
+
+| Key | Action |
+| --- | --- |
+| `Ctrl + a` | Select all |
+| `Ctrl + c` / `x` / `v` | Copy / Cut / Paste |
+| `Ctrl + z` | Undo |
+| `Ctrl + y` / `Ctrl + Shift + z` | Redo |
+| `Ctrl + k` | Delete to end of line |
+| `Ctrl + Shift + k` | Delete line |
+| `Tab` / `Shift + Tab` | Indent; in a snippet, jump to the next / previous placeholder |
+
+**Cursor & Selection**
+
+| Key | Action |
+| --- | --- |
+| `Ctrl + ←` / `→` | Move by word |
+| `Ctrl + Home` / `End` | Go to start / end of file |
+| `Shift + Arrows` / `Home` / `End` | Extend selection |
+| `Ctrl + Shift + ←` / `→` | Extend selection by word |
+| `PageUp` / `PageDown` | Page up / down |
+
+**Multiple Cursors**
+
+| Key | Action |
+| --- | --- |
+| `Ctrl + d` | Add cursor at next match |
+| `Ctrl + Shift + l` | Add cursors at all matches |
+| `Ctrl + Alt + ↑` / `↓` | Add cursor above / below |
+| `Alt + Left Click` | Add cursor at the clicked position |
+
+**Find & Replace**
+
+| Key | Action |
+| --- | --- |
+| `Ctrl + f` | Find in file |
+| `Ctrl + h` | Replace |
+| `F3` / `Ctrl + g` | Find next |
+| `Shift + F3` / `Ctrl + Shift + g` | Find previous |
+
+While the search bar is open:
+
+| Key | Action |
+| --- | --- |
+| `Enter` / `Shift + Enter` | Next / previous match |
+| `Tab` | Switch between the find and replace fields |
+| `Ctrl + Enter` | Replace current match |
+| `Ctrl + Shift + Enter` | Replace all |
+| `Alt + c` | Toggle case sensitivity |
+| `Alt + x` | Toggle regex |
+| `Alt + r` | Toggle replace mode |
+
+**LSP** (when a language server is available)
+
+| Key | Action |
+| --- | --- |
+| `F2` | Hover |
+| `F12` | Go to Definition |
+| `Shift + F12` | Find References |
+| `Alt + Enter` | Code Action |
+| `Ctrl + Space` / `Ctrl + .` | Completion |
+| `Ctrl + Shift + r` | Rename |
+| `Ctrl + Shift + o` | Document Symbols |
+| `Ctrl + t` | Workspace Symbols |
+| `Ctrl + Shift + [` / `]` | Fold / unfold (folding ranges come from the language server) |
+
+Signature help and Format Document / Selection have no default key; run them from the [command line](#command-line).
+
+**Explorer** (when focused)
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move selection |
+| `Enter` / `→` | Open file / expand folder |
+| `←` | Collapse folder |
+| `a` | New file |
+| `Shift + a` | New folder |
+| `d` | Delete |
+
+**Overlay lists** (global search, diagnostics, references, symbols, etc.)
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move selection |
+| `Enter` | Open selected item |
+| `Space` | Expand / collapse group |
+| `PageUp` / `PageDown` | Page up / down |
+| `Esc` | Close overlay |
+
+### Command Line
+
+`F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Type to fuzzy-filter commands, use `↑` / `↓` to choose, `Enter` to run, and `Esc` to close.
+
+Available commands include: view toggles and focus, Explorer new / delete / cut / copy / paste, every LSP action (including signature help and Format Document / Selection), fold / unfold, multi-cursor actions, diagnostics, reloading settings (`Settings: Reload`), opening the settings file, reloading the current file from disk (`File: Reload from Disk`), restarting the editor (`App: Hard Reload`), and quit.
 
 ### Mouse Support
 
-`zcode` has comprehensive mouse support:
-
-* **Navigation**: Click folders in the Explorer to expand/collapse, double-click files to open.
-* **Tab Management**:
-  * **Left Click**: Switch tab.
-  * **Middle Click**: Close tab.
-  * **Click 'x'**: Close tab.
-* **Splits**: Drag the divider between editors to resize splits.
-* **Cursor**: Click anywhere in the editor to move the cursor.
+* **Explorer**:
+  * Single-click selects; double-click opens a file or expands / collapses a folder.
+  * Right-click menu: New File / New Folder, Cut, Copy, Paste, Rename, Delete, Copy Path, Copy Relative Path.
+  * Drag a file or folder onto another folder to move it; drag it onto the editor area to open it.
+* **Tabs**:
+  * Left-click switches tabs; middle-click or clicking `x` closes a tab (you are asked to confirm if it has unsaved changes).
+  * Drag tabs to reorder them.
+  * Right-click menu: Close, Close Others, Close to the Right, Close All.
+* **Editor**:
+  * Click to place the cursor, double-click to select a word, triple-click to select a line, drag to select text.
+  * `Alt + Click` adds a cursor.
+  * Scroll with the wheel (horizontal scrolling is supported), or drag the scrollbar.
+  * Resting the mouse on a symbol shows the LSP hover.
+  * Right-click menu: Cut, Copy, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
+  * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
 
 ## Core Features
 
-* **Fast TUI editor**: Built on `ratatui` and `crossterm`, featuring a Sidebar, Bottom Panel, Tabs, and split panes.
-* **Multi-language syntax highlighting**: Tree-sitter highlight for Rust/Go/Python/JavaScript/TypeScript (incl. JSX/TSX), Java, C, and C++.
-* **Multi-language LSP support** (optional): Diagnostics, hover, completion, go-to-definition, etc, for Rust/Go/Python/JS/TS, Java, C, and C++.
+* **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a persistent Explorer, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
+* **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
+* **WYSIWYG Markdown**: Lines without the cursor are shown rendered (markers hidden, formatting applied); the cursor line shows the source. The file itself always stays plain Markdown.
+* **Multi-language LSP support** (optional): Diagnostics, hover, completion (with snippets), signature help, go-to-definition, references, rename, code actions, formatting, document / workspace symbols, inlay hints, and code folding for Rust, Go, Python, JS/TS, Java, C, and C++.
   * Monorepo-friendly: LSP root is detected per language by searching the nearest marker file (then spawns per-(language,root)).
   * Server discovery: prefers project-local `node_modules/.bin` and Python virtualenvs when available.
-* **Search**: Built-in `ripgrep`-based engine for high-performance global search and real-time in-file finding.
-* **Key Mapping**: Flexible keybinding configuration support.
-* **Clipboard Integration**: Seamless system clipboard support.
-* **Theme Editor**: Built-in visual theme editor for customizing syntax highlighting colors. Open via Command Palette (`Ctrl + Shift + p` > "Open Theme Editor").
-  * **Color Picker**: Hue Bar (vertical strip) + Saturation/Lightness palette. Click or drag to pick colors; the code preview updates in real time.
-  * **Auto-save**: Color changes are automatically saved to `setting.json` (debounced 300ms). No manual save needed.
-  * **Keyboard**: `Tab` to cycle focus (Token List / Hue Bar / SL Palette). Arrow keys to adjust values (`Shift` for larger steps). `l` to switch preview language. `Ctrl + r` to reset the selected token to its default color. `Esc` to close.
-  * **Mouse**: Click or drag on the Hue Bar to change hue. Click or drag on the SL Palette to change saturation/lightness. Click a token in the list to select it.
+  * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
+* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, and shows results grouped by file in a centered overlay. In-file find supports regex, case sensitivity, and replace.
+* **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
+* **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
+* **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting and are not overwritten. Deleted files are marked too. You can also reload from disk manually from the command line.
+* **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
+* **Clipboard integration**: Uses the system clipboard; if it is unavailable (for example over SSH), copying falls back to OSC 52.
+* **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.
 
 ## Configuration
 
 Settings are stored in:
 
-* Linux: `~/.cache/.zcode/setting.json`
+* Linux: `~/.cache/.zcode/setting.json` (or `$XDG_CACHE_HOME/.zcode/setting.json` if `$XDG_CACHE_HOME` is set)
 * macOS: `~/Library/Caches/.zcode/setting.json`
 
-### Editor configuration
+A default file is created on first launch. Press `Ctrl + ,` to open it in the editor; changes apply when you save.
 
-You can toggle indent guides in `setting.json`:
+### Editor configuration
 
 ```json
 {
   "editor": {
-    "show_indent_guides": true
+    "tab_size": 4,
+    "show_line_numbers": true,
+    "auto_indent": true,
+    "show_indent_guides": true,
+    "scroll_lines": 1
   }
 }
 ```
 
-Set it to `false` to disable indent guides. `showIndentGuides` is also accepted.
+| Option | Default | Description |
+| --- | --- | --- |
+| `tab_size` | `4` | Display width of a tab character (indentation always uses hard tabs) |
+| `show_line_numbers` | `true` | Show line numbers |
+| `auto_indent` | `true` | Auto-indent on newline |
+| `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
+| `scroll_lines` | `1` | Lines scrolled per mouse-wheel step |
+
+### Keybinding configuration
+
+Add rules to the `keybindings` array to override the defaults:
+
+```json
+{
+  "keybindings": [
+    { "key": "ctrl+p", "command": "openCommandLine" },
+    { "key": "ctrl+shift+d", "command": "deleteLine", "context": "editor" },
+    { "key": "ctrl+j", "command": "" }
+  ]
+}
+```
+
+* `key`: modifiers joined with `+`. Supported modifiers are `ctrl`, `shift`, and `alt`; keys include `enter`, `tab`, `esc`, `space`, `f1`–`f12`, the arrow keys, `pageup` / `pagedown`, and so on.
+* `command`: a command name (e.g. `save`, `find`, `toggleSidebar`, `lspDefinition`). See `src/core/command.rs` for the full list. An empty string unbinds the key.
+* `context` (optional, defaults to `global`): `global`, `editor`, `searchbar`, `explorer`, `commandline`, or `overlay`.
 
 ### LSP configuration
 
@@ -195,6 +308,8 @@ You can override per-language LSP server command/args and optional initialize op
   }
 }
 ```
+
+Server names: `rust-analyzer`, `gopls`, `pyright`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
 
 For Go, if `gopls` is installed under `~/go/bin`, prefer setting an absolute command path as above.
 
@@ -267,6 +382,23 @@ On macOS Terminal.app, there is a very small chance that mouse input stops worki
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
+```
+
+### Code layout
+
+```
+src/
+├── core/          Input events, Command definitions, wakeup pipe
+├── models/        Plain data: text buffer (ropey), cursors / selections, undo history, file tree
+├── kernel/        UI-independent core: State → Action → Reducer → Effect
+│   ├── store/     Dispatch entry point and reducers
+│   ├── editor/    Editor state, syntax highlighting, bracket matching, viewport
+│   ├── language/  Per-language adapters (completion policy, editing behavior, LSP launch)
+│   └── services/  ports (interfaces) and adapters (LSP, search, file watching, clipboard, settings, keybindings)
+├── ui/            UI foundation (layout, painting, theme) with ratatui and test backends
+├── views/         Editor rendering, hit testing, Markdown rendering, Explorer
+├── app/workbench/ Glue between kernel and UI: input / mouse routing, rendering, ticks
+└── bin/           ui_bench (performance bench), zcode_lsp_stub (fake LSP for integration tests)
 ```
 
 ## License
