@@ -18,6 +18,7 @@ use crate::models::EditOp;
 use ropey::Rope;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 use tree_sitter::{InputEdit, Language as TsLanguage, Node, Parser, Point, Tree};
 use unicode_xid::UnicodeXID;
@@ -730,6 +731,37 @@ fn project_abs_spans_to_lines(
     per_line
 }
 
+/// 先根遍历与 `bytes` 有重叠的节点，`visit` 返回要不要进它的子节点。
+/// 用游标直接跳到范围内的第一个子节点，不逐个看前面的，大文件里也只花可见范围的时间。
+fn visit_nodes<'a>(
+    tree: &'a Tree,
+    bytes: Range<usize>,
+    mut visit: impl FnMut(Node<'a>, usize) -> bool,
+) {
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    loop {
+        let node = cursor.node();
+        let is_past_end = node.start_byte() >= bytes.end;
+        let is_inside = !is_past_end && node.end_byte() > bytes.start;
+        if is_inside
+            && visit(node, depth)
+            && cursor.goto_first_child_for_byte(bytes.start).is_some()
+        {
+            depth += 1;
+            continue;
+        }
+        let mut has_next = !is_past_end && cursor.goto_next_sibling();
+        while !has_next {
+            if !cursor.goto_parent() {
+                return;
+            }
+            depth -= 1;
+            has_next = cursor.goto_next_sibling();
+        }
+    }
+}
+
 fn collect_highlights(
     language: LanguageId,
     tree: &Tree,
@@ -737,38 +769,19 @@ fn collect_highlights(
     start_byte: usize,
     end_byte: usize,
 ) -> Vec<AbsHighlightSpan> {
-    let root = tree.root_node();
-    let mut stack = vec![(root, 0usize)];
     let mut spans = Vec::new();
-
-    while let Some((node, depth)) = stack.pop() {
-        let node_start = node.start_byte();
-        let node_end = node.end_byte();
-
-        if node_end <= start_byte || node_start >= end_byte {
-            continue;
-        }
-
-        if let Some(kind) = classify_node(language, node, rope) {
-            spans.push(AbsHighlightSpan {
-                start: node_start,
-                end: node_end,
-                kind,
-                depth,
-            });
-
-            if kind.is_leaf() {
-                continue;
-            }
-        }
-
-        let child_count = node.child_count();
-        for i in (0..child_count).rev() {
-            if let Some(child) = node.child(i) {
-                stack.push((child, depth.saturating_add(1)));
-            }
-        }
-    }
+    visit_nodes(tree, start_byte..end_byte, |node, depth| {
+        let Some(kind) = classify_node(language, node, rope) else {
+            return true;
+        };
+        spans.push(AbsHighlightSpan {
+            start: node.start_byte(),
+            end: node.end_byte(),
+            kind,
+            depth,
+        });
+        !kind.is_leaf()
+    });
 
     let mut normalized = normalize_overlapping_highlight_spans(spans, start_byte, end_byte);
     let supplemental = match language {
@@ -793,42 +806,16 @@ fn collect_html_embedded_spans(
     start_byte: usize,
     end_byte: usize,
 ) -> Vec<AbsHighlightSpan> {
-    let root = tree.root_node();
-    let mut stack = vec![root];
     let mut spans = Vec::new();
-
-    while let Some(node) = stack.pop() {
-        let node_start = node.start_byte();
-        let node_end = node.end_byte();
-        if node_end <= start_byte || node_start >= end_byte {
-            continue;
-        }
-
-        let embedded_language = match node.kind() {
-            "script_element" => Some(LanguageId::JavaScript),
-            "style_element" => Some(LanguageId::Css),
-            _ => None,
+    visit_nodes(tree, start_byte..end_byte, |node, _| {
+        let language = match node.kind() {
+            "script_element" => LanguageId::JavaScript,
+            "style_element" => LanguageId::Css,
+            _ => return true,
         };
-        if let Some(embedded_language) = embedded_language {
-            collect_html_raw_text_spans(
-                node,
-                embedded_language,
-                rope,
-                start_byte,
-                end_byte,
-                &mut spans,
-            );
-            continue;
-        }
-
-        let child_count = node.child_count();
-        for i in (0..child_count).rev() {
-            if let Some(child) = node.child(i) {
-                stack.push(child);
-            }
-        }
-    }
-
+        collect_html_raw_text_spans(node, language, rope, start_byte, end_byte, &mut spans);
+        false
+    });
     spans
 }
 
