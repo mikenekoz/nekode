@@ -7,7 +7,7 @@
 //! 前面不会再有别的应答，不支持的查询也不必等超时。
 
 use super::terminal_guard::KeyboardProtocol;
-use crate::ui::core::color_support::{Rgb, TerminalPalette};
+use crate::core::color::{Rgb, TerminalPalette};
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 

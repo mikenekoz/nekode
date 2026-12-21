@@ -4,7 +4,6 @@ pub mod clipboard;
 pub mod file_watcher;
 pub mod keybinding;
 pub mod lsp;
-pub mod perf;
 pub mod recent_files;
 pub mod runtime;
 pub mod search;

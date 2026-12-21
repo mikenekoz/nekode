@@ -1,11 +1,11 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
-use super::super::state::IdleHoverTarget;
+use super::super::state::{EditorScrollbarDragState, IdleHoverTarget};
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, TabId};
-use crate::kernel::services::adapters::perf;
 use crate::kernel::{Action as KernelAction, EditorAction, PendingAction};
 use crate::models::Granularity;
 use crate::ui::core::geom::Pos;
@@ -13,7 +13,7 @@ use crate::ui::core::input::{DragPayload, UiEvent};
 use crate::ui::core::runtime::UiRuntimeOutput;
 use crate::ui::core::tree::NodeKind;
 use crate::views::editor::coord;
-use crate::views::editor::markdown::MarkdownDocument;
+use crate::views::markdown::MarkdownDocument;
 use crate::views::{
     compute_editor_pane_layout, hit_test_editor_mouse, hit_test_editor_mouse_drag,
     hit_test_editor_tab, hit_test_editor_vertical_scrollbar, hit_test_search_bar,
@@ -34,7 +34,7 @@ impl Workbench {
             return EventResult::Ignored;
         };
 
-        let active_md_tab_id = self.ensure_markdown_view_for_active_tab(pane);
+        let active_md_tab_id = self.refresh_active_markdown();
         let Some(pane_state) = self.store.state().editor.pane(pane) else {
             return EventResult::Ignored;
         };
@@ -137,10 +137,7 @@ impl Workbench {
                                 let thumb_top = metrics.thumb_area.y.saturating_sub(track_top);
                                 let grab_offset = row.saturating_sub(thumb_top);
                                 self.interaction.editor_scrollbar_drag =
-                                    Some(super::super::EditorScrollbarDragState {
-                                        pane,
-                                        grab_offset,
-                                    });
+                                    Some(EditorScrollbarDragState { pane, grab_offset });
                             }
                             EditorVerticalScrollbarHitResult::Track { row } => {
                                 let grab_offset = metrics.thumb_area.h.saturating_sub(1) / 2;
@@ -149,10 +146,7 @@ impl Workbench {
                                     metrics.line_offset_for_pointer_row(pointer_row, grab_offset);
                                 let _ = self.scroll_editor_to_line_offset(pane, target_offset);
                                 self.interaction.editor_scrollbar_drag =
-                                    Some(super::super::EditorScrollbarDragState {
-                                        pane,
-                                        grab_offset,
-                                    });
+                                    Some(EditorScrollbarDragState { pane, grab_offset });
                             }
                         }
 
@@ -168,8 +162,9 @@ impl Workbench {
                         );
                         if let Some(&row) = visible.get(y as usize) {
                             let col = {
-                                let md = active_md_tab_id
-                                    .and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
+                                let md = active_md_tab_id.and_then(|tab_id| {
+                                    self.render_cache.markdown_docs.get(&tab_id)
+                                });
                                 coord::resolve_source_col(tab, md, row, x, tab_size)
                             };
                             if let Some(col) = col {
@@ -191,8 +186,9 @@ impl Workbench {
 
                                 if granularity == Granularity::Char {
                                     let toggle = {
-                                        let md = active_md_tab_id
-                                            .and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
+                                        let md = active_md_tab_id.and_then(|tab_id| {
+                                            self.render_cache.markdown_docs.get(&tab_id)
+                                        });
                                         md.and_then(|doc| {
                                             markdown_task_toggle_edit(tab, doc, row, col)
                                         })
@@ -325,8 +321,9 @@ impl Workbench {
                             let col = if hit.past_right {
                                 tab.buffer.line_grapheme_len(row)
                             } else {
-                                let md = active_md_tab_id
-                                    .and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
+                                let md = active_md_tab_id.and_then(|tab_id| {
+                                    self.render_cache.markdown_docs.get(&tab_id)
+                                });
                                 match coord::resolve_source_col(tab, md, row, hit.x, tab_size) {
                                     Some(c) => c,
                                     None => return EventResult::Consumed,
@@ -492,7 +489,7 @@ impl Workbench {
                         }
                         NodeKind::EditorArea { pane } => {
                             if let Some((x, y)) = hit_test_editor_mouse(&layout, pos.x, pos.y) {
-                                let md_tab_id = self.ensure_markdown_view_for_active_tab(pane);
+                                let md_tab_id = self.refresh_active_markdown();
                                 if let Some(tab) = self
                                     .store
                                     .state()
@@ -507,7 +504,7 @@ impl Workbench {
                                     if let Some(&row) = visible.get(y as usize) {
                                         let col = {
                                             let md = md_tab_id.and_then(|tab_id| {
-                                                self.markdown_doc_for_tab(tab_id)
+                                                self.render_cache.markdown_docs.get(&tab_id)
                                             });
                                             coord::resolve_source_col(tab, md, row, x, tab_size)
                                         };

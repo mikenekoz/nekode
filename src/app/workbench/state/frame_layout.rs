@@ -9,6 +9,9 @@ use crate::core::Command;
 use crate::ui::core::geom::Rect;
 use std::path::PathBuf;
 
+/// 数字键 1–9 直接打开，所以最多列 9 个。
+pub(in crate::app::workbench) const MAX_RECENT: usize = 9;
+
 /// 启动页上一行点下去做什么。
 #[derive(Debug, Clone)]
 pub(in crate::app::workbench) enum StartAction {

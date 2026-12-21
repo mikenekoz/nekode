@@ -3,10 +3,10 @@
 use crate::core::event::InputEvent;
 use crate::core::wakeup::WakeupSender;
 use crate::core::Command;
+use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
-use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, RecentFiles};
 use crate::kernel::services::adapters::{
     ClipboardService, FileWatcherService, GlobalSearchService, KeybindingService, LspService,
@@ -20,10 +20,9 @@ use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
 use crate::tui::window::Progress;
 use crate::ui::backend::Backend;
-use crate::ui::core::color_support::{
-    detect_terminal_color_support, TerminalColors, TerminalPalette,
-};
+use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColors};
 use crate::ui::core::geom::Rect;
+use crate::views::markdown::MarkdownDocument;
 use crate::views::ExplorerView;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -89,18 +88,6 @@ struct DefinitionJumpHighlight {
     started_at: Instant,
 }
 
-fn env_truthy(key: &str) -> bool {
-    matches!(
-        std::env::var(key)
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("1") | Some("true") | Some("yes") | Some("on")
-    )
-}
-
 /// 当前活动标签页。只借用 `store`，调用方可以同时改 `Workbench` 的其他字段。
 fn active_tab(store: &Store) -> Option<&EditorTabState> {
     let state = store.state();
@@ -111,11 +98,11 @@ fn active_tab(store: &Store) -> Option<&EditorTabState> {
 }
 
 fn settings_enabled() -> bool {
-    !cfg!(test) && !env_truthy("ZCODE_DISABLE_SETTINGS")
+    !cfg!(test) && !env::flag("ZCODE_DISABLE_SETTINGS")
 }
 
 fn lsp_enabled() -> bool {
-    if env_truthy("ZCODE_DISABLE_LSP") {
+    if env::flag("ZCODE_DISABLE_LSP") {
         return false;
     }
 
@@ -145,12 +132,6 @@ fn lsp_command_override() -> Option<(String, Vec<String>)> {
         .map(|s| s.to_string())
         .collect::<Vec<_>>();
     Some((command, args))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct EditorScrollbarDragState {
-    pane: usize,
-    grab_offset: u16,
 }
 
 /// 正在后台跑的一次搜索。
@@ -264,7 +245,7 @@ impl Workbench {
 
         let terminal_colors = TerminalColors {
             support: detect_terminal_color_support(),
-            palette: TerminalPalette::default(),
+            palette: Default::default(),
         };
 
         let mut kernel_services = KernelServiceHost::new();
@@ -612,51 +593,20 @@ impl Workbench {
         self.store.state().ui.editor_layout.active_pane
     }
 
-    fn ensure_markdown_view_for_tab(
-        &mut self,
-        tab_id: TabId,
-        is_markdown: bool,
-        rope: &ropey::Rope,
-        edit_version: u64,
-    ) {
-        if !is_markdown {
-            self.render_cache.markdown_views.remove(&tab_id);
-            return;
+    /// 活动标签页是 Markdown 时，保证解析结果是最新的，返回标签页编号。
+    fn refresh_active_markdown(&mut self) -> Option<TabId> {
+        let tab = active_tab(&self.store).filter(|tab| tab.is_markdown())?;
+        let docs = &mut self.render_cache.markdown_docs;
+        if docs.get(&tab.id).map(MarkdownDocument::version) != Some(tab.edit_version) {
+            let doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version);
+            docs.insert(tab.id, doc);
         }
-
-        let view = self
-            .render_cache
-            .markdown_views
-            .entry(tab_id)
-            .or_insert_with(|| crate::views::editor::markdown_cache::MarkdownViewState::new(rope));
-        view.ensure_current(rope, edit_version);
+        Some(tab.id)
     }
 
-    fn ensure_markdown_view_for_active_tab(&mut self, pane: usize) -> Option<TabId> {
-        let (tab_id, edit_version, rope) = {
-            let tab = self.store.state().editor.pane(pane)?.active_tab()?;
-            if !tab.is_markdown() {
-                self.render_cache.markdown_views.remove(&tab.id);
-                return None;
-            }
-            (tab.id, tab.edit_version, tab.buffer.rope().clone())
-        };
-        self.ensure_markdown_view_for_tab(tab_id, true, &rope, edit_version);
-        Some(tab_id)
-    }
-
-    fn markdown_doc_for_tab(
-        &self,
-        tab_id: TabId,
-    ) -> Option<&crate::views::editor::markdown::MarkdownDocument> {
-        self.render_cache
-            .markdown_views
-            .get(&tab_id)
-            .map(|view| view.doc())
-    }
-
-    fn sync_markdown_views(&mut self) {
-        if self.render_cache.markdown_views.is_empty() {
+    /// 丢掉已关闭标签页的 Markdown 解析结果。
+    fn forget_closed_markdown(&mut self) {
+        if self.render_cache.markdown_docs.is_empty() {
             return;
         }
 
@@ -667,7 +617,7 @@ impl Workbench {
             }
         }
         self.render_cache
-            .markdown_views
+            .markdown_docs
             .retain(|tab_id, _| open.contains(tab_id));
     }
 }

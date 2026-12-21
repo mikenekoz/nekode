@@ -1,6 +1,6 @@
 //! 没有打开任何文件时的启动页：最近文件与常用操作。
 
-use super::super::state::StartAction;
+use super::super::state::{StartAction, MAX_RECENT};
 use super::super::Workbench;
 use crate::core::text_window::keep_tail;
 use crate::core::Command;
@@ -22,9 +22,6 @@ const ACTIONS: [(&str, Command); 5] = [
     ("Settings", Command::OpenSettings),
     ("New file", Command::ExplorerNewFile),
 ];
-
-/// 数字键 1–9 直接打开，所以最多列 9 个。
-pub(in crate::app::workbench) const MAX_RECENT: usize = 9;
 
 const ACTIONS_WIDTH: u16 = 32;
 const RECENT_WIDTH: u16 = 44;

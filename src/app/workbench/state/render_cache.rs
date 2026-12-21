@@ -2,7 +2,7 @@
 
 use crate::kernel::editor::TabId;
 use crate::kernel::OverlayKind;
-use crate::views::editor::markdown_cache::MarkdownViewState;
+use crate::views::markdown::MarkdownDocument;
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
@@ -10,7 +10,7 @@ pub(in crate::app::workbench) struct RenderCache {
     pub(in crate::app::workbench) editor_size: Measured<(u16, u16)>,
     pub(in crate::app::workbench) explorer_height: Measured<u16>,
     pub(in crate::app::workbench) overlay_height: Measured<(OverlayKind, u16)>,
-    pub(in crate::app::workbench) markdown_views: FxHashMap<TabId, MarkdownViewState>,
+    pub(in crate::app::workbench) markdown_docs: FxHashMap<TabId, MarkdownDocument>,
 }
 
 /// 绘制时才知道的尺寸。画完一帧再告诉内核，且只在变化时告诉一次。

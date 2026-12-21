@@ -1,5 +1,4 @@
-use super::super::render::MAX_RECENT;
-use super::super::state::StartAction;
+use super::super::state::{StartAction, MAX_RECENT};
 use super::super::{util, Workbench};
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};

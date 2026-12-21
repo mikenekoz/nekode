@@ -3,8 +3,8 @@ use super::super::Workbench;
 use super::dialogs::{
     input_dialog_cursor, render_confirm_dialog, render_context_menu, render_input_dialog,
 };
+use crate::core::perf;
 use crate::kernel::editor::TabId;
-use crate::kernel::services::adapters::perf;
 use crate::kernel::FocusTarget;
 use crate::models::NodeId;
 use crate::ui::backend::Backend;

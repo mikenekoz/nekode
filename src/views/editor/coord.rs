@@ -5,7 +5,7 @@
 
 use crate::kernel::editor::{EditorTabState, EditorViewportState};
 use crate::models::{slice_to_cow, TextBuffer};
-use crate::views::editor::markdown::{self, MarkdownDocument};
+use crate::views::markdown::{self, MarkdownDocument};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

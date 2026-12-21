@@ -4,9 +4,7 @@ use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style;
 use crate::ui::core::theme::Theme;
-use crate::views::editor::markdown::{
-    self, MarkdownDocument, MdBlockKind, MdRenderedLine, MdSpanKind,
-};
+use crate::views::markdown::{self, MarkdownDocument, MdBlockKind, MdRenderedLine, MdSpanKind};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -332,7 +330,7 @@ pub fn render_markdown(markdown: &str, width: u16, max_lines: usize) -> Vec<DocL
     }
 
     let rope = ropey::Rope::from_str(markdown);
-    let md = MarkdownDocument::new(&rope);
+    let md = MarkdownDocument::new(&rope, 0);
     let mut total = rope.len_lines().max(1);
     if markdown.ends_with('\n') {
         total = total.saturating_sub(1);

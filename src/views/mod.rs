@@ -4,10 +4,12 @@
 //! - ExplorerView: 文件浏览器
 //! - Editor: 纯渲染/命中测试
 //! - doc: 文档/帮助渲染
+//! - markdown: Markdown 所见即所得的解析与渲染
 
 pub mod doc;
 pub mod editor;
 pub mod explorer;
+pub mod markdown;
 mod severity;
 
 pub use editor::{

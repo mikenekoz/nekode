@@ -1,19 +1,10 @@
+use crate::core::color::TerminalPalette;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalColorSupport {
     TrueColor,
     Ansi256,
     Ansi16,
-}
-
-pub type Rgb = (u8, u8, u8);
-
-/// 终端当前的配色；没有回答的项为 `None`。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TerminalPalette {
-    pub foreground: Option<Rgb>,
-    pub background: Option<Rgb>,
-    /// 0–7 是常规色，8–15 是对应的亮色。
-    pub ansi: [Option<Rgb>; 16],
 }
 
 /// 派生主题所需的终端信息。

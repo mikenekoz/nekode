@@ -11,8 +11,9 @@ mod sql;
 mod util;
 
 pub(crate) use self::util::{is_comment_kind, is_regex_kind, is_string_kind};
+use crate::core::color::SyntaxColorGroup;
+use crate::core::perf;
 use crate::kernel::language::LanguageId;
-use crate::kernel::services::adapters::perf;
 use crate::models::EditOp;
 use ropey::Rope;
 use std::cmp::Ordering;
@@ -20,32 +21,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tree_sitter::{InputEdit, Language as TsLanguage, Node, Parser, Point, Tree};
 use unicode_xid::UnicodeXID;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum SyntaxColorGroup {
-    Comment = 0,
-    String = 1,
-    Regex = 2,
-    Keyword = 3,
-    KeywordControl = 4,
-    Type = 5,
-    Number = 6,
-    Function = 7,
-    Macro = 8,
-    Namespace = 9,
-    Variable = 10,
-    Constant = 11,
-    Attribute = 12,
-    Operator = 13,
-    Tag = 14,
-}
-
-impl SyntaxColorGroup {
-    pub const COUNT: usize = 15;
-}
-
-const _: () = assert!(SyntaxColorGroup::COUNT == 15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxMemberAccessKind {
@@ -71,8 +46,6 @@ pub enum SyntaxDirectiveContext {
         delimiter: Option<SyntaxIncludeDelimiter>,
     },
 }
-
-const _: () = assert!(SyntaxColorGroup::Tag as usize == SyntaxColorGroup::COUNT - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HighlightKind {
@@ -461,7 +434,7 @@ fn import_directive_context(rope: &Rope, char_offset: usize) -> SyntaxDirectiveC
     SyntaxDirectiveContext::None
 }
 
-pub(crate) fn compute_highlight_patches(
+pub fn compute_highlight_patches(
     language: LanguageId,
     tree: &Tree,
     rope: &Rope,

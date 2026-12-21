@@ -13,8 +13,8 @@ mod render_cache;
 mod theme;
 mod ui_display;
 
-pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction};
-pub(in crate::app::workbench) use interaction::InteractionState;
+pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
+pub(in crate::app::workbench) use interaction::{EditorScrollbarDragState, InteractionState};
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
 pub(in crate::app::workbench) use outline::OutlineState;
 pub(in crate::app::workbench) use preview::PreviewState;

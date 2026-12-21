@@ -113,7 +113,7 @@ struct TableCell {
 }
 
 impl MarkdownDocument {
-    pub fn new(rope: &ropey::Rope) -> Self {
+    pub fn new(rope: &ropey::Rope, version: u64) -> Self {
         let (block_kinds, fence_lang, fence_opening, table_lines, table_blocks) =
             classify_blocks(rope);
         Self {
@@ -122,19 +122,13 @@ impl MarkdownDocument {
             fence_opening,
             table_lines,
             table_blocks,
-            version: 0,
+            version,
         }
     }
 
-    pub fn reparse(&mut self, rope: &ropey::Rope, version: u64) {
-        let (block_kinds, fence_lang, fence_opening, table_lines, table_blocks) =
-            classify_blocks(rope);
-        self.block_kinds = block_kinds;
-        self.fence_lang = fence_lang;
-        self.fence_opening = fence_opening;
-        self.table_lines = table_lines;
-        self.table_blocks = table_blocks;
-        self.version = version;
+    /// 解析的是哪个版本的文本。
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn block_kind(&self, line: usize) -> MdBlockKind {
@@ -1389,5 +1383,5 @@ pub fn display_to_source_byte(offset_map: &[(usize, usize)], display_byte: usize
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/views/editor/markdown.rs"]
+#[path = "../../tests/unit/views/markdown.rs"]
 mod tests;

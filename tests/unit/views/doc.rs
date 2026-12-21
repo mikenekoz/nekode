@@ -5,7 +5,7 @@ use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style;
 use crate::ui::core::theme::Theme;
-use crate::views::editor::markdown::{MdRenderedLine, MdSpanKind, MdStyleSpan};
+use crate::views::markdown::{MdRenderedLine, MdSpanKind, MdStyleSpan};
 
 #[test]
 fn render_markdown_code_fence_preserves_indent_and_highlight() {

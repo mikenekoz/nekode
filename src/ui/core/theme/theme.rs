@@ -1,7 +1,5 @@
-use crate::kernel::editor::SyntaxColorGroup;
-use crate::ui::core::color_support::TerminalPalette;
+use crate::core::color::SyntaxColorGroup;
 use crate::ui::core::style::Color;
-use crate::ui::core::terminal_theme::theme_for_terminal;
 
 /// Semantic theme: render code reads these fields directly.
 #[derive(Debug, Clone)]
@@ -60,11 +58,5 @@ impl Theme {
 
     pub fn syntax_fg(&self, group: SyntaxColorGroup) -> Color {
         self.syntax_colors[group as usize]
-    }
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        theme_for_terminal(&TerminalPalette::default())
     }
 }

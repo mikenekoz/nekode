@@ -5,8 +5,11 @@
 //! - Event: 统一事件定义
 //! - Command: 命令系统
 
+pub mod color;
 pub mod command;
+pub mod env;
 pub mod event;
+pub mod perf;
 pub mod service;
 pub mod text_window;
 pub mod wakeup;

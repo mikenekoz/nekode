@@ -4,9 +4,9 @@ use super::{
     classify_lsp_edit_trigger, lsp_debounce_duration, LspDebouncePipeline, LspDebounceTrigger,
 };
 use crate::app::EventResult;
+use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::lsp_registry;
-use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::KeybindingContext;
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget, OverlayKind};
 use std::path::PathBuf;

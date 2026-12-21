@@ -16,8 +16,6 @@ mod sidebar;
 mod start_page;
 mod status;
 
-pub(super) use start_page::MAX_RECENT;
-
 pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area: Rect) {
     layout::render(workbench, backend, area);
 }

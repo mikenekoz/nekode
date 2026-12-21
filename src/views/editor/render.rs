@@ -10,6 +10,7 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Color, Mod, Style};
 use crate::ui::core::theme::Theme;
 use crate::views::doc::{self, DocLine, DocSpan, DocSpanKind};
+use crate::views::markdown::{self, MarkdownDocument};
 use crate::views::severity_color;
 use memchr::memchr;
 use std::sync::Arc;
@@ -18,7 +19,6 @@ use unicode_width::UnicodeWidthStr;
 
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
-use super::markdown::{self, MarkdownDocument};
 use super::search_bar_layout::{
     search_bar_match_info, search_bar_nav_origin, windowed_search_text, SEARCH_NAV_BUTTONS_WIDTH,
 };

@@ -1,5 +1,6 @@
 use super::super::Workbench;
-use crate::kernel::editor::{OutlineItem, OutlineKind, SyntaxColorGroup};
+use crate::core::color::SyntaxColorGroup;
+use crate::kernel::editor::{OutlineItem, OutlineKind};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};

@@ -300,7 +300,7 @@ impl EditorTabState {
         self.snippet_session = None;
     }
 
-    pub(crate) fn snippet_active_range(&self) -> Option<((usize, usize), (usize, usize))> {
+    pub fn snippet_active_range(&self) -> Option<((usize, usize), (usize, usize))> {
         let session = self.snippet_session.as_ref()?;
         let tabstop = *session.tabstops.get(session.active)?;
 
@@ -656,7 +656,7 @@ impl EditorTabState {
             .map(|row| row.as_slice())
     }
 
-    pub(crate) fn fold_marker_char(&self, line: u32) -> Option<char> {
+    pub fn fold_marker_char(&self, line: u32) -> Option<char> {
         self.folding.as_ref().and_then(|s| s.marker_char(line))
     }
 

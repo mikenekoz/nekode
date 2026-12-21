@@ -11,7 +11,7 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style as UiStyle;
 use crate::ui::core::tree::{Node, NodeKind, Sense};
 use crate::views::doc;
-use crate::views::editor::markdown::MarkdownDocument;
+use crate::views::markdown::MarkdownDocument;
 use crate::views::{
     compute_editor_pane_layout, compute_tab_row_layout, cursor_position_editor, paint_editor_pane,
     EditorPaneLayout, EditorPaneRenderOptions, TransientRowHighlight,
@@ -595,7 +595,7 @@ impl Workbench {
         if size.0 > 0 && size.1 > 0 {
             self.render_cache.editor_size.set(size);
         }
-        let md_tab_id = self.ensure_markdown_view_for_active_tab(pane);
+        let md_tab_id = self.refresh_active_markdown();
         let hovered_tab = self
             .store
             .state()
@@ -611,7 +611,8 @@ impl Workbench {
                 show_vertical_scrollbar: false,
                 transient_row_highlight: self.definition_jump_row_highlight_for_pane(pane),
             };
-            let markdown = md_tab_id.and_then(|tab_id| self.markdown_doc_for_tab(tab_id));
+            let markdown =
+                md_tab_id.and_then(|tab_id| self.render_cache.markdown_docs.get(&tab_id));
             let no_tabs = pane_state.tabs.is_empty();
             self.draw_editor_pane(backend, pane, &layout, pane_state, markdown, options);
             if let Some(row) = layout.breadcrumb_area {

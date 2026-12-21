@@ -1,6 +1,6 @@
 use super::{SearchJob, Workbench};
+use crate::core::perf;
 use crate::kernel::lsp_registry;
-use crate::kernel::services::adapters::perf;
 use crate::kernel::services::adapters::{
     ClipboardService, GlobalSearchService, LspService, SearchService,
 };
@@ -30,7 +30,7 @@ impl Workbench {
             let _scope = perf::scope("kernel.reduce");
             self.store.dispatch(action)
         };
-        self.sync_markdown_views();
+        self.forget_closed_markdown();
         self.sync_lsp();
         self.sync_file_watcher();
         {

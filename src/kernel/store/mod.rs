@@ -1,4 +1,4 @@
-use crate::core::Command;
+use crate::core::{perf, Command};
 use crate::kernel::editor::ReloadCause;
 use std::path::{Path, PathBuf};
 
@@ -408,12 +408,10 @@ impl Store {
     }
 
     pub fn dispatch(&mut self, action: Action) -> DispatchResult {
-        let _action_scope =
-            crate::kernel::services::adapters::perf::scope(perf_action_label(&action));
+        let _action_scope = perf::scope(perf_action_label(&action));
         match action {
             Action::RunCommand(cmd) => {
-                let _command_scope =
-                    crate::kernel::services::adapters::perf::scope(perf_command_label(&cmd));
+                let _command_scope = perf::scope(perf_command_label(&cmd));
                 let active_tab = self
                     .state
                     .editor

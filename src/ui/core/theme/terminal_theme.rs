@@ -3,8 +3,7 @@
 //! 文字类颜色尽量直接引用终端调色板；只有和背景对比不够时才调亮（浅色主题则调暗）。
 //! 底色由背景往前景方向掺一点得到，靠明暗分出层次。
 
-use crate::kernel::editor::SyntaxColorGroup;
-use crate::ui::core::color_support::{Rgb, TerminalPalette};
+use crate::core::color::{Rgb, SyntaxColorGroup, TerminalPalette};
 use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
 
@@ -55,6 +54,12 @@ struct Roles {
     selected_fg: Color,
     match_bg: Color,
     current_match_bg: Color,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        theme_for_terminal(&TerminalPalette::default())
+    }
 }
 
 pub fn theme_for_terminal(palette: &TerminalPalette) -> Theme {

@@ -24,9 +24,7 @@ pub use state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState, ReloadCause,
     ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
-pub(crate) use syntax::compute_highlight_patches;
-pub use syntax::{
-    highlight_snippet, HighlightKind, HighlightSpan, SyntaxColorGroup, SyntaxHighlightPatch,
-};
+pub use syntax::compute_highlight_patches;
+pub use syntax::{highlight_snippet, HighlightKind, HighlightSpan, SyntaxHighlightPatch};
 pub(crate) use viewport::clamp_and_follow;
 pub use viewport::cursor_display_x_abs;
