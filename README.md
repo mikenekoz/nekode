@@ -116,8 +116,11 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + y` / `Ctrl + Shift + z` | Redo |
 | `Ctrl + k` | Delete to end of line |
 | `Ctrl + Shift + k` | Delete line |
-| `Tab` | Insert one indent level; in a snippet, jump to the next placeholder |
-| `Shift + Tab` | In a snippet, jump to the previous placeholder |
+| `Tab` | Insert one indent level, or indent the selected lines; in a snippet, jump to the next placeholder |
+| `Shift + Tab` | Remove one indent level; in a snippet, jump to the previous placeholder |
+| `Ctrl + /` | Comment / uncomment the current or selected lines |
+| `Alt + ↑` / `↓` | Move the current or selected lines up / down |
+| `Shift + Alt + ↑` / `↓` | Copy the current or selected lines up / down |
 
 **Cursor & Selection**
 

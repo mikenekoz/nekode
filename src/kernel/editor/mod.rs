@@ -4,6 +4,7 @@ mod action;
 mod bracket;
 mod diagnostics;
 mod edit;
+mod lines;
 mod mouse;
 mod outline;
 mod reducer;

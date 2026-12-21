@@ -197,7 +197,7 @@ pub struct EditorTabState {
     pub last_edit_op_id: Option<OpId>,
     pub(crate) secondary_cursors: Vec<SecondaryCursor>,
     pub(super) cursor_goal_col: Option<usize>,
-    snippet_session: Option<SnippetSession>,
+    pub(super) snippet_session: Option<SnippetSession>,
     pub disk_state: DiskState,
     pub last_reload_request_id: u64,
     pub last_applied_reload_request_id: u64,
@@ -441,6 +441,41 @@ impl EditorTabState {
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
     }
 
+    /// 取出所有光标，第一个是主光标。
+    pub(super) fn take_cursors(&mut self) -> Vec<SecondaryCursor> {
+        let primary = SecondaryCursor {
+            pos: self.buffer.cursor(),
+            selection: self.buffer.selection().cloned(),
+            goal_col: self.cursor_goal_col,
+        };
+        let mut cursors = vec![primary];
+        cursors.append(&mut self.secondary_cursors);
+        cursors
+    }
+
+    /// 放回 [`take_cursors`](Self::take_cursors) 取出的光标，重叠的合并成一个。
+    pub(super) fn put_cursors(&mut self, cursors: Vec<SecondaryCursor>) {
+        let mut cursors = cursors.into_iter();
+        let Some(primary) = cursors.next() else {
+            return;
+        };
+        self.secondary_cursors = cursors.collect();
+        self.cursor_goal_col = primary.goal_col;
+        self.buffer.set_cursor(primary.pos.0, primary.pos.1);
+        self.buffer.set_selection(primary.selection);
+        self.merge_cursors();
+    }
+
+    pub(super) fn merge_cursors(&mut self) {
+        let merged = crate::models::cursor_set::merge_overlapping(
+            self.buffer.cursor(),
+            self.buffer.selection(),
+            &mut self.secondary_cursors,
+        );
+        let (row, col) = merged.primary_pos;
+        self.buffer.set_cursor(row, col);
+        self.buffer.set_selection(merged.primary_selection);
+    }
     pub(crate) fn reset_cursor_goal_col(&mut self) {
         self.cursor_goal_col = None;
     }

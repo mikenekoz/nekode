@@ -24,7 +24,13 @@ pub enum Command {
     InsertChar(char),
     InsertNewline,
     InsertTab,
-    SnippetPrevPlaceholder,
+    /// 在代码片段里跳到上一个占位符，否则去掉一级缩进。
+    Outdent,
+    ToggleComment,
+    MoveLineUp,
+    MoveLineDown,
+    DuplicateLineUp,
+    DuplicateLineDown,
     DeleteBackward,
     DeleteForward,
     DeleteLine,
@@ -183,7 +189,12 @@ impl Command {
             "cursorWordRight" => Command::CursorWordRight,
             "insertNewline" => Command::InsertNewline,
             "insertTab" => Command::InsertTab,
-            "snippetPrevPlaceholder" => Command::SnippetPrevPlaceholder,
+            "outdent" => Command::Outdent,
+            "toggleComment" => Command::ToggleComment,
+            "moveLineUp" => Command::MoveLineUp,
+            "moveLineDown" => Command::MoveLineDown,
+            "duplicateLineUp" => Command::DuplicateLineUp,
+            "duplicateLineDown" => Command::DuplicateLineDown,
             "deleteBackward" => Command::DeleteBackward,
             "deleteForward" => Command::DeleteForward,
             "deleteLine" => Command::DeleteLine,
@@ -344,7 +355,6 @@ impl Command {
                 | Command::ExtendSelectionLineEnd
                 | Command::ExtendSelectionWordLeft
                 | Command::ExtendSelectionWordRight
-                | Command::SnippetPrevPlaceholder
         )
     }
 }

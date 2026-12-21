@@ -1,4 +1,4 @@
-use crate::models::{cursor_set, Granularity, SecondaryCursor, Selection};
+use crate::models::{Granularity, SecondaryCursor, Selection};
 
 use super::state::EditorTabState;
 use super::viewport;
@@ -43,14 +43,7 @@ impl EditorTabState {
         self.buffer.clear_selection();
         self.reset_cursor_goal_col();
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
         true

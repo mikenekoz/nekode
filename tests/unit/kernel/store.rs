@@ -2465,7 +2465,7 @@ fn snippet_tab_navigation_moves_between_placeholders() {
         .is_some_and(|sel| sel.range() == ((0, 8), (0, 11))));
     assert_eq!(tab.buffer.cursor(), (0, 11));
 
-    let _ = store.dispatch(Action::RunCommand(Command::SnippetPrevPlaceholder));
+    let _ = store.dispatch(Action::RunCommand(Command::Outdent));
     let tab = store
         .state
         .editor

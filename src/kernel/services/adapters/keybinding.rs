@@ -215,9 +215,17 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
 
     bindings.insert(Key::simple(KeyCode::Enter), Command::InsertNewline);
     bindings.insert(Key::simple(KeyCode::Tab), Command::InsertTab);
+    bindings.insert(Key::simple(KeyCode::BackTab), Command::Outdent);
+    bindings.insert(Key::ctrl(KeyCode::Char('/')), Command::ToggleComment);
+    // 不支持增强键盘协议的终端把 Ctrl+/ 发成 Ctrl+7。
+    bindings.insert(Key::ctrl(KeyCode::Char('7')), Command::ToggleComment);
+    bindings.insert(Key::alt(KeyCode::Up), Command::MoveLineUp);
+    bindings.insert(Key::alt(KeyCode::Down), Command::MoveLineDown);
+    let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
+    bindings.insert(Key::new(KeyCode::Up, alt_shift), Command::DuplicateLineUp);
     bindings.insert(
-        Key::simple(KeyCode::BackTab),
-        Command::SnippetPrevPlaceholder,
+        Key::new(KeyCode::Down, alt_shift),
+        Command::DuplicateLineDown,
     );
     bindings.insert(Key::simple(KeyCode::Backspace), Command::DeleteBackward);
     bindings.insert(Key::simple(KeyCode::Delete), Command::DeleteForward);

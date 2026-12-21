@@ -260,70 +260,38 @@ impl EditorTabState {
         self.viewport.follow_cursor = true;
         let tab_size = config.tab_size;
 
-        match command {
-            Command::Undo => {
-                let changed = self.undo(tab_size);
-                (changed, Vec::new())
-            }
-            Command::Redo => {
-                let changed = self.redo(tab_size);
-                (changed, Vec::new())
-            }
-            Command::AddCursorAbove => {
-                let changed = self.add_cursor_above(tab_size);
-                (changed, Vec::new())
-            }
-            Command::AddCursorBelow => {
-                let changed = self.add_cursor_below(tab_size);
-                (changed, Vec::new())
-            }
-            Command::AddCursorAtNextMatch => {
-                let changed = self.add_cursor_at_next_match(tab_size);
-                (changed, Vec::new())
-            }
-            Command::AddCursorAtAllMatches => {
-                let changed = self.add_cursor_at_all_matches(tab_size);
-                (changed, Vec::new())
-            }
-            Command::RemoveSecondaryCursors => {
-                let changed = self.remove_secondary_cursors(tab_size);
-                (changed, Vec::new())
-            }
-            Command::Copy => self.copy(),
-            Command::Cut => self.cut(config),
-            Command::Paste => (false, vec![Effect::RequestClipboardText { pane }]),
+        if let Some(changed) = self.edit_lines(&command, tab_size) {
+            return (changed, Vec::new());
+        }
+        let changed = match command {
+            Command::Undo => self.undo(tab_size),
+            Command::Redo => self.redo(tab_size),
+            Command::AddCursorAbove => self.add_cursor_above(tab_size),
+            Command::AddCursorBelow => self.add_cursor_below(tab_size),
+            Command::AddCursorAtNextMatch => self.add_cursor_at_next_match(tab_size),
+            Command::AddCursorAtAllMatches => self.add_cursor_at_all_matches(tab_size),
+            Command::RemoveSecondaryCursors => self.remove_secondary_cursors(tab_size),
+            Command::Copy => return self.copy(),
+            Command::Cut => return self.cut(config),
+            Command::Paste => return (false, vec![Effect::RequestClipboardText { pane }]),
             Command::EditorFoldToggle | Command::EditorFold | Command::EditorUnfold => {
-                let changed = self.execute(command, config);
-                (changed, Vec::new())
+                self.execute(command, config)
+            }
+            cmd if self.is_multi_cursor()
+                && (cmd.is_cursor_command()
+                    || cmd.is_selection_command()
+                    || cmd.is_edit_command()) =>
+            {
+                self.execute_on_all_cursors(cmd, config)
             }
             cmd if cmd.is_cursor_command() => {
-                if self.is_multi_cursor() {
-                    let changed = self.execute_on_all_cursors(cmd, config);
-                    (changed, Vec::new())
-                } else {
-                    self.clear_empty_selection();
-                    let changed = self.execute(cmd, config);
-                    (changed, Vec::new())
-                }
+                self.clear_empty_selection();
+                self.execute(cmd, config)
             }
-            cmd if cmd.is_selection_command() => {
-                let changed = if self.is_multi_cursor() {
-                    self.execute_on_all_cursors(cmd, config)
-                } else {
-                    self.execute(cmd, config)
-                };
-                (changed, Vec::new())
-            }
-            cmd if cmd.is_edit_command() => {
-                let changed = if self.is_multi_cursor() {
-                    self.execute_on_all_cursors(cmd, config)
-                } else {
-                    self.execute(cmd, config)
-                };
-                (changed, Vec::new())
-            }
-            _ => (false, Vec::new()),
-        }
+            cmd if cmd.is_selection_command() || cmd.is_edit_command() => self.execute(cmd, config),
+            _ => false,
+        };
+        (changed, Vec::new())
     }
 
     fn clear_empty_selection(&mut self) {
@@ -411,14 +379,7 @@ impl EditorTabState {
 
         self.secondary_cursors = new_secondaries;
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
         true
@@ -547,14 +508,7 @@ impl EditorTabState {
         self.buffer.set_cursor(end_pos.0, end_pos.1);
         self.reset_cursor_goal_col();
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
         true
@@ -625,14 +579,7 @@ impl EditorTabState {
         }
         self.secondary_cursors = next_secondaries;
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
         changed
@@ -653,74 +600,28 @@ impl EditorTabState {
     }
 
     fn execute_on_all_cursors(&mut self, command: Command, config: &EditorConfig) -> bool {
-        let tab_size = config.tab_size;
-
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
-
+        self.merge_cursors();
         if command.is_edit_command() {
             return self.execute_edit_on_all_cursors(command, config);
         }
 
-        let mut changed_any = false;
-
-        let primary = SecondaryCursor {
-            pos: self.buffer.cursor(),
-            selection: self.buffer.selection().cloned(),
-            goal_col: self.cursor_goal_col,
-        };
-
-        let mut cursors: Vec<SecondaryCursor> =
-            Vec::with_capacity(self.secondary_cursors.len().saturating_add(1));
-        cursors.push(primary);
-        cursors.append(&mut self.secondary_cursors);
-
+        let mut changed = false;
+        let mut cursors = self.take_cursors();
         for cursor in &mut cursors {
             self.buffer.set_cursor(cursor.pos.0, cursor.pos.1);
-            self.buffer.set_selection(cursor.selection.clone());
+            self.buffer.set_selection(cursor.selection.take());
             self.cursor_goal_col = cursor.goal_col;
             if command.is_cursor_command() {
                 self.clear_empty_selection();
             }
-
-            let result = self.execute_single_dry(command.clone(), config);
-            changed_any |= result.changed;
-
+            changed |= self.execute_single_dry(command.clone(), config).changed;
             cursor.pos = self.buffer.cursor();
             cursor.selection = self.buffer.selection().cloned();
             cursor.goal_col = self.cursor_goal_col;
         }
-
-        let mut cursors = cursors.into_iter();
-        let primary = cursors.next().unwrap_or(SecondaryCursor {
-            pos: self.buffer.cursor(),
-            selection: self.buffer.selection().cloned(),
-            goal_col: self.cursor_goal_col,
-        });
-        self.secondary_cursors = cursors.collect();
-
-        self.buffer.set_cursor(primary.pos.0, primary.pos.1);
-        self.buffer.set_selection(primary.selection);
-        self.cursor_goal_col = primary.goal_col;
-
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
-
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
-
-        changed_any
+        self.put_cursors(cursors);
+        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, config.tab_size);
+        changed
     }
 
     fn execute_single_dry(&mut self, command: Command, config: &EditorConfig) -> DryExecution {
@@ -948,9 +849,6 @@ impl EditorTabState {
             Command::EditorFold => changed = self.fold_close_at_cursor(tab_size),
             Command::EditorUnfold => changed = self.fold_open_at_cursor(tab_size),
 
-            // ==================== snippets ====================
-            Command::SnippetPrevPlaceholder => changed = self.snippet_move_prev(tab_size),
-
             _ => {}
         }
 
@@ -1056,14 +954,7 @@ impl EditorTabState {
             })
             .collect();
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         if batch_edits.is_empty() {
             viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
@@ -1677,7 +1568,7 @@ impl EditorTabState {
     }
 
     /// 当前 buffer 的缩进单位；未知语言（None）退到默认一个 Tab。
-    fn indent_unit(&self) -> IndentUnit {
+    pub(super) fn indent_unit(&self) -> IndentUnit {
         self.language()
             .map(|lang| lang.indent_unit())
             .unwrap_or(IndentUnit::OneTab)
@@ -1839,14 +1730,7 @@ impl EditorTabState {
     }
 
     fn insert_text_multi_cursor(&mut self, text: &str, tab_size: u8) -> bool {
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         let primary_before = self.buffer.cursor();
         let extra_before = cursor_set::secondary_cursor_positions(&self.secondary_cursors);
@@ -1964,14 +1848,7 @@ impl EditorTabState {
             })
             .collect();
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         batch_edits.sort_by(|a, b| b.start.cmp(&a.start));
         let extra_after = cursor_set::secondary_cursor_positions(&self.secondary_cursors);
@@ -2111,14 +1988,7 @@ impl EditorTabState {
             return (changed, vec![Effect::SetClipboardText(text)]);
         }
 
-        let merged = cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        self.buffer
-            .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-        self.buffer.set_selection(merged.primary_selection);
+        self.merge_cursors();
 
         let (copied, eff) = self.copy();
         let copied = copied || !eff.is_empty();

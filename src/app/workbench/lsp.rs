@@ -37,6 +37,12 @@ fn refresh_delays(cmd: &Command, timing: &LspInputTimingConfig) -> RefreshDelays
         Command::InsertChar(_)
         | Command::InsertNewline
         | Command::InsertTab
+        | Command::Outdent
+        | Command::ToggleComment
+        | Command::MoveLineUp
+        | Command::MoveLineDown
+        | Command::DuplicateLineUp
+        | Command::DuplicateLineDown
         | Command::DeleteLine
         | Command::DeleteToLineEnd
         | Command::DeleteSelection

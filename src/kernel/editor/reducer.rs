@@ -93,14 +93,7 @@ fn apply_secondary_cursors_after_edit(
     }
 
     tab.secondary_cursors = secondaries;
-    let merged = cursor_set::merge_overlapping(
-        tab.buffer.cursor(),
-        tab.buffer.selection(),
-        &mut tab.secondary_cursors,
-    );
-    tab.buffer
-        .set_cursor(merged.primary_pos.0, merged.primary_pos.1);
-    tab.buffer.set_selection(merged.primary_selection);
+    tab.merge_cursors();
 
     cursor_set::secondary_cursor_positions(&tab.secondary_cursors)
 }

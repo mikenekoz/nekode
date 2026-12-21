@@ -62,6 +62,26 @@ impl LanguageId {
         }
     }
 
+    /// 注释的开头和结尾，结尾为空表示到行尾为止。没有注释语法时返回 `None`。
+    pub fn comment_markers(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Rust
+            | Self::Go
+            | Self::JavaScript
+            | Self::TypeScript
+            | Self::Jsx
+            | Self::Tsx
+            | Self::C
+            | Self::Cpp
+            | Self::Java => Some(("//", "")),
+            Self::Python | Self::Yaml | Self::Toml | Self::Bash => Some(("#", "")),
+            Self::Sql => Some(("--", "")),
+            Self::Html | Self::Xml | Self::Markdown => Some(("<!--", "-->")),
+            Self::Css => Some(("/*", "*/")),
+            Self::Json => None,
+        }
+    }
+
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension().and_then(|s| s.to_str())? {
             "rs" => Some(Self::Rust),
