@@ -82,9 +82,22 @@ impl CodeSnippet {
 
     /// 第 `lines` 行各自的高亮。
     pub fn highlight(&self, lines: Range<usize>) -> Vec<Vec<HighlightSpan>> {
-        let whole = |_| 0..usize::MAX;
+        self.highlight_parts(lines, |_| 0..usize::MAX)
+    }
+
+    /// 第 `row` 行的高亮，很长的行只算露出来的 `part`（行内的字节范围）。
+    pub fn highlight_row(&self, row: usize, part: Range<usize>) -> Vec<HighlightSpan> {
+        let mut lines = self.highlight_parts(row..row + 1, |_| part.clone());
+        lines.pop().unwrap_or_default()
+    }
+
+    fn highlight_parts(
+        &self,
+        lines: Range<usize>,
+        part: impl Fn(usize) -> Range<usize>,
+    ) -> Vec<Vec<HighlightSpan>> {
         match &self.trees {
-            Some(trees) => highlight_lines(self.language, trees, &self.text, lines, whole),
+            Some(trees) => highlight_lines(self.language, trees, &self.text, lines, part),
             None => vec![Vec::new(); lines.len()],
         }
     }

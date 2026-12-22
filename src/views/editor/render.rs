@@ -1,5 +1,5 @@
 use crate::core::grapheme::graphemes;
-use crate::core::text_window::{self, cells, column_of};
+use crate::core::text_window::{self, bytes_between, cells, column_of};
 use crate::kernel::editor::{
     cursor_column, EditorPaneState, EditorTabState, EditorViewportState, HighlightSpan,
     OutlineItem, PreviewSpan, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
@@ -371,14 +371,7 @@ fn highlight_rows(
     columns: Range<u32>,
     tab_size: u8,
 ) -> Option<Vec<Vec<HighlightSpan>>> {
-    let part = |row| {
-        let line = tab.buffer.line(row);
-        let byte_at = |column| {
-            let cell = cells(&line, column, tab_size).next();
-            cell.map_or(line.len(), |cell| cell.byte)
-        };
-        byte_at(columns.start)..byte_at(columns.end)
-    };
+    let part = |row| bytes_between(&tab.buffer.line(row), &columns, tab_size);
     let mut highlights = Vec::with_capacity(rows.len());
     let follows = |row: &ScreenRow, next: &ScreenRow| {
         row.is_text() && next.is_text() && row.line + 1 == next.line

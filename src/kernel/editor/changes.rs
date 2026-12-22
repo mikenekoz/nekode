@@ -4,6 +4,7 @@ use super::state::EditorTabState;
 use super::syntax::SyntaxDocument;
 use super::viewport::ScreenRow;
 use super::{CodeSnippet, HighlightSpan, LanguageId};
+use crate::core::text_window::bytes_between;
 use crate::models::text_change::{changed_span, TextChange};
 use crate::models::{diff_lines, diff_words, line_at, update_diff, Hunk};
 use ropey::Rope;
@@ -72,17 +73,22 @@ impl TabChanges {
     }
 
     /// 旧内容的第 `row` 行和它的高亮。
-    pub fn old_line(&self, row: usize) -> (Cow<'_, str>, Vec<HighlightSpan>) {
+    pub fn old_line(
+        &self,
+        row: usize,
+        columns: &Range<u32>,
+        tab_size: u8,
+    ) -> (Cow<'_, str>, Vec<HighlightSpan>) {
         let code = self.old_code.get_or_init(|| {
             let language = self
                 .language
                 .filter(|_| self.old.len_bytes() <= MAX_OLD_CODE)?;
             Some(CodeSnippet::new(language, self.old.clone()))
         });
-        let highlights = code
-            .as_ref()
-            .and_then(|code| code.highlight(row..row + 1).pop());
-        (line_at(&self.old, row), highlights.unwrap_or_default())
+        let text = line_at(&self.old, row);
+        let part = bytes_between(&text, columns, tab_size);
+        let highlights = code.as_ref().map(|code| code.highlight_row(row, part));
+        (text, highlights.unwrap_or_default())
     }
 
     /// 旧内容的第 `row` 行换成了一行差不多的：旧的哪些字节去掉了，新的哪些是加上的。

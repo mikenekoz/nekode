@@ -91,7 +91,8 @@ pub(super) fn paint_old_rows(
             Some(OldRow::Line(old)) => {
                 let base = Style::default().bg(theme.deleted_bg).fg(theme.palette_fg);
                 painter.fill_rect(line, base);
-                let (text, highlights) = changes.old_line(old);
+                let columns = skip..skip + u32::from(area.w);
+                let (text, highlights) = changes.old_line(old, &columns, tab_size);
                 let mut doc = DocLine::code(&text, &highlights);
                 for removed in changes.replaced_words(old, tab.buffer.rope()).0 {
                     doc.mark_source(removed, DocSpanKind::Removed);

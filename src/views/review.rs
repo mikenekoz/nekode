@@ -1,5 +1,6 @@
 //! 审阅改动：所有改过的文件接成一长条，只显示改动和附近几行，宽的时候新旧左右对照。
 
+use crate::core::text_window::bytes_between;
 use crate::kernel::editor::{CodeSnippet, LanguageId};
 use crate::kernel::notes::{NoteId, Notes, Side};
 use crate::kernel::services::ports::FileChange;
@@ -95,15 +96,16 @@ impl ReviewDiff {
         }
     }
 
-    fn line(&self, side: Side, row: usize) -> DocLine {
+    /// 露出来的是 `columns` 这几列。
+    fn line(&self, side: Side, row: usize, columns: &Range<u32>, tab_size: u8) -> DocLine {
         let (text, code) = match side {
             Side::Before => (&self.old, &self.old_code),
             Side::Now => (&self.new, &self.new_code),
         };
-        let highlights = code
-            .as_ref()
-            .and_then(|code| code.highlight(row..row + 1).pop());
-        DocLine::code(&line_at(text, row), &highlights.unwrap_or_default())
+        let text = line_at(text, row);
+        let part = bytes_between(&text, columns, tab_size);
+        let highlights = code.as_ref().map(|code| code.highlight_row(row, part));
+        DocLine::code(&text, &highlights.unwrap_or_default())
     }
 
     /// 改过的一行里，和另一边对应的那行不同的字节。
@@ -530,7 +532,8 @@ impl ReviewPainter<'_> {
         let sign_x = area.x + digits + 2;
         painter.text_clipped(Pos::new(sign_x, area.y), sign, base.fg(fg), area);
 
-        let mut text = diff.line(side, line);
+        let columns = self.skip..self.skip + u32::from(area.w);
+        let mut text = diff.line(side, line, &columns, self.tab_size);
         if let (Some(hunk), Some(kind)) = (hunk, kind) {
             for words in diff.changed_words(hunk, side, line) {
                 text.mark_source(words, kind);

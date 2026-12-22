@@ -1,4 +1,6 @@
 use super::*;
+use crate::ui::backend::test::TestBackend;
+use crate::ui::backend::Backend;
 
 fn file(name: &str, change: FileChange, old: Option<&str>, new: Option<&str>) -> ReviewFile {
     let rope = |text: Option<&str>| text.map(Rope::from_str);
@@ -83,4 +85,44 @@ fn a_gap_of_one_line_is_not_worth_hiding() {
     let files = [file("a", FileChange::Modified, Some(&old), Some(&new))];
     let rows = show(&files, &ReviewFolds::default(), true);
     assert_eq!(rows[..9].join(","), "a,*1 1,2 2,3 3,4 4,5 5,6 6,7 7,8 8");
+}
+
+#[test]
+fn a_long_changed_line_looks_the_same_wherever_it_is_scrolled_to() {
+    let theme = Theme::default();
+    // 很长的一行每隔一段改一处，短的一行整行都算高亮，拿来对照。
+    let words = |mark: &str, count: usize| -> String {
+        let word = |n: usize| match n % 5 {
+            2 => format!("\"{mark}\": 1, "),
+            _ => "\"same\": 22, ".to_string(),
+        };
+        (0..count).map(word).collect()
+    };
+    let paint = |count: usize, skip: u32| {
+        let (old, new) = (words("old", count), words("new", count));
+        let (old, new) = (format!("{{{old}}}\n"), format!("{{{new}}}\n"));
+        let files = [file("a.json", FileChange::Modified, Some(&old), Some(&new))];
+        let diff = files[0].diff.as_ref().unwrap();
+        let area = Rect::new(0, 0, 60, 1);
+        let mut line = diff.line(Side::Now, 0, &(skip..skip + 60), 4);
+        for words in diff.changed_words(&diff.hunks[0], Side::Now, 0) {
+            line.mark_source(words, DocSpanKind::Added);
+        }
+        let mut painter = Painter::new();
+        paint_doc_line(&mut painter, area, &line, skip, 4, &theme, Style::default());
+        let mut backend = TestBackend::new(area.w, area.h);
+        backend.draw(area, painter.cmds());
+        let cells = (0..area.w).map(|x| backend.buffer().cell(x, 0).unwrap().clone());
+        cells
+            .map(|cell| (cell.symbol, cell.style))
+            .collect::<Vec<_>>()
+    };
+    let (short, long) = (100, 1000);
+    for skip in [0, 7, 130, 400] {
+        let cells = paint(long, skip);
+        assert_eq!(cells, paint(short, skip), "{skip}");
+        assert!(cells
+            .iter()
+            .any(|(_, style)| style.bg == Some(theme.added_word_bg)));
+    }
 }

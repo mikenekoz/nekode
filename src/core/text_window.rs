@@ -162,6 +162,15 @@ pub fn cells(line: &str, from: u32, tab_size: u8) -> impl Iterator<Item = Cell<'
     cells_near(line, from as usize, tab_size).skip_while(move |cell| cell.end() <= from)
 }
 
+/// 露在 `columns` 这几列里的是哪些字节。
+pub fn bytes_between(line: &str, columns: &Range<u32>, tab_size: u8) -> Range<usize> {
+    let byte_at = |column| {
+        let cell = cells(line, column, tab_size).next();
+        cell.map_or(line.len(), |cell| cell.byte)
+    };
+    byte_at(columns.start)..byte_at(columns.end)
+}
+
 /// 前 `index` 个字素一共占多少格。
 pub fn column_of(line: &str, index: usize, tab_size: u8) -> u32 {
     let before = cells_near(line, index, tab_size).take_while(|cell| cell.index < index);

@@ -133,18 +133,19 @@ impl DocLine {
 
     /// 来自原文 `source` 这一段的文字都是 `kind`，盖在已有的标记上面。
     pub fn mark_source(&mut self, source: Range<usize>, kind: DocSpanKind) {
-        let first = self.spans.len();
-        for cell in cells(&self.text, 0, 1) {
-            if !source.contains(&self.source_byte(cell.byte)) {
-                continue;
-            }
-            let end = cell.byte + cell.text.len();
-            match self.spans[first..].last_mut() {
-                Some(last) if last.range.end == cell.byte => last.range.end = end,
-                _ => self.spans.push(DocSpan {
-                    range: cell.byte..end,
-                    kind,
-                }),
+        let ends = self.origins.iter().skip(1).map(|next| next.display);
+        let ends = ends.chain([self.text.len()]);
+        for (part, end) in self.origins.iter().zip(ends) {
+            let range = match part.is_copied {
+                true => {
+                    let shown = |byte: usize| part.display + byte.saturating_sub(part.source);
+                    shown(source.start)..shown(source.end).min(end)
+                }
+                false if source.contains(&part.source) => part.display..end,
+                false => continue,
+            };
+            if !range.is_empty() {
+                self.spans.push(DocSpan { range, kind });
             }
         }
     }

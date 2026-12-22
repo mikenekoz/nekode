@@ -35,3 +35,31 @@ fn later_marks_cover_earlier_ones() {
     assert_eq!(style(2).bg, Some(theme.palette_selected_bg));
     assert_eq!(style(2).fg, Some(theme.palette_selected_fg));
 }
+
+#[test]
+fn marks_go_where_the_marked_source_is_shown() {
+    // `[ab](url)c` 显示成 `<ab>c`，两个尖括号是加上去的。
+    let mut line = DocLine::default();
+    line.decorate("<", 0);
+    line.copy("[ab](url)c", 1..3);
+    line.decorate(">", 3);
+    line.copy("[ab](url)c", 9..10);
+    let marked = |source: Range<usize>| {
+        let mut line = line.clone();
+        line.mark_source(source, DocSpanKind::Selection);
+        let is_marked = |at: &usize| line.spans.iter().any(|span| span.range.contains(at));
+        let shown = (0..line.text.len()).filter(is_marked);
+        shown.map(|at| &line.text[at..=at]).collect::<String>()
+    };
+    let cases = [
+        (0..1, "<"),
+        (1..2, "a"),
+        (0..3, "<ab"),
+        (2..10, "b>c"),
+        (4..9, ""),
+        (3..4, ">"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(marked(source.clone()), expected, "{source:?}");
+    }
+}

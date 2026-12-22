@@ -30,7 +30,9 @@ fn screen(tab: &EditorTabState) -> Vec<String> {
     let rows = tab.screen_rows(&tab.viewport).into_iter();
     rows.map(|row| match tab.old_row(row) {
         Some(OldRow::Header(_)) => "[change]".to_string(),
-        Some(OldRow::Line(old)) => format!("-{}", tab.changes().unwrap().old_line(old).0),
+        Some(OldRow::Line(old)) => {
+            format!("-{}", tab.changes().unwrap().old_line(old, &(0..80), 4).0)
+        }
         None => tab.buffer.line(row.line).to_string(),
     })
     .collect()
