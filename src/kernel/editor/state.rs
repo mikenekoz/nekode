@@ -596,15 +596,33 @@ impl EditorTabState {
         self.folding = None;
     }
 
-    /// 正文已经改好了，语法树和诊断标记跟着更新。
+    /// 正文已经改好了，语法树、诊断标记、折叠和类型提示跟着更新。
     pub(super) fn follow_changes(&mut self, changes: &[TextChange]) {
         if let Some(syntax) = &mut self.syntax {
             syntax.apply_changes(self.buffer.rope(), changes);
         }
         self.diagnostics.apply_changes(changes);
         self.follow_vim(changes);
+        if self.folding.is_none() && self.inlay_hints.is_empty() {
+            return;
+        }
+        let edits = line_edits(self.buffer.rope(), changes);
         if let Some(folding) = &mut self.folding {
-            folding.follow_edits(&line_edits(self.buffer.rope(), changes));
+            folding.follow_edits(&edits);
+        }
+        self.move_inlay_hints(&edits);
+    }
+
+    /// 类型提示跟着行走；语言服务器过一会儿才给新的。
+    fn move_inlay_hints(&mut self, edits: &[LineEdit]) {
+        for edit in edits {
+            for (line, mut hints) in std::mem::take(&mut self.inlay_hints) {
+                // 两行接成一行时，两行的提示都留着。
+                if let Some(line) = edit.moved(line as u32) {
+                    let moved = self.inlay_hints.entry(line as usize).or_default();
+                    moved.append(&mut hints);
+                }
+            }
         }
     }
 

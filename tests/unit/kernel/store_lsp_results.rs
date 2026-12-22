@@ -68,6 +68,53 @@ fn type_hints_name_the_variable_they_belong_to() {
 }
 
 #[test]
+fn inlay_hints_move_with_their_lines() {
+    let hinted = |store: &Store| -> Vec<(usize, String)> {
+        let tab = tab(store);
+        let rows = 0..tab.buffer.len_lines();
+        let shown = rows.filter_map(|row| Some((row, tab.inlay_hint_line(row)?.join(" "))));
+        shown.filter(|(_, text)| !text.is_empty()).collect()
+    };
+    // 正文是 `fn a() {`、`    let x = 1;`、`}`。改 `start..end`，看提示现在在哪几行。
+    let after = |start, end, inserted: &str| {
+        let (mut store, path) = store_with_rust_file();
+        let hints = [(1, 9, ": i32"), (2, 1, "fn a")];
+        let _ = store.dispatch(hints_action(&store, &path, &hints));
+        let at = |pos| tab(&store).buffer.pos_to_char(pos);
+        let _ = store.dispatch(Action::Editor(EditorAction::ReplaceRanges {
+            tab_id: tab(&store).id,
+            edits: vec![(at(start)..at(end), inserted.to_string())],
+        }));
+        (hinted(&store), store)
+    };
+    let shown = |x: Option<usize>, a: Option<usize>| -> Vec<(usize, String)> {
+        let x = x.map(|row| (row, "x: i32".to_string()));
+        x.into_iter()
+            .chain(a.map(|row| (row, "fn a".to_string())))
+            .collect()
+    };
+    let cases = [
+        // 在上面加一行、加两行，在两行之间加一行。
+        ((0, 0), (0, 0), "// a\n", shown(Some(2), Some(3))),
+        ((0, 8), (0, 8), "\n\n", shown(Some(3), Some(4))),
+        ((1, 14), (1, 14), "\n", shown(Some(1), Some(3))),
+        // 删掉上面一行、删掉它自己。
+        ((0, 0), (1, 0), "", shown(Some(0), Some(1))),
+        ((1, 0), (2, 0), "", shown(None, Some(1))),
+        // 只在行里改，行没动。
+        ((1, 12), (1, 13), "22", shown(Some(1), Some(2))),
+    ];
+    for (start, end, inserted, expected) in cases {
+        let (rows, mut store) = after(start, end, inserted);
+        assert_eq!(rows, expected, "{start:?}..{end:?} {inserted:?}");
+        let _ = store.dispatch(Action::RunCommand(Command::Undo));
+        let undone = hinted(&store);
+        let last = undone.last().cloned();
+        assert_eq!(last, shown(None, Some(2)).pop(), "{inserted:?}");
+    }
+}
+
+#[test]
 fn identical_inlay_hints_are_a_noop() {
     let (mut store, path) = store_with_rust_file();
     let first = hints_action(&store, &path, &[(1, 9, ": i32")]);
