@@ -511,6 +511,8 @@ src/
 ├── views/         编辑区渲染、点击定位、Markdown 与公式渲染、审阅视图、资源管理器
 ├── app/workbench/ 连接 kernel 与界面：输入和鼠标分发、渲染、定时任务
 └── bin/           ui_bench（性能测试）、nekode_lsp_stub（集成测试用的模拟 LSP）
+
+vendor/tree-sitter/  改过的语法解析库：相同的语法节点只存一份，大文件更省内存
 ```
 
 ## License

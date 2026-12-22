@@ -511,6 +511,8 @@ src/
 ├── views/         Editor rendering, hit testing, Markdown and formulas, change review, Explorer
 ├── app/workbench/ Glue between kernel and UI: input / mouse routing, rendering, ticks
 └── bin/           ui_bench (performance bench), nekode_lsp_stub (fake LSP for integration tests)
+
+vendor/tree-sitter/  Patched parsing library: identical syntax nodes are stored once, so large files need less memory
 ```
 
 ## License

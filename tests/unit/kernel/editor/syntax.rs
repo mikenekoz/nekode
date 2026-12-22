@@ -1654,3 +1654,95 @@ fn code_inside_a_rust_macro_is_coloured_like_any_other_code() {
     let negated = kinds("assert!(!(a));");
     assert_eq!(negated, [("assert!".to_string(), HighlightKind::Macro)]);
 }
+
+/// 每个节点的种类、位置和层级，从上到下。
+fn all_nodes(tree: &Tree) -> Vec<(&'static str, Range<usize>, usize)> {
+    let mut nodes = Vec::new();
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    loop {
+        let node = cursor.node();
+        nodes.push((node.kind(), node.byte_range(), depth));
+        if cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return nodes;
+            }
+            depth -= 1;
+        }
+    }
+}
+
+#[test]
+fn identical_code_shares_its_nodes_but_keeps_its_own_places() {
+    let src = "fn a() {\n    f(x, g(x), g(x));\n}\nfn a() {\n    f(x, g(x), g(x));\n}\nfn a() {\n    f(x, g(x), g(x));\n}\n";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDocument::for_path(Path::new("same.rs"), &rope).expect("rust syntax");
+    let root = doc.tree().root_node();
+    // 第一个函数前面没有换行，和后两个不一样。
+    let name = |function| root.child(function).and_then(|function| function.child(1));
+    let (second, third) = (name(1).unwrap(), name(2).unwrap());
+    assert_eq!(second.id(), third.id());
+    assert_ne!(second, third);
+    assert_eq!(
+        (second.start_position().row, third.start_position().row),
+        (3, 6)
+    );
+
+    // `x` 有好几份，每一份都要找到自己的上一级，不能找到别处去。
+    let kinds_above = |byte: usize| {
+        let mut kinds = Vec::new();
+        let mut node = root.descendant_for_byte_range(byte, byte + 1);
+        while let Some(current) = node {
+            assert!(current.byte_range().contains(&byte));
+            kinds.push(current.kind());
+            node = current.parent();
+        }
+        kinds
+    };
+    let calls = |byte: usize| {
+        let kinds = kinds_above(byte);
+        kinds
+            .iter()
+            .filter(|kind| **kind == "call_expression")
+            .count()
+    };
+    let depths: Vec<_> = src
+        .match_indices('x')
+        .map(|(byte, _)| calls(byte))
+        .collect();
+    assert_eq!(depths, [1, 2, 2, 1, 2, 2, 1, 2, 2]);
+}
+
+#[test]
+fn editing_shared_nodes_changes_only_the_edited_place() {
+    let item = "    {\"name\": \"a\", \"tags\": [1, 2, 3]},\n";
+    let mut rope = Rope::from_str(&format!("[\n{}    0\n]\n", item.repeat(200)));
+    let path = Path::new("same.json");
+    let mut doc = SyntaxDocument::for_path(path, &rope).expect("json syntax");
+    let before = doc.tree().clone();
+    let nodes_before = all_nodes(&before);
+
+    // 有的改完还合法，有的不合法。
+    for (line, text) in [(100, "7"), (3, "{"), (150, "\n"), (60, "\"")] {
+        let start = rope.line_to_char(line) + 10;
+        insert(&mut doc, &mut rope, start, text);
+        let fresh = SyntaxDocument::for_path(path, &rope).expect("json syntax");
+        assert_eq!(
+            doc.tree().root_node().has_error(),
+            fresh.tree().root_node().has_error()
+        );
+    }
+    // 手上的旧树和新树共用节点，不能跟着变。
+    assert_eq!(all_nodes(&before), nodes_before);
+
+    let mut rope = Rope::from_str(&format!("[\n{}    0\n]\n", item.repeat(200)));
+    let mut doc = SyntaxDocument::for_path(path, &rope).expect("json syntax");
+    let start = rope.line_to_char(100) + 13;
+    insert(&mut doc, &mut rope, start, "more");
+    let fresh = SyntaxDocument::for_path(path, &rope).expect("json syntax");
+    assert_eq!(all_nodes(doc.tree()), all_nodes(fresh.tree()));
+}

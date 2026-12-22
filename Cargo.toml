@@ -62,6 +62,11 @@ ttf-parser = "0.25"
 [dev-dependencies]
 tempfile = "3.23.0"
 
+# 在官方 0.20.10 上改的：内容相同的语法节点只存一份，大文件省一半以上的内存。
+# 改动都标着 nekode，升级时要搬过去。
+[patch.crates-io]
+tree-sitter = { path = "vendor/tree-sitter" }
+
 [features]
 tui = ["dep:ratatui", "dep:crossterm"]
 default = ["tui"]
