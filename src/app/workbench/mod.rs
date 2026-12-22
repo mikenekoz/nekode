@@ -295,11 +295,10 @@ impl Workbench {
                 success,
                 revision,
             } => {
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.finish_write(&path);
+                }
                 if success {
-                    if let Some(watcher) = self.file_watcher.as_mut() {
-                        watcher.acknowledge_write(path.as_path());
-                    }
-
                     if let Some(service) = self.kernel_services.get_mut::<LspService>() {
                         service.save_document(&path);
                     }

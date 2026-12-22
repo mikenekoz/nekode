@@ -49,6 +49,8 @@ pub struct FileWatcherService {
     open_files: FxHashSet<PathBuf>,
     open_file_keys: FxHashMap<PathBuf, FxHashSet<PathBuf>>,
     open_file_fingerprints: FxHashMap<PathBuf, FileFingerprint>,
+    /// 编辑器自己正在写的文件，以及还有几次没写完。
+    own_writes: FxHashMap<PathBuf, usize>,
 }
 
 impl FileWatcherService {
@@ -72,6 +74,7 @@ impl FileWatcherService {
             open_files: FxHashSet::default(),
             open_file_keys: FxHashMap::default(),
             open_file_fingerprints: FxHashMap::default(),
+            own_writes: FxHashMap::default(),
         })
     }
 
@@ -110,13 +113,21 @@ impl FileWatcherService {
         self.open_file_fingerprints = open_file_fingerprints;
     }
 
-    pub fn acknowledge_write(&mut self, path: &Path) {
-        for tab_path in self.match_open_paths(path) {
-            if let Some(fingerprint) = file_fingerprint(tab_path.as_path()) {
-                self.open_file_fingerprints.insert(tab_path, fingerprint);
-            } else {
-                self.open_file_fingerprints.remove(&tab_path);
+    /// 编辑器自己要写这个文件了，写完之前它的变化不算外部修改。
+    pub fn begin_write(&mut self, path: &Path) {
+        *self.own_writes.entry(path.to_path_buf()).or_default() += 1;
+    }
+
+    /// 写完了，不管成没成功。
+    pub fn finish_write(&mut self, path: &Path) {
+        if let Some(left) = self.own_writes.get_mut(path) {
+            *left -= 1;
+            if *left == 0 {
+                self.own_writes.remove(path);
             }
+        }
+        for tab_path in self.match_open_paths(path) {
+            self.refresh_open_file_fingerprint(&tab_path);
         }
     }
 
@@ -190,6 +201,9 @@ impl FileWatcherService {
                 let is_open_path = !matched_open_paths.is_empty();
 
                 for tab_path in matched_open_paths {
+                    if self.own_writes.contains_key(&tab_path) {
+                        continue;
+                    }
                     if self.refresh_open_file_fingerprint(tab_path.as_path()) {
                         buckets.editor_modified.insert(tab_path);
                     }
@@ -453,6 +467,7 @@ mod tests {
                 open_files: FxHashSet::default(),
                 open_file_keys: FxHashMap::default(),
                 open_file_fingerprints: FxHashMap::default(),
+                own_writes: FxHashMap::default(),
             },
             tx,
         )
@@ -591,30 +606,31 @@ mod tests {
     }
 
     #[test]
-    fn acknowledged_internal_write_should_not_emit_followup_editor_modified() {
+    fn own_writes_are_not_external_changes_even_before_they_are_reported_done() {
         let dir = tempfile::tempdir().expect("create tempdir");
-        let workspace_root = dir.path().to_path_buf();
-        let path = workspace_root.join("a.rs");
-        std::fs::write(&path, "fn main() {}\n").expect("write file");
-
-        let (mut service, tx) = create_service_with_raw_channel(workspace_root.as_path());
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, tx) = create_service_with_raw_channel(dir.path());
         service.sync_open_files([path.as_path()]);
+        let write = |service: &mut FileWatcherService, text: &str| {
+            std::fs::write(&path, text).expect("rewrite file");
+            tx.send(notify::Event {
+                kind: EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content)),
+                paths: vec![path.clone()],
+                attrs: Default::default(),
+            })
+            .expect("send content event");
+            let events = service.drain_events();
+            events.contains(&FileWatchEvent::EditorModified(path.clone()))
+        };
 
-        std::fs::write(&path, "fn main() { println!(\"saved\"); }\n").expect("rewrite file");
-        service.acknowledge_write(path.as_path());
-
-        tx.send(notify::Event {
-            kind: EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content)),
-            paths: vec![path.clone()],
-            attrs: Default::default(),
-        })
-        .expect("send content event");
-
-        let events = service.drain_events();
-        assert!(
-            !events.contains(&FileWatchEvent::EditorModified(path)),
-            "self-save followup event should not trigger external reload"
-        );
+        service.begin_write(&path);
+        service.begin_write(&path);
+        assert!(!write(&mut service, "first save"));
+        service.finish_write(&path);
+        assert!(!write(&mut service, "the second save"));
+        service.finish_write(&path);
+        assert!(write(&mut service, "saved by another program"));
     }
 
     #[test]

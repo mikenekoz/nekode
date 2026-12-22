@@ -147,7 +147,12 @@ impl Workbench {
                 path,
                 rope,
                 revision,
-            } => self.runtime.write_file(pane, path, revision, rope),
+            } => {
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.begin_write(&path);
+                }
+                self.runtime.write_file(pane, path, revision, rope);
+            }
             KernelEffect::ApplyFileEdits {
                 position_encoding,
                 resource_ops,
