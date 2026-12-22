@@ -1,7 +1,5 @@
 use super::highlight::normalize_overlapping_highlight_spans;
 use super::*;
-use crate::models::{EditOp, OpId};
-use compact_str::CompactString;
 use ropey::Rope;
 use std::path::Path;
 
@@ -13,6 +11,16 @@ fn highlight_lines(
 ) -> Vec<Vec<HighlightSpan>> {
     let lines = start_line..end_line_exclusive;
     super::highlight_lines(doc.language(), doc.trees(), rope, lines)
+}
+
+fn insert(doc: &mut SyntaxDocument, rope: &mut Rope, start: usize, text: &str) {
+    let change = TextChange {
+        start,
+        deleted: "".into(),
+        inserted: text.into(),
+    };
+    change.apply(rope);
+    doc.apply_changes(rope, &[change]);
 }
 
 #[test]
@@ -154,15 +162,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_single_line() 
     assert!(!before[0].iter().any(|s| s.kind == HighlightKind::String));
 
     let insert_at = src.find("import(").unwrap() + "import(".len();
-    let op = EditOp::insert(
-        OpId::root(),
-        insert_at,
-        CompactString::new("\"fmt\""),
-        (0, 0),
-        (0, 0),
-    );
-    op.kind.apply(&mut rope);
-    doc.apply_change(&rope, &op.kind);
+    insert(&mut doc, &mut rope, insert_at, "\"fmt\"");
 
     let after = highlight_lines(&doc, &rope, 1, 2);
     let line = rope.line(1).to_string();
@@ -179,15 +179,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_multiline_bloc
     let mut doc = SyntaxDocument::for_path(Path::new("test.go"), &rope).expect("go syntax");
 
     let insert_at = src.find("import(\n").unwrap() + "import(\n".len();
-    let op = EditOp::insert(
-        OpId::root(),
-        insert_at,
-        CompactString::new("\t\"fmt\"\n"),
-        (0, 0),
-        (0, 0),
-    );
-    op.kind.apply(&mut rope);
-    doc.apply_change(&rope, &op.kind);
+    insert(&mut doc, &mut rope, insert_at, "\t\"fmt\"\n");
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = rope.line(2).to_string();
@@ -1140,15 +1132,7 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
         SyntaxDocument::for_path(Path::new("incremental_use.rs"), &rope).expect("rust syntax");
 
     for (cursor, ch) in "use crossterm".chars().enumerate() {
-        let op = EditOp::insert(
-            OpId::root(),
-            cursor,
-            CompactString::new(ch.to_string()),
-            (0, 0),
-            (0, 0),
-        );
-        op.kind.apply(&mut rope);
-        doc.apply_change(&rope, &op.kind);
+        insert(&mut doc, &mut rope, cursor, &ch.to_string());
     }
 
     let src = rope.to_string();
@@ -1601,8 +1585,6 @@ func main() {}
 /// 随便编辑一通，每步都和从头解析的结果比较。
 #[test]
 fn incremental_highlights_always_match_a_fresh_parse() {
-    use crate::models::edit_op::BatchEdit;
-
     let samples = [
         ("a.rs", "fn a() {\n    let s = \"x\"; // é中\n}\n/* b */ fn b() {}\n"),
         ("a.html", "<p>x</p>\n<style>\na { color: red; }\n</style>\n<script>\nlet x = 1;\n</script>\n<script>\nlet y = `z`;\n</script>\n"),
@@ -1630,21 +1612,19 @@ fn incremental_highlights_always_match_a_fresh_parse() {
         let mut doc = SyntaxDocument::for_path(Path::new(name), &rope).unwrap();
         for step in 0..120 {
             // 每处改动的位置以前面几处已经改完为准。
-            let mut edits = Vec::new();
+            let mut changes = Vec::new();
             for _ in 0..=random(3) {
                 let start = random(rope.len_chars() + 1);
                 let end = (start + random(4)).min(rope.len_chars());
-                let edit = BatchEdit {
+                let change = TextChange {
                     start,
-                    end,
                     deleted: rope.slice(start..end).to_string().into(),
                     inserted: pieces[random(pieces.len())].into(),
                 };
-                rope.remove(start..end);
-                rope.insert(start, &edit.inserted);
-                edits.push(edit);
+                change.apply(&mut rope);
+                changes.push(change);
             }
-            doc.apply_change(&rope, &OpKind::Batch { edits });
+            doc.apply_changes(&rope, &changes);
             let fresh = SyntaxDocument::for_path(Path::new(name), &rope).unwrap();
             let lines = rope.len_lines();
             assert_eq!(
@@ -1671,15 +1651,7 @@ fn large_files_are_parsed_in_the_background_and_catch_up_with_edits() {
     assert!(doc.next_parse_job(&rope).is_none(), "one job at a time");
 
     // 解析期间又输入了内容：结果回来后先挪好位置，再解析一次。
-    let insert = |doc: &mut SyntaxDocument, rope: &mut Rope, text: &str| {
-        let change = OpKind::Insert {
-            char_offset: 0,
-            text: text.into(),
-        };
-        change.apply(rope);
-        doc.apply_change(rope, &change);
-    };
-    insert(&mut doc, &mut rope, "  ");
+    insert(&mut doc, &mut rope, 0, "  ");
     let revision = doc.revision();
     assert!(doc.accept(job.clone().run().unwrap()));
     assert!(doc.revision() > revision);
@@ -1689,7 +1661,7 @@ fn large_files_are_parsed_in_the_background_and_catch_up_with_edits() {
     );
     assert!(!doc.accept(job.run().unwrap()), "already taken");
 
-    insert(&mut doc, &mut rope, "//");
+    insert(&mut doc, &mut rope, 0, "//");
     let job = doc.next_parse_job(&rope).expect("edits made it stale");
     assert!(doc.accept(job.run().unwrap()));
     assert_eq!(

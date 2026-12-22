@@ -105,9 +105,7 @@ fn screen_to_col_markdown(
     if abs_src_byte >= rope.len_bytes() {
         return Some(tab.buffer.line_grapheme_len(row));
     }
-    let src_char = rope.byte_to_char(abs_src_byte);
-    let line_start_char = rope.line_to_char(row);
-    Some(src_char.saturating_sub(line_start_char))
+    Some(tab.buffer.char_to_pos(rope.byte_to_char(abs_src_byte)).1)
 }
 
 /// Unified entry point: automatically dispatches between markdown and regular

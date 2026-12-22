@@ -1,6 +1,6 @@
-//! LSP / 文件监听的同步台账：去抖计时、已保存版本、已打开路径集合。
+//! LSP / 文件监听的同步台账：去抖计时、已打开路径集合。
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -15,7 +15,6 @@ pub(in crate::app::workbench) struct LspDebounceState {
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct LspSyncState {
     pub(in crate::app::workbench) debounce: LspDebounceState,
-    pub(in crate::app::workbench) file_save_versions: FxHashMap<(usize, PathBuf), u64>,
     pub(in crate::app::workbench) open_paths: FxHashSet<PathBuf>,
     pub(in crate::app::workbench) open_paths_version: u64,
     pub(in crate::app::workbench) file_watcher_open_paths_version: u64,

@@ -3,46 +3,29 @@
 //! 每个光标或选区覆盖若干行，相邻的行并成一段。所有光标的改动合成一次编辑，
 //! 一次撤销就能还原，光标和选区跟着原来的内容走。
 
+use super::edit::cursors_at;
 use super::state::EditorTabState;
 use crate::core::Command;
-use crate::models::cursor_set;
-use crate::models::edit_op::BatchEdit;
-use crate::models::{slice_to_cow, EditOp, Granularity, OpId, OpKind, Selection, TextBuffer};
-use compact_str::CompactString;
+use crate::models::{Cursor, Pos, Selection, TextBuffer, TextChange};
 use std::ops::{Range, RangeInclusive};
 
-type Pos = (usize, usize);
 type Block = RangeInclusive<usize>;
 
 /// 在一行里删掉几个字符再插入一段文字。
 struct RowEdit {
-    row: usize,
-    col: usize,
-    remove: usize,
-    insert: String,
-    /// 光标正好在 `col` 上时，是否被插入的文字推到后面。
+    change: TextChange,
+    /// 光标正好在插入的地方时，是否被推到后面。
     pushes_cursor: bool,
 }
 
 impl RowEdit {
-    fn at_line_start(row: usize, remove: usize, insert: &str) -> Self {
-        Self {
-            row,
-            col: 0,
-            remove,
-            insert: insert.to_string(),
-            pushes_cursor: true,
-        }
-    }
-
     /// `is_start` 表示这是选区的起点：它留在原处，让插入的文字也落在选区里。
-    fn moved(&self, (row, col): Pos, is_start: bool) -> Pos {
-        let pushed = col > self.col || (col == self.col && self.pushes_cursor && !is_start);
-        if row != self.row || !pushed {
-            return (row, col);
+    fn moved(&self, offset: usize, is_start: bool) -> usize {
+        let stays = is_start || !self.pushes_cursor;
+        match stays && offset == self.change.start {
+            true => offset,
+            false => self.change.shift(offset),
         }
-        let rest = col.saturating_sub(self.col + self.remove);
-        (row, self.col + self.insert.chars().count() + rest)
     }
 }
 
@@ -66,19 +49,11 @@ impl EditorTabState {
         Some(changed)
     }
 
-    fn has_any_selection(&self) -> bool {
-        self.buffer.has_selection()
-            || self
-                .secondary_cursors
-                .iter()
-                .any(|cursor| cursor.selection.as_ref().is_some_and(|s| !s.is_empty()))
-    }
-
     fn indent_lines(&mut self, tab_size: u8) -> bool {
         let unit = self.indent_unit().as_str();
         let edits = self.covered_rows().filter_map(|row| {
-            let blank = line(&self.buffer, row).trim().is_empty();
-            (!blank).then(|| RowEdit::at_line_start(row, 0, unit))
+            let blank = self.buffer.line(row).trim().is_empty();
+            (!blank).then(|| self.row_edit(row, 0, 0, unit))
         });
         let edits = edits.collect();
         self.edit_rows(edits, tab_size)
@@ -88,7 +63,7 @@ impl EditorTabState {
     fn outdent_lines(&mut self, tab_size: u8) -> bool {
         let unit = self.indent_unit().as_str().len();
         let edits = self.covered_rows().filter_map(|row| {
-            let line = line(&self.buffer, row);
+            let line = self.buffer.line(row);
             let leading = |ch: char, most: usize| {
                 let same = line.chars().take_while(|c| *c == ch);
                 same.take(most).count()
@@ -97,7 +72,7 @@ impl EditorTabState {
                 0 => leading(' ', tab_size as usize),
                 tabs => tabs,
             };
-            (remove > 0).then(|| RowEdit::at_line_start(row, remove, ""))
+            (remove > 0).then(|| self.row_edit(row, 0, remove, ""))
         });
         let edits = edits.collect();
         self.edit_rows(edits, tab_size)
@@ -110,7 +85,7 @@ impl EditorTabState {
         };
         let lines: Vec<(usize, String)> = self
             .covered_rows()
-            .map(|row| (row, line(&self.buffer, row)))
+            .map(|row| (row, self.buffer.line(row).into_owned()))
             .collect();
         let has_text = lines.iter().any(|(_, line)| !line.trim().is_empty());
         let lines: Vec<_> = lines
@@ -136,13 +111,7 @@ impl EditorTabState {
                 let trailing = usize::from(!close.is_empty() && trimmed.ends_with(' '));
                 let mut remove = |col: usize, count: usize| {
                     if count > 0 {
-                        edits.push(RowEdit {
-                            row: *row,
-                            col,
-                            remove: count,
-                            insert: String::new(),
-                            pushes_cursor: true,
-                        });
+                        edits.push(self.row_edit(*row, col, count, ""));
                     }
                 };
                 remove(col, open.len() + leading);
@@ -154,22 +123,15 @@ impl EditorTabState {
             let indent = lines.iter().map(|(_, line)| indent_of(line)).min();
             let indent = indent.unwrap_or(0);
             for (row, line) in &lines {
-                edits.push(RowEdit {
-                    row: *row,
-                    col: indent,
-                    remove: 0,
-                    insert: format!("{open} "),
-                    pushes_cursor: true,
-                });
+                // 空行上两个记号插在同一处，后面那个要先插。
                 if !close.is_empty() {
+                    let end = line.chars().count();
                     edits.push(RowEdit {
-                        row: *row,
-                        col: line.chars().count(),
-                        remove: 0,
-                        insert: format!(" {close}"),
                         pushes_cursor: false,
+                        ..self.row_edit(*row, end, 0, &format!(" {close}"))
                     });
                 }
+                edits.push(self.row_edit(*row, indent, 0, &format!("{open} ")));
             }
         }
         self.edit_rows(edits, tab_size)
@@ -184,11 +146,11 @@ impl EditorTabState {
             let start = self.buffer.rope().line_to_char(above);
             let content = content_range(&self.buffer, above);
             let block_start = self.buffer.rope().line_to_char(*block.start());
-            let text = text(&self.buffer, content.clone());
+            let text = self.text_of(content.clone());
             let ending = self.text_of(content.end..block_start);
             let block_end = content_range(&self.buffer, *block.end()).end;
-            edits.push(self.replace(start..block_start, String::new()));
-            edits.push(self.replace(block_end..block_end, ending + &text));
+            edits.push(self.buffer.change(start..block_start, ""));
+            edits.push(self.buffer.change(block_end..block_end, &(ending + &text)));
         }
         let shift = |block: usize| -isize::from(*blocks[block].start() > 0);
         self.shift_blocks(edits, &blocks, shift, tab_size)
@@ -204,9 +166,12 @@ impl EditorTabState {
             let block_end = content_range(&self.buffer, *block.end()).end;
             let below = content_range(&self.buffer, block.end() + 1);
             let ending = self.text_of(block_end..below.start);
-            let text = text(&self.buffer, below.clone());
-            edits.push(self.replace(block_start..block_start, text + &ending));
-            edits.push(self.replace(block_end..below.end, String::new()));
+            let text = self.text_of(below.clone());
+            edits.push(
+                self.buffer
+                    .change(block_start..block_start, &(text + &ending)),
+            );
+            edits.push(self.buffer.change(block_end..below.end, ""));
         }
         let shift = |block: usize| isize::from(*blocks[block].end() < last_row);
         self.shift_blocks(edits, &blocks, shift, tab_size)
@@ -220,7 +185,7 @@ impl EditorTabState {
             let start = self.buffer.rope().line_to_char(*block.start());
             let end = content_range(&self.buffer, *block.end()).end;
             let copy = self.text_of(start..end) + "\n";
-            edits.push(self.replace(start..start, copy));
+            edits.push(self.buffer.change(start..start, &copy));
         }
         let shift = |block: usize| {
             let copied = &blocks[..block + usize::from(below)];
@@ -230,24 +195,12 @@ impl EditorTabState {
     }
 
     fn text_of(&self, range: Range<usize>) -> String {
-        text(&self.buffer, range)
-    }
-
-    fn replace(&self, range: Range<usize>, inserted: String) -> BatchEdit {
-        BatchEdit {
-            start: range.start,
-            end: range.end,
-            deleted: CompactString::new(self.text_of(range)),
-            inserted: CompactString::new(inserted),
-        }
+        self.buffer.rope().slice(range).to_string()
     }
 
     /// 光标和选区覆盖的行，相邻的并成一段，从上到下排列。
     fn blocks(&self) -> Vec<Block> {
-        let secondary = self.secondary_cursors.iter();
-        let secondary = secondary.map(|c| covered(c.pos, c.selection.as_ref()));
-        let primary = covered(self.buffer.cursor(), self.buffer.selection());
-        let mut rows: Vec<Block> = secondary.chain([primary]).collect();
+        let mut rows: Vec<Block> = self.cursors().iter().map(covered).collect();
         rows.sort_by_key(|block| *block.start());
 
         let mut merged: Vec<Block> = Vec::with_capacity(rows.len());
@@ -266,119 +219,89 @@ impl EditorTabState {
         self.blocks().into_iter().flatten()
     }
 
+    /// `col` 和 `remove` 数的是字符。
+    fn row_edit(&self, row: usize, col: usize, remove: usize, insert: &str) -> RowEdit {
+        let start = self.buffer.rope().line_to_char(row) + col;
+        RowEdit {
+            change: self.buffer.change(start..start + remove, insert),
+            pushes_cursor: true,
+        }
+    }
+
     fn edit_rows(&mut self, mut edits: Vec<RowEdit>, tab_size: u8) -> bool {
+        if edits.is_empty() {
+            return false;
+        }
         // 从后往前，前面的改动不影响后面的位置。
-        edits.sort_by_key(|edit| std::cmp::Reverse((edit.row, edit.col)));
-        let batch = edits.iter().map(|edit| {
-            let start = self.buffer.rope().line_to_char(edit.row) + edit.col;
-            self.replace(start..start + edit.remove, edit.insert.clone())
-        });
-        let batch = batch.collect();
-        let moved = |_: Pos, pos: Pos, is_start: bool| {
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.change.start));
+        let selections = self.moved_selections(|offset, is_start| {
             let edits = edits.iter();
-            edits.fold(pos, |pos, edit| edit.moved(pos, is_start))
-        };
-        self.commit_lines(batch, moved, tab_size)
+            edits.fold(offset, |at, edit| edit.moved(at, is_start))
+        });
+        let changes = edits.into_iter().map(|edit| edit.change).collect();
+        self.commit_lines(changes, |buffer| cursors_at(buffer, &selections), tab_size)
     }
 
     /// 应用这些改动，并把每段里的光标和选区移动 `shift(段的序号)` 行。
     fn shift_blocks(
         &mut self,
-        edits: Vec<BatchEdit>,
+        mut edits: Vec<TextChange>,
         blocks: &[Block],
         shift: impl Fn(usize) -> isize,
-        tab_size: u8,
-    ) -> bool {
-        // 选区的终点可能在段的下一行开头，所以按光标所属的段来移，而不是按它自己那一行。
-        let moved = |first: Pos, (row, col): Pos, _: bool| {
-            let block = blocks.iter().position(|block| block.contains(&first.0));
-            let rows = block.map_or(0, &shift);
-            (row.saturating_add_signed(rows), col)
-        };
-        self.commit_lines(edits, moved, tab_size)
-    }
-
-    /// `moved(所在选区的起点, 位置, 是不是选区起点)` 给出改动之后的位置。
-    fn commit_lines(
-        &mut self,
-        mut edits: Vec<BatchEdit>,
-        moved: impl Fn(Pos, Pos, bool) -> Pos,
         tab_size: u8,
     ) -> bool {
         if edits.is_empty() {
             return false;
         }
-        self.cancel_snippet_session();
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
 
-        let cursor_before = self.buffer.cursor();
-        let extra_before = cursor_set::secondary_cursor_positions(&self.secondary_cursors);
-        let mut cursors = self.take_cursors();
-        let kind = OpKind::Batch { edits };
-        let mut rope = self.buffer.rope().clone();
-        kind.apply(&mut rope);
-        self.buffer.set_rope(rope);
-
-        for cursor in &mut cursors {
-            let selection = cursor.selection.take().filter(|s| !s.is_empty());
-            cursor.goal_col = None;
-            let Some(selection) = selection else {
-                cursor.pos = moved(cursor.pos, cursor.pos, false);
-                continue;
-            };
-            let first = selection.range().0;
-            let last_row = self.buffer.len_lines() - 1;
-            let place = |pos: Pos| match moved(first, pos, pos == first) {
-                // 选区原来停在下一行开头，而这一段移到了文件末尾，后面没有行了。
-                (row, _) if row > last_row => (last_row, self.buffer.line_grapheme_len(last_row)),
-                pos => pos,
-            };
-            let mut selected = Selection::new(place(selection.anchor()), Granularity::Char);
-            selected.update_cursor(place(selection.cursor()), self.buffer.rope());
-            cursor.pos = selected.cursor();
-            cursor.selection = Some(selected);
-        }
-        self.put_cursors(cursors);
-
-        let op = EditOp {
-            id: OpId::new(),
-            parent: self.history.head(),
-            kind,
-            cursor_before,
-            cursor_after: self.buffer.cursor(),
-            extra_cursors_before: Some(extra_before),
-            extra_cursors_after: Some(cursor_set::secondary_cursor_positions(
-                &self.secondary_cursors,
-            )),
+        let cursors = self.cursors();
+        let place = |buffer: &TextBuffer| {
+            let last_row = buffer.len_lines() - 1;
+            let cursors = cursors.iter().map(|cursor| {
+                // 选区的终点可能在段的下一行开头，所以按光标所属的段来移，而不是按它自己那一行。
+                let first = *covered(cursor).start();
+                let block = blocks.iter().position(|block| block.contains(&first));
+                let rows = block.map_or(0, &shift);
+                let place = |(row, col): Pos| match row.saturating_add_signed(rows) {
+                    // 原来停在下一行开头，而这一段移到了文件末尾，后面没有行了。
+                    row if row > last_row => (last_row, buffer.line_grapheme_len(last_row)),
+                    row => (row, col),
+                };
+                let anchor = cursor.selected().map_or(cursor.pos, Selection::anchor);
+                Cursor::selecting(place(anchor), place(cursor.pos))
+            });
+            cursors.collect()
         };
-        self.apply_edit_op(op, tab_size);
+        self.commit_lines(edits, place, tab_size)
+    }
+
+    fn commit_lines(
+        &mut self,
+        changes: Vec<TextChange>,
+        place: impl FnOnce(&TextBuffer) -> Vec<Cursor>,
+        tab_size: u8,
+    ) -> bool {
+        self.cancel_snippet_session();
+        self.viewport.follow_cursor = true;
+        self.apply_edit(changes, place, tab_size);
         true
     }
 }
 
 /// 选区停在某行开头时，那一行还没有选中任何内容，不算在内。
-fn covered(pos: Pos, selection: Option<&Selection>) -> Block {
-    match selection.filter(|s| !s.is_empty()).map(|s| s.range()) {
+fn covered(cursor: &Cursor) -> Block {
+    match cursor.selected().map(Selection::range) {
         Some((start, end)) if end.1 == 0 && end.0 > start.0 => start.0..=end.0 - 1,
         Some((start, end)) => start.0..=end.0,
-        None => pos.0..=pos.0,
+        None => cursor.pos.0..=cursor.pos.0,
     }
 }
 
 /// 一行内容的范围，不含换行符。
 fn content_range(buffer: &TextBuffer, row: usize) -> Range<usize> {
     let start = buffer.rope().line_to_char(row);
-    start..start + line(buffer, row).chars().count()
-}
-
-fn line(buffer: &TextBuffer, row: usize) -> String {
-    let line = buffer.line_slice(row).map(slice_to_cow).unwrap_or_default();
-    let content = line.trim_end_matches(['\n', '\r']);
-    content.to_string()
-}
-
-fn text(buffer: &TextBuffer, range: Range<usize>) -> String {
-    buffer.rope().slice(range).to_string()
+    start..start + buffer.line(row).chars().count()
 }
 
 #[cfg(test)]

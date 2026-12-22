@@ -198,13 +198,8 @@ impl Workbench {
             .and_then(|(tab, doc)| markdown_task_toggle_edit(tab, doc, row, col));
         let action = if event.modifiers.contains(KeyModifiers::ALT) {
             EditorAction::AddCursorAt { pane, row, col }
-        } else if let Some((start_char, text)) = task_marker {
-            EditorAction::ReplaceRangeChars {
-                pane,
-                start_char,
-                end_char: start_char + 1,
-                text: text.to_string(),
-            }
+        } else if let Some(toggle) = task_marker {
+            toggle
         } else {
             self.dispatch_editor(EditorAction::PlaceCursor {
                 pane,
@@ -422,15 +417,19 @@ fn markdown_task_toggle_edit(
     md: &MarkdownDocument,
     row: usize,
     col: usize,
-) -> Option<(usize, &'static str)> {
+) -> Option<EditorAction> {
     let rope = tab.buffer.rope();
     let marker = md.task_marker(row, rope)?;
     let line_start = rope.line_to_byte(row);
     let start = rope.byte_to_char(line_start + marker.source_start);
     let end = rope.byte_to_char(line_start + marker.source_end);
-    let clicked = rope.line_to_char(row) + col;
+    let clicked = tab.buffer.pos_to_char((row, col));
     if !(start..end).contains(&clicked) {
         return None;
     }
-    Some((start + 1, if marker.checked { " " } else { "x" }))
+    let mark = if marker.checked { " " } else { "x" };
+    Some(EditorAction::ReplaceRanges {
+        tab_id: tab.id,
+        edits: vec![(start + 1..start + 2, mark.to_string())],
+    })
 }

@@ -14,7 +14,7 @@ mod util;
 
 use crate::core::color::SyntaxColorGroup;
 use crate::kernel::language::LanguageId;
-use crate::models::OpKind;
+use crate::models::TextChange;
 use ropey::Rope;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -182,9 +182,9 @@ impl SyntaxDocument {
         self.revision
     }
 
-    /// `change` 已经作用在 `rope` 上。
-    pub fn apply_change(&mut self, rope: &Rope, change: &OpKind) {
-        for edit in input_edits(rope, change) {
+    /// 这些改动已经作用在 `rope` 上。
+    pub fn apply_changes(&mut self, rope: &Rope, changes: &[TextChange]) {
+        for edit in input_edits(rope, changes) {
             self.trees.edit(&edit);
             if let Some(in_flight) = &mut self.in_flight {
                 in_flight.edits_since.push(edit);

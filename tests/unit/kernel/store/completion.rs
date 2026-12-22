@@ -1,5 +1,7 @@
 use super::*;
+use crate::kernel::editor::Snippet;
 use crate::kernel::editor::TabId;
+use crate::kernel::services::ports::LspRange;
 use crate::kernel::services::ports::{EditorConfig, LspPosition};
 use std::path::PathBuf;
 
@@ -118,13 +120,13 @@ fn replace_range_follows_the_server_but_keeps_symbols_before_the_word() {
     };
 
     let print = tab("test.py", "print", 5);
-    assert_eq!(replaced(&print, print.edit_version, cols(2, 5)), cols(2, 5));
+    assert_eq!(replaced(&print, print.edit_version, cols(2, 5)), 2..5);
     let stale = print.edit_version + 1;
-    assert_eq!(replaced(&print, stale, cols(2, 5)), cols(0, 5));
+    assert_eq!(replaced(&print, stale, cols(2, 5)), 0..5);
     // 范围没盖住光标前的全部输入。
-    assert_eq!(replaced(&print, print.edit_version, cols(0, 3)), cols(0, 5));
+    assert_eq!(replaced(&print, print.edit_version, cols(0, 3)), 0..5);
 
     let reference = tab("test.rs", "&s", 2);
     let version = reference.edit_version;
-    assert_eq!(replaced(&reference, version, cols(0, 2)), cols(1, 2));
+    assert_eq!(replaced(&reference, version, cols(0, 2)), 1..2);
 }

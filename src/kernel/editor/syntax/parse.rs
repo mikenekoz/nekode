@@ -1,7 +1,8 @@
 //! 用 tree-sitter 解析，以及把编辑翻译成它要的形式。
 
 use crate::kernel::language::LanguageId;
-use crate::models::OpKind;
+use crate::models::text_change::replay;
+use crate::models::TextChange;
 use ropey::Rope;
 use tree_sitter::{InputEdit, Language as TsLanguage, Parser, Point, Tree};
 
@@ -148,36 +149,18 @@ pub(super) fn whole_text_edit(rope: &Rope) -> InputEdit {
     }
 }
 
-/// `change` 已经作用在 `rope` 上；依次给出其中每处改动。
-pub(super) fn input_edits(rope: &Rope, change: &OpKind) -> Vec<InputEdit> {
-    match change {
-        OpKind::Insert { char_offset, text } => vec![input_edit(rope, *char_offset, "", text)],
-        OpKind::Delete { start, deleted, .. } => vec![input_edit(rope, *start, deleted, "")],
-        OpKind::Replace {
-            start,
-            deleted,
-            inserted,
-            ..
-        } => vec![input_edit(rope, *start, deleted, inserted)],
-        OpKind::Batch { edits } => {
-            // 每处的位置都以前面几处已经改完为准，所以先退回改动之前，再逐处重放。
-            let mut text = rope.clone();
-            for edit in edits.iter().rev() {
-                replace(&mut text, edit.start, &edit.inserted, &edit.deleted);
-            }
-            let replay = |edit: &crate::models::edit_op::BatchEdit| {
-                let input = input_edit(&text, edit.start, &edit.deleted, &edit.inserted);
-                replace(&mut text, edit.start, &edit.deleted, &edit.inserted);
-                input
-            };
-            edits.iter().map(replay).collect()
-        }
-    }
-}
-
-fn replace(text: &mut Rope, start: usize, old: &str, new: &str) {
-    text.remove(start..start + old.chars().count());
-    text.insert(start, new);
+/// 这些改动已经作用在 `rope` 上；依次给出每一处。
+pub(super) fn input_edits(rope: &Rope, changes: &[TextChange]) -> Vec<InputEdit> {
+    let mut edits = Vec::with_capacity(changes.len());
+    replay(rope, changes, |rope, change| {
+        edits.push(input_edit(
+            rope,
+            change.start,
+            &change.deleted,
+            &change.inserted,
+        ));
+    });
+    edits
 }
 
 /// `rope` 在 `start_char` 之前的内容必须和改动时一致，之后的不要紧。

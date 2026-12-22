@@ -1,24 +1,14 @@
 use crate::core::Command;
 use crate::kernel::editor::action::EditorAction;
 use crate::kernel::editor::EditorState;
-use crate::kernel::editor::EditorTabState;
-use crate::kernel::editor::TabId;
 use crate::kernel::editor::{DiskState, ReloadCause, ReloadRequest};
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::Effect;
+use crate::models::Revision;
 use std::path::PathBuf;
 
-#[test]
-fn test_goto_byte_offset_eof_multibyte() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "é", &config);
-    tab.goto_byte_offset("é".len(), config.tab_size);
-
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-}
-
-/// 打开 `test.txt` 并输入一个字符，返回此刻的 HEAD，也就是保存会写到磁盘上的内容。
-fn editor_with_an_edit() -> (EditorState, crate::models::OpId) {
+/// 打开 `test.txt` 并输入一个字符，返回此刻的状态，也就是保存会写到磁盘上的内容。
+fn editor_with_an_edit() -> (EditorState, Revision) {
     let mut editor = EditorState::new(EditorConfig::default());
     let _ = editor.dispatch_action(EditorAction::OpenFile {
         pane: 0,
@@ -26,16 +16,17 @@ fn editor_with_an_edit() -> (EditorState, crate::models::OpId) {
         content: "hello".to_string(),
     });
     let _ = editor.apply_command(0, Command::InsertChar('x'));
-    let head = editor.pane(0).unwrap().active_tab().unwrap().history.head();
-    (editor, head)
+    let tab = editor.pane(0).unwrap().active_tab().unwrap();
+    let revision = tab.history.revision();
+    (editor, revision)
 }
 
-fn is_dirty_after_saving(editor: &mut EditorState, head: crate::models::OpId) -> bool {
+fn is_dirty_after_saving(editor: &mut EditorState, revision: Revision) -> bool {
     let _ = editor.dispatch_action(EditorAction::Saved {
         pane: 0,
         path: PathBuf::from("test.txt"),
         success: true,
-        head,
+        revision,
     });
     editor.pane(0).unwrap().active_tab().unwrap().dirty
 }
@@ -45,7 +36,13 @@ fn edits_made_while_saving_stay_unsaved() {
     let (mut editor, written) = editor_with_an_edit();
     let _ = editor.apply_command(0, Command::InsertChar('y'));
     assert!(is_dirty_after_saving(&mut editor, written));
-    let latest = editor.pane(0).unwrap().active_tab().unwrap().history.head();
+    let latest = editor
+        .pane(0)
+        .unwrap()
+        .active_tab()
+        .unwrap()
+        .history
+        .revision();
     assert!(!is_dirty_after_saving(&mut editor, latest));
 }
 
@@ -56,85 +53,6 @@ fn returning_to_the_written_content_while_saving_counts_as_saved() {
     let _ = editor.apply_command(0, Command::Undo);
     let _ = editor.apply_command(0, Command::Redo);
     assert!(!is_dirty_after_saving(&mut editor, written));
-}
-
-#[test]
-fn test_apply_text_edit_swaps_and_clamps_byte_ranges() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path = PathBuf::from("test.txt");
-
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "hello".to_string(),
-    });
-
-    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
-        pane: 0,
-        tab_index: 0,
-        start_byte: 999,
-        end_byte: 0,
-        text: "x".to_string(),
-    });
-    assert!(changed);
-    assert_eq!(
-        editor.pane(0).unwrap().active_tab().unwrap().buffer.text(),
-        "x"
-    );
-}
-
-#[test]
-fn test_apply_text_edit_noop_on_empty_edit() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path = PathBuf::from("test.txt");
-
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "hello".to_string(),
-    });
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
-        pane: 0,
-        tab_index: 0,
-        start_byte: 2,
-        end_byte: 2,
-        text: String::new(),
-    });
-    assert!(!changed);
-    assert!(effects.is_empty());
-    assert_eq!(
-        editor.pane(0).unwrap().active_tab().unwrap().buffer.text(),
-        "hello"
-    );
-}
-
-#[test]
-fn test_apply_text_edit_inserts_at_eof_multibyte() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path = PathBuf::from("test.txt");
-
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content: "é".to_string(),
-    });
-
-    let (changed, _) = editor.dispatch_action(EditorAction::ApplyTextEditToTab {
-        pane: 0,
-        tab_index: 0,
-        start_byte: 100,
-        end_byte: 100,
-        text: "x".to_string(),
-    });
-    assert!(changed);
-    assert_eq!(
-        editor.pane(0).unwrap().active_tab().unwrap().buffer.text(),
-        "éx"
-    );
 }
 
 #[test]

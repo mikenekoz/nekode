@@ -145,20 +145,9 @@ impl Workbench {
             KernelEffect::WriteFile {
                 pane,
                 path,
-                version,
-                head,
-            } => {
-                let pane_state = self.store.state().editor.pane(pane);
-                let tab = pane_state.and_then(|pane| {
-                    pane.tabs
-                        .iter()
-                        .find(|tab| tab.path.as_ref() == Some(&path))
-                });
-                if let Some(tab) = tab {
-                    let rope = tab.buffer.rope().clone();
-                    self.runtime.write_file(pane, path, version, head, rope);
-                }
-            }
+                rope,
+                revision,
+            } => self.runtime.write_file(pane, path, revision, rope),
             KernelEffect::ApplyFileEdits {
                 position_encoding,
                 resource_ops,

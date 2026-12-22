@@ -1,0 +1,19 @@
+use super::*;
+
+#[test]
+fn the_last_save_wins_even_when_quitting_right_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let (tx, rx) = channel();
+    let runtime = AsyncRuntime::new(tx, None).unwrap();
+    // 先写的大，后写的小：同时写的话，先写的会后写完。
+    for text in ["big\n".repeat(500_000), "small".to_string()] {
+        runtime.write_file(0, path.clone(), Revision::default(), Rope::from_str(&text));
+    }
+    drop(runtime);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "small");
+    let saved = rx
+        .iter()
+        .filter(|message| matches!(message, AppMessage::FileSaved { success, .. } if *success));
+    assert_eq!(saved.count(), 2);
+}

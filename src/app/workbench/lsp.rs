@@ -11,7 +11,7 @@ use crate::kernel::services::ports::config::LspInputTimingConfig;
 use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding, LspRange, LspTextChange};
 use crate::kernel::{Action as KernelAction, FocusTarget};
-use crate::models::OpKind;
+use crate::models::text_change::replay;
 use rustc_hash::FxHashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -67,31 +67,27 @@ fn refresh_delays(cmd: &Command, timing: &LspInputTimingConfig) -> RefreshDelays
     }
 }
 
-/// 最近一次编辑对应的增量；一次改了多处时没有，要发全文。
-fn last_change(tab: &EditorTabState, encoding: LspPositionEncoding) -> Option<LspTextChange> {
-    let op_id = tab
-        .last_edit_op_id
-        .filter(|op_id| *op_id == tab.history.head())?;
-    let (start, deleted, inserted) = match &tab.history.get_op(&op_id)?.kind {
-        OpKind::Insert { char_offset, text } => (*char_offset, "", text.as_str()),
-        OpKind::Delete { start, deleted, .. } => (*start, deleted.as_str(), ""),
-        OpKind::Replace {
-            start,
-            deleted,
-            inserted,
-            ..
-        } => (*start, deleted.as_str(), inserted.as_str()),
-        OpKind::Batch { .. } => return None,
-    };
-    // 改动点之前的内容没变，所以可以在改完的文本上换算起点。
-    let start = position_at_char(tab.buffer.rope(), start, encoding);
-    Some(LspTextChange {
-        range: Some(LspRange {
-            start,
-            end: position_after(start, deleted, encoding),
-        }),
-        text: inserted.to_string(),
-    })
+/// 改动处数超过这么多，就不如直接发全文了。
+const MAX_INCREMENTAL_CHANGES: usize = 200;
+
+/// 上一个版本到现在的增量；空的表示要发全文。
+fn last_changes(tab: &EditorTabState, encoding: LspPositionEncoding) -> Vec<LspTextChange> {
+    let changes = &tab.last_changes;
+    let mut out = Vec::new();
+    if changes.len() > MAX_INCREMENTAL_CHANGES {
+        return out;
+    }
+    replay(tab.buffer.rope(), changes, |rope, change| {
+        let start = position_at_char(rope, change.start, encoding);
+        out.push(LspTextChange {
+            range: Some(LspRange {
+                start,
+                end: position_after(start, &change.deleted, encoding),
+            }),
+            text: change.inserted.to_string(),
+        });
+    });
+    out
 }
 
 /// 从 `start` 开始写下 `text` 之后的位置。
@@ -165,7 +161,7 @@ impl Workbench {
                     continue;
                 };
                 if !self.lsp_sync.open_paths.contains(path) && !open_paths.contains(path) {
-                    service.sync_document(path, tab.edit_version, None, || tab.buffer.text());
+                    service.sync_document(path, tab.edit_version, Vec::new(), || tab.buffer.text());
                 }
                 open_paths.insert(path.clone());
             }
@@ -183,8 +179,8 @@ impl Workbench {
             return;
         };
         if service.needs_sync(path, tab.edit_version) {
-            let change = last_change(tab, state.lsp_position_encoding(path));
-            service.sync_document(path, tab.edit_version, change, || tab.buffer.text());
+            let changes = last_changes(tab, state.lsp_position_encoding(path));
+            service.sync_document(path, tab.edit_version, changes, || tab.buffer.text());
         }
     }
 

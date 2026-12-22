@@ -143,11 +143,11 @@ impl LspService {
         &mut self,
         path: &Path,
         version: u64,
-        change: Option<LspTextChange>,
+        changes: Vec<LspTextChange>,
         text: impl FnOnce() -> String,
     ) {
         if let Some(client) = self.client_for(path) {
-            client.sync_document(path, version, change, text);
+            client.sync_document(path, version, changes, text);
         }
     }
 

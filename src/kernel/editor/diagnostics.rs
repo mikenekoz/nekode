@@ -6,7 +6,7 @@
 use crate::kernel::services::ports::lsp::char_at_position;
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding};
 use crate::kernel::{ProblemItem, ProblemSeverity};
-use crate::models::OpKind;
+use crate::models::TextChange;
 use ropey::Rope;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,43 +89,30 @@ impl TabDiagnostics {
     }
 
     /// 文字改动之后把标记挪到新位置；整段被删掉的标记一并去掉。
-    pub fn apply_edit(&mut self, edit: &OpKind) {
-        if self.items.is_empty() {
-            return;
-        }
-        match edit {
-            OpKind::Insert { char_offset, text } => {
-                self.replace(*char_offset, *char_offset, text.chars().count())
+    pub fn apply_changes(&mut self, changes: &[TextChange]) {
+        for change in changes {
+            if self.items.is_empty() {
+                return;
             }
-            OpKind::Delete { start, end, .. } => self.replace(*start, *end, 0),
-            OpKind::Replace {
-                start,
-                end,
-                inserted,
-                ..
-            } => self.replace(*start, *end, inserted.chars().count()),
-            OpKind::Batch { edits } => {
-                for edit in edits {
-                    self.replace(edit.start, edit.end, edit.inserted.chars().count());
-                }
-            }
+            self.replace(change.start, change.end(), change.new_end());
         }
     }
 
-    fn replace(&mut self, start: usize, end: usize, inserted: usize) {
+    /// `start..end` 换成了 `start..new_end`。
+    fn replace(&mut self, start: usize, end: usize, new_end: usize) {
         self.items.retain_mut(|item| {
             // 紧贴标记左边输入的内容不算进标记，紧贴右边的也不算。
             item.start = if item.start < start {
                 item.start
             } else if item.start >= end {
-                item.start - (end - start) + inserted
+                item.start - end + new_end
             } else {
-                start + inserted
+                new_end
             };
             item.end = if item.end <= start {
                 item.end
             } else if item.end >= end {
-                item.end - (end - start) + inserted
+                item.end - end + new_end
             } else {
                 start
             };

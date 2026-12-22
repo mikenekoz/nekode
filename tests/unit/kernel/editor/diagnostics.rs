@@ -1,7 +1,14 @@
 use super::*;
 use crate::kernel::ProblemRange;
-use crate::models::EditOp;
 use std::path::PathBuf;
+
+fn change(start: usize, deleted: &str, inserted: &str) -> TextChange {
+    TextChange {
+        start,
+        deleted: deleted.into(),
+        inserted: inserted.into(),
+    }
+}
 
 fn problem(start: (u32, u32), end: (u32, u32), message: &str) -> ProblemItem {
     ProblemItem {
@@ -46,31 +53,18 @@ fn markers_move_with_their_text() {
         &[problem((1, 0), (1, 3), "x")],
         LspPositionEncoding::Utf16,
     );
-    let edits = [
+    let changes = [
         // 上方插入一行。
-        OpKind::Insert {
-            char_offset: 0,
-            text: "new\n".into(),
-        },
+        change(0, "", "new\n"),
         // 紧贴标记左边、右边各插入内容，标记不扩大。
-        OpKind::Insert {
-            char_offset: 8,
-            text: "let ".into(),
-        },
-        OpKind::Insert {
-            char_offset: 15,
-            text: "ly".into(),
-        },
+        change(8, "", "let "),
+        change(15, "", "ly"),
         // 删掉上方一行。
-        OpKind::Delete {
-            start: 0,
-            end: 4,
-            deleted: "new\n".into(),
-        },
+        change(0, "new\n", ""),
     ];
-    for edit in edits {
-        edit.apply(&mut rope);
-        diagnostics.apply_edit(&edit);
+    for change in changes {
+        change.apply(&mut rope);
+        diagnostics.apply_changes(&[change]);
         assert_eq!(marked(&rope, &diagnostics), ["bad"], "{rope}");
     }
 }
@@ -83,20 +77,15 @@ fn undo_puts_markers_back_and_deleting_the_text_removes_them() {
         &[problem((0, 4), (0, 7), "x"), problem((0, 8), (0, 11), "y")],
         LspPositionEncoding::Utf16,
     );
-    let insert = EditOp::insert(crate::models::OpId::root(), 0, "// ".into(), (0, 0), (0, 3));
-    for kind in [insert.kind.clone(), insert.inverse()] {
-        kind.apply(&mut rope);
-        diagnostics.apply_edit(&kind);
-    }
+    let insert = change(0, "", "// ");
+    let changes = [insert.clone(), insert.inverse()];
+    changes.iter().for_each(|change| change.apply(&mut rope));
+    diagnostics.apply_changes(&changes);
     assert_eq!(marked(&rope, &diagnostics), ["bad", "two"]);
 
-    let delete = OpKind::Delete {
-        start: 3,
-        end: 8,
-        deleted: " bad ".into(),
-    };
+    let delete = change(3, " bad ", "");
     delete.apply(&mut rope);
-    diagnostics.apply_edit(&delete);
+    diagnostics.apply_changes(&[delete]);
     assert_eq!(marked(&rope, &diagnostics), ["two"]);
 }
 

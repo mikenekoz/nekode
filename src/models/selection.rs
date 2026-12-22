@@ -1,6 +1,7 @@
-//! 选区模型：支持字符/单词/整行三种粒度
+//! 选区，可以按字符、单词或整行来选。
 
-use super::text_buffer::slice_to_cow;
+use super::cursor::Pos;
+use super::text_buffer::{line_content, line_grapheme_len, slice_to_cow};
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_xid::UnicodeXID;
@@ -14,168 +15,110 @@ pub enum Granularity {
 
 #[derive(Debug, Clone)]
 pub struct Selection {
-    anchor: (usize, usize),
-    cursor: (usize, usize),
+    anchor: Pos,
+    cursor: Pos,
     granularity: Granularity,
+    /// 一开始点中的那个词或那一行，往哪边拖都要留在选区里。
+    origin: (Pos, Pos),
 }
 
 impl Selection {
-    pub fn new(pos: (usize, usize), granularity: Granularity) -> Self {
+    /// 从 `anchor` 选到 `cursor`。
+    pub fn between(anchor: Pos, cursor: Pos) -> Self {
         Self {
-            anchor: pos,
-            cursor: pos,
-            granularity,
+            anchor,
+            cursor,
+            granularity: Granularity::Char,
+            origin: (anchor, anchor),
         }
     }
 
-    pub fn from_pos(pos: (usize, usize), granularity: Granularity, rope: &Rope) -> Self {
-        let mut selection = Self::new(pos, granularity);
-        selection.normalize_initial_bounds(rope);
-        selection
+    /// 选中 `pos` 处的词或整行；按字符选时是一个空选区，等着往外拖。
+    pub fn from_pos(pos: Pos, granularity: Granularity, rope: &Rope) -> Self {
+        let origin = unit_at(pos, granularity, rope);
+        Self {
+            anchor: origin.0,
+            cursor: origin.1,
+            granularity,
+            origin,
+        }
     }
 
-    pub fn anchor(&self) -> (usize, usize) {
+    pub fn anchor(&self) -> Pos {
         self.anchor
     }
 
-    pub fn cursor(&self) -> (usize, usize) {
+    pub fn cursor(&self) -> Pos {
         self.cursor
     }
 
-    pub fn granularity(&self) -> Granularity {
-        self.granularity
-    }
-
-    pub fn update_cursor(&mut self, pos: (usize, usize), rope: &Rope) {
-        self.cursor = match self.granularity {
-            Granularity::Char => pos,
-            Granularity::Word => self.snap_to_word(pos, rope),
-            Granularity::Line => self.snap_to_line(pos, rope),
+    /// 拖到 `pos`，它所在的词或行整个选上。
+    pub fn extend_to(&mut self, pos: Pos, rope: &Rope) {
+        let (start, end) = unit_at(pos, self.granularity, rope);
+        (self.anchor, self.cursor) = match pos < self.origin.0 {
+            true => (self.origin.1, start),
+            false => (self.origin.0, end.max(self.origin.1)),
         };
     }
 
-    fn normalize_initial_bounds(&mut self, rope: &Rope) {
-        match self.granularity {
-            Granularity::Char => {}
-            Granularity::Word => {
-                let row = self.anchor.0;
-                let slice = rope.line(row);
-                let line = slice_to_cow(slice);
-                let (start, end) = Self::word_bounds_at(&line, self.anchor.1);
-                self.anchor = (row, start);
-                self.cursor = (row, end);
-            }
-            Granularity::Line => {
-                let row = self.anchor.0;
-                self.anchor = (row, 0);
-                self.cursor = (row, Self::line_grapheme_len(rope, row));
-            }
-        }
-    }
-
-    fn snap_to_word(&self, pos: (usize, usize), rope: &Rope) -> (usize, usize) {
-        let slice = rope.line(pos.0);
-        let line = slice_to_cow(slice);
-        let (start, end) = Self::word_bounds_at(&line, pos.1);
-
-        if start == end {
-            return (pos.0, end);
-        }
-
-        let left_dist = pos.1.saturating_sub(start);
-        let right_dist = end.saturating_sub(pos.1);
-
-        if left_dist < right_dist {
-            (pos.0, start)
-        } else {
-            (pos.0, end)
-        }
-    }
-
-    fn snap_to_line(&self, pos: (usize, usize), rope: &Rope) -> (usize, usize) {
-        let line_len = Self::line_grapheme_len(rope, pos.0);
-        (pos.0, line_len)
-    }
-
-    pub fn word_bounds_at(line: &str, col: usize) -> (usize, usize) {
-        #[derive(PartialEq, Eq, Clone, Copy)]
-        enum CharType {
-            Identifier,
-            Whitespace,
-            Other,
-        }
-
-        let classify_char = |s: &str| -> CharType {
-            let mut chars = s.chars();
-            if let Some(c) = chars.next() {
-                if c.is_whitespace() {
-                    CharType::Whitespace
-                } else if c.is_xid_start() || c.is_xid_continue() || c == '_' {
-                    CharType::Identifier
-                } else {
-                    CharType::Other
-                }
-            } else {
-                CharType::Other
-            }
-        };
-
-        let mut len = 0usize;
-        let mut prev_type: Option<CharType> = None;
-        let mut segment_start = 0usize;
-
-        let mut start = 0usize;
-        let mut current_type: Option<CharType> = None;
-
-        for (idx, grapheme) in line.graphemes(true).enumerate() {
-            let ty = classify_char(grapheme);
-            if prev_type.is_some_and(|prev| prev != ty) {
-                segment_start = idx;
-            }
-            prev_type = Some(ty);
-
-            if idx == col {
-                current_type = Some(ty);
-                start = segment_start;
-            } else if current_type.is_some_and(|ct| idx > col && ty != ct) {
-                return (start, idx);
-            }
-
-            len = idx + 1;
-        }
-
-        match current_type {
-            Some(_) => (start, len),
-            None => (len, len),
-        }
-    }
-
-    fn line_grapheme_len(rope: &Rope, row: usize) -> usize {
-        let slice = rope.line(row);
-        let line = slice_to_cow(slice);
-        let without_newline = line.strip_suffix('\n').unwrap_or(&line);
-        let without_newline = without_newline
-            .strip_suffix('\r')
-            .unwrap_or(without_newline);
-        without_newline.graphemes(true).count()
-    }
-
-    pub fn range(&self) -> ((usize, usize), (usize, usize)) {
-        if self.anchor <= self.cursor {
-            (self.anchor, self.cursor)
-        } else {
-            (self.cursor, self.anchor)
-        }
+    pub fn range(&self) -> (Pos, Pos) {
+        (self.anchor.min(self.cursor), self.anchor.max(self.cursor))
     }
 
     pub fn is_empty(&self) -> bool {
         self.anchor == self.cursor
     }
 
-    pub fn contains(&self, pos: (usize, usize)) -> bool {
+    pub fn contains(&self, pos: Pos) -> bool {
         let (start, end) = self.range();
         start <= pos && pos < end
     }
+
+    /// 在 `row` 行上选中的列；一直选到行尾之后时，终点是 `usize::MAX`。
+    pub fn columns_in_row(&self, row: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.range();
+        if !(start.0..=end.0).contains(&row) {
+            return None;
+        }
+        let from = if row == start.0 { start.1 } else { 0 };
+        let to = if row == end.0 { end.1 } else { usize::MAX };
+        (from < to).then_some((from, to))
+    }
+}
+
+/// `pos` 所在的词或行的两端。
+fn unit_at(pos: Pos, granularity: Granularity, rope: &Rope) -> (Pos, Pos) {
+    let row = pos.0;
+    match granularity {
+        Granularity::Char => (pos, pos),
+        Granularity::Word => {
+            let (start, end) = word_bounds_at(&slice_to_cow(line_content(rope, row)), pos.1);
+            ((row, start), (row, end))
+        }
+        Granularity::Line => ((row, 0), (row, line_grapheme_len(rope, row))),
+    }
+}
+
+/// `col` 处的词；标点和空白各自连成一段。
+fn word_bounds_at(line: &str, col: usize) -> (usize, usize) {
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Kind {
+        Identifier,
+        Whitespace,
+        Other,
+    }
+    let kind_of = |grapheme: &str| match grapheme.chars().next() {
+        Some(ch) if ch.is_whitespace() => Kind::Whitespace,
+        Some(ch) if ch.is_xid_continue() || ch == '_' => Kind::Identifier,
+        _ => Kind::Other,
+    };
+    let kinds: Vec<Kind> = line.graphemes(true).map(kind_of).collect();
+    let Some(kind) = kinds.get(col) else {
+        return (kinds.len(), kinds.len());
+    };
+    let before = kinds[..col].iter().rev().take_while(|other| *other == kind);
+    let after = kinds[col..].iter().take_while(|other| *other == kind);
+    (col - before.count(), col + after.count())
 }
 
 #[cfg(test)]

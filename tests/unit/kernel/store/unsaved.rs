@@ -51,7 +51,10 @@ fn finish_writing(store: &mut Store, effects: Vec<Effect>, success: bool) -> Vec
     let mut next = Vec::new();
     for effect in effects {
         let Effect::WriteFile {
-            pane, path, head, ..
+            pane,
+            path,
+            revision,
+            ..
         } = effect
         else {
             continue;
@@ -60,7 +63,7 @@ fn finish_writing(store: &mut Store, effects: Vec<Effect>, success: bool) -> Vec
             pane,
             path,
             success,
-            head,
+            revision,
         };
         next.extend(store.dispatch(Action::Editor(saved)).effects);
     }

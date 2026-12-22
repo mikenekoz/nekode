@@ -1,6 +1,6 @@
 use crate::kernel::editor::{ParsedSyntax, ReloadRequest, TabId};
 use crate::kernel::services::ports::DirEntryInfo;
-use crate::models::OpId;
+use crate::models::Revision;
 use std::io;
 use std::path::PathBuf;
 
@@ -34,9 +34,8 @@ pub enum AppMessage {
         pane: usize,
         path: PathBuf,
         success: bool,
-        // version：单调计数器，用于回调去重/排序；head：落盘内容对应的 HEAD。
-        version: u64,
-        head: OpId,
+        /// 写进磁盘的是哪个状态。
+        revision: Revision,
     },
     PathCreated {
         path: PathBuf,

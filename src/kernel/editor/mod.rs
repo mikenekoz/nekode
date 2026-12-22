@@ -5,6 +5,7 @@ mod bracket;
 mod diagnostics;
 mod edit;
 mod lines;
+mod motion;
 mod mouse;
 mod outline;
 mod reducer;
@@ -13,6 +14,10 @@ mod snippet;
 mod state;
 pub(crate) mod syntax;
 mod viewport;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/kernel/editor/marked.rs"]
+mod marked;
 
 pub use crate::kernel::language::LanguageId;
 pub use action::EditorAction;

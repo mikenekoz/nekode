@@ -5,7 +5,6 @@ use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use tempfile::tempdir;
 use zcode::app::Workbench;
 use zcode::core::event::{
@@ -2053,7 +2052,7 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
 }
 
 #[test]
-fn test_lsp_completion_auto_import_uses_full_sync_after_multi_edit_apply() {
+fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
     assert!(
@@ -2124,77 +2123,26 @@ fn test_lsp_completion_auto_import_uses_full_sync_after_multi_edit_apply() {
         kind: KeyEventKind::Press,
     }));
 
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace.contains("didChange detail")
+    for ch in "xy".chars() {
+        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
+            code: KeyCode::Char(ch),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+        }));
+    }
+
+    // 服务器依次应用收到的增量，得到的内容要和编辑器里一样。
+    let trace = || std::fs::read_to_string(&trace_path).unwrap_or_default();
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
+        let tab = w.state().editor.pane(0).and_then(|pane| pane.active_tab());
+        let expected = "use auto_import;\nfn main() {}stubFn(xy)\n";
+        tab.is_some_and(|tab| tab.buffer.text() == expected)
+            && trace().contains(&format!("text {}", serde_json::json!(expected)))
     });
-
-    let first_change = std::fs::read_to_string(&trace_path)
-        .unwrap_or_default()
-        .lines()
-        .find_map(|line| {
-            let payload = line.strip_prefix("didChange detail ")?;
-            let parsed: Value = serde_json::from_str(payload).ok()?;
-            let version = parsed.get("version")?.as_i64()?;
-            let full = parsed
-                .get("changes")
-                .and_then(Value::as_array)
-                .and_then(|changes| changes.first())
-                .and_then(|change| change.get("full"))
-                .and_then(Value::as_bool)?;
-            Some((version, full))
-        })
-        .unwrap_or((-1, false));
-
-    assert_eq!(first_change, (2, true));
-
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('x'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .filter_map(|line| line.strip_prefix("didChange detail "))
-            .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
-            .any(|parsed| {
-                parsed.get("version").and_then(Value::as_i64) == Some(4)
-                    && parsed
-                        .get("changes")
-                        .and_then(Value::as_array)
-                        .and_then(|changes| changes.first())
-                        .and_then(|change| change.get("full"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            })
-    });
-
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('y'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .filter_map(|line| line.strip_prefix("didChange detail "))
-            .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
-            .any(|parsed| {
-                parsed.get("version").and_then(Value::as_i64) == Some(5)
-                    && parsed
-                        .get("changes")
-                        .and_then(Value::as_array)
-                        .and_then(|changes| changes.first())
-                        .and_then(|change| change.get("full"))
-                        .and_then(Value::as_bool)
-                        == Some(false)
-            })
-    });
+    assert!(
+        !trace().contains("\"full\":true"),
+        "sent the whole document"
+    );
 }
 
 #[test]

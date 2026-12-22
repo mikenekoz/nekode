@@ -7,22 +7,47 @@ use crate::kernel::services::adapters::search::{list_files, search_workspace};
 use crate::kernel::services::ports::{
     DirEntryInfo, GlobalSearchMessage, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
 };
-use crate::models::{should_ignore, Matcher, OpId};
+use crate::models::{should_ignore, Matcher, Revision};
 use ropey::Rope;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use tokio::runtime::{Builder, Handle, Runtime};
 
 /// 执行会阻塞的工作，结果以 [`AppMessage`] 送回主循环。
 ///
 /// 丢弃时会等手头的工作做完，所以退出前发起的写盘不会半途而废。
 pub struct AsyncRuntime {
+    /// 按顺序写盘，连着保存两次时后写完的一定是新的。要在 `runtime` 之前丢弃，写盘的循环才会结束。
+    writes: Sender<FileWrite>,
     runtime: Runtime,
     outbox: Outbox,
 }
 
 type Outbox = WakingSender<AppMessage>;
+
+struct FileWrite {
+    pane: usize,
+    path: PathBuf,
+    revision: Revision,
+    rope: Rope,
+}
+
+fn write_files(writes: Receiver<FileWrite>, outbox: &Outbox) {
+    for write in writes {
+        let result = fs_ops::write_rope(&write.path, &write.rope);
+        let success = result.is_ok();
+        if let Err(error) = result {
+            send_failure(outbox, FileOp::Save, write.path.clone(), error);
+        }
+        outbox.send(AppMessage::FileSaved {
+            pane: write.pane,
+            path: write.path,
+            success,
+            revision: write.revision,
+        });
+    }
+}
 
 fn send_failure(outbox: &Outbox, op: FileOp, path: PathBuf, error: io::Error) {
     outbox.send(AppMessage::FileOpFailed { op, path, error });
@@ -36,7 +61,14 @@ impl AsyncRuntime {
             .enable_all()
             .build()?;
         let outbox = Outbox::new(messages, wakeup);
-        Ok(Self { runtime, outbox })
+        let (writes, queue) = channel();
+        let done = outbox.clone();
+        runtime.spawn_blocking(move || write_files(queue, &done));
+        Ok(Self {
+            writes,
+            runtime,
+            outbox,
+        })
     }
 
     pub fn tokio_handle(&self) -> Handle {
@@ -113,21 +145,15 @@ impl AsyncRuntime {
         });
     }
 
-    pub fn write_file(&self, pane: usize, path: PathBuf, version: u64, head: OpId, rope: Rope) {
-        self.spawn(move |outbox| {
-            let result = fs_ops::write_rope(&path, &rope);
-            let success = result.is_ok();
-            if let Err(error) = result {
-                send_failure(outbox, FileOp::Save, path.clone(), error);
-            }
-            outbox.send(AppMessage::FileSaved {
-                pane,
-                path,
-                success,
-                version,
-                head,
-            });
-        });
+    pub fn write_file(&self, pane: usize, path: PathBuf, revision: Revision, rope: Rope) {
+        let write = FileWrite {
+            pane,
+            path,
+            revision,
+            rope,
+        };
+        // 接收端活到自己被丢弃为止，不会失败。
+        let _ = self.writes.send(write);
     }
 
     pub fn create_file(&self, path: PathBuf) {
@@ -227,3 +253,7 @@ fn read_dir(path: &Path) -> io::Result<Vec<DirEntryInfo>> {
     }
     Ok(entries)
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/unit/kernel/services/adapters/runtime/async_runtime.rs"]
+mod tests;

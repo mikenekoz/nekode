@@ -360,20 +360,8 @@ impl Workbench {
                 pane,
                 path,
                 success,
-                version,
-                head,
+                revision,
             } => {
-                let save_key = (pane, path.clone());
-                if self
-                    .lsp_sync
-                    .file_save_versions
-                    .get(&save_key)
-                    .is_some_and(|last| *last > version)
-                {
-                    return;
-                }
-                self.lsp_sync.file_save_versions.insert(save_key, version);
-
                 if success {
                     if let Some(watcher) = self.file_watcher.as_mut() {
                         watcher.acknowledge_write(path.as_path());
@@ -396,7 +384,7 @@ impl Workbench {
                     pane,
                     path,
                     success,
-                    head,
+                    revision,
                 });
             }
             AppMessage::PathCreated { path, is_dir } => {

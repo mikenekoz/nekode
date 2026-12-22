@@ -2,6 +2,7 @@
 
 use ropey::{Rope, RopeSlice};
 use serde_json::Value;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -169,13 +170,26 @@ pub fn char_at_position(
         + lsp_col_to_char_offset_in_line(rope.line(line), position.character, encoding)
 }
 
-/// 从文档末尾往前依次应用，前面的位置就不会被后面的改动推走。
-/// 同一处的多个插入要倒着来，结果才是服务器给出的顺序。
-pub fn edits_back_to_front(edits: &[LspTextEdit]) -> Vec<&LspTextEdit> {
+/// 换算成字符偏移，从前到后排列；同一处的多个插入保持服务器给出的顺序。
+/// 重叠的没法两个都改，留下前面的。
+pub fn char_edits(
+    rope: &Rope,
+    edits: &[LspTextEdit],
+    encoding: LspPositionEncoding,
+) -> Vec<(Range<usize>, String)> {
     let mut ordered: Vec<&LspTextEdit> = edits.iter().collect();
     ordered.sort_by_key(|edit| edit.range);
-    ordered.reverse();
-    ordered
+    let mut done = 0;
+    let edits = ordered.into_iter().filter_map(|edit| {
+        let start = char_at_position(rope, edit.range.start, encoding);
+        let end = char_at_position(rope, edit.range.end, encoding).max(start);
+        if start < done {
+            return None;
+        }
+        done = end;
+        Some((start..end, edit.new_text.clone()))
+    });
+    edits.collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

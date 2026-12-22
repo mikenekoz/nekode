@@ -1,13 +1,14 @@
 //! 补全候选的排序、筛选，以及选用时替换哪一段。
 
 use crate::kernel::completion::{rules_for, CodeContext, CompletionItem};
-use crate::kernel::editor::{EditorTabState, Snippet};
+use crate::kernel::editor::EditorTabState;
 use crate::kernel::language::LanguageId;
-use crate::kernel::services::ports::lsp::{char_at_position, position_at_char};
-use crate::kernel::services::ports::{LspCompletionItem, LspPositionEncoding, LspRange};
+use crate::kernel::services::ports::lsp::char_at_position;
+use crate::kernel::services::ports::{LspCompletionItem, LspPositionEncoding};
 use crate::kernel::state::CompletionPopupState;
 use crate::kernel::{EditorAction, Effect};
 use std::cmp::Reverse;
+use std::ops::Range;
 
 use super::completion_rank::CompletionRanker;
 
@@ -114,9 +115,9 @@ pub(in crate::kernel::store) fn completion_replace_range(
     requested_version: u64,
     item: &LspCompletionItem,
     encoding: LspPositionEncoding,
-) -> LspRange {
+) -> Range<usize> {
     let rope = tab.buffer.rope();
-    let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
+    let cursor = tab.buffer.cursor_char_offset();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let word_len = rope
         .chars_at(cursor)
@@ -125,34 +126,14 @@ pub(in crate::kernel::store) fn completion_replace_range(
     let word_start = cursor - word_len.count();
 
     let char_at = |position| char_at_position(rope, position, encoding);
-    let (start, end) = item
-        .replace_range
+    item.replace_range
         .filter(|_| tab.edit_version == requested_version)
         .map(|range| (char_at(range.start), char_at(range.end)))
         .filter(|(start, end)| start <= end && *end >= cursor)
         // 有的服务器把词前面的符号也算进来（`&s`），那部分要留着。
-        .map(|(start, end)| (start.max(word_start), end))
-        .unwrap_or((word_start, cursor));
-    LspRange {
-        start: position_at_char(rope, start, encoding),
-        end: position_at_char(rope, end, encoding),
-    }
-}
-
-/// 片段的文字刚插入到光标前面，开始填它的占位符。
-pub(in crate::kernel::store) fn begin_inserted_snippet(
-    tab: &mut EditorTabState,
-    snippet: &Snippet,
-    tab_size: u8,
-) {
-    let end = tab.buffer.cursor_char_offset();
-    let Some(start) = end.checked_sub(snippet.text.chars().count()) else {
-        return;
-    };
-    // 对不上说明中间又被改过，不去动光标。
-    if tab.buffer.rope().slice(start..end) == snippet.text.as_str() {
-        tab.begin_snippet(start, snippet, tab_size);
-    }
+        .map_or(word_start..cursor, |(start, end)| {
+            start.max(word_start)..end
+        })
 }
 
 #[cfg(test)]

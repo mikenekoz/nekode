@@ -28,10 +28,7 @@ impl EditorTabState {
             }
             let ch = rope.char(off);
             if let Some(other) = self.scan_matching(off, ch) {
-                return Some([
-                    self.buffer.cursor_pos_from_char_offset(off),
-                    self.buffer.cursor_pos_from_char_offset(other),
-                ]);
+                return Some([self.buffer.char_to_pos(off), self.buffer.char_to_pos(other)]);
             }
         }
         None

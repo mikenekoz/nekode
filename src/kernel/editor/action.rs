@@ -1,8 +1,10 @@
-use crate::models::{Granularity, OpId};
+use crate::models::{Granularity, Revision};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use super::ParsedSyntax;
 use super::ReloadRequest;
+use super::Snippet;
 use super::TabId;
 
 #[derive(Debug, Clone)]
@@ -29,18 +31,17 @@ pub enum EditorAction {
         pane: usize,
         text: String,
     },
-    ApplyTextEditToTab {
-        pane: usize,
-        tab_index: usize,
-        start_byte: usize,
-        end_byte: usize,
-        text: String,
+    /// 把几段文字（字符偏移，从前到后排列）换成新的，算一次编辑。
+    ReplaceRanges {
+        tab_id: TabId,
+        edits: Vec<(Range<usize>, String)>,
     },
-    ReplaceRangeChars {
-        pane: usize,
-        start_char: usize,
-        end_char: usize,
-        text: String,
+    /// 把主光标处的 `range` 换成片段，开始填它的占位符。`others` 是一起做的别的改动。
+    InsertSnippet {
+        tab_id: TabId,
+        range: Range<usize>,
+        snippet: Snippet,
+        others: Vec<(Range<usize>, String)>,
     },
     PlaceCursor {
         pane: usize,
@@ -78,8 +79,8 @@ pub enum EditorAction {
         pane: usize,
         path: PathBuf,
         success: bool,
-        // head：发起写盘那一刻的 HEAD，标识落盘内容；驱动保存后脏标记的重算。
-        head: OpId,
+        /// 写进磁盘的是哪个状态。
+        revision: Revision,
     },
     CloseTabs {
         pane: usize,

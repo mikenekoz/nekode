@@ -1,8 +1,7 @@
 //! 代码片段：带占位符的文字，以及插入之后用 Tab 在占位符之间跳转。
 
 use super::state::EditorTabState;
-use super::viewport;
-use crate::models::{EditOp, Granularity, OpKind, Selection};
+use crate::models::{Cursor, TextChange};
 use std::iter::Peekable;
 use std::ops::Range;
 use std::str::Chars;
@@ -152,8 +151,34 @@ pub(super) struct SnippetSession {
 }
 
 impl EditorTabState {
+    /// 把 `range` 换成片段，光标停在它后面，或者跳到第一个占位符。
+    /// `others` 是一起做的别的改动，比如加上 import，从前到后排列。
+    pub(crate) fn insert_snippet(
+        &mut self,
+        range: Range<usize>,
+        snippet: &Snippet,
+        mut others: Vec<(Range<usize>, String)>,
+        tab_size: u8,
+    ) -> bool {
+        others.retain(|(other, _)| other.end <= range.start || range.end <= other.start);
+        let index = others.partition_point(|(other, _)| other.end <= range.start);
+        let before = others[..index].iter();
+        let start = before.fold(range.start, |at, (other, text)| {
+            at - other.len() + text.chars().count()
+        });
+        others.insert(index, (range, snippet.text.clone()));
+
+        let changed = self.replace_ranges(others, tab_size);
+        let end = start + snippet.text.chars().count();
+        let mut cursors = self.cursors();
+        cursors[0] = Cursor::at(self.buffer.char_to_pos(end));
+        self.set_cursors(cursors);
+        self.begin_snippet(start, snippet, tab_size);
+        changed
+    }
+
     /// 片段刚插入到 `start`：光标跳到第一个占位符，之后可以用 Tab 逐个跳。
-    pub(crate) fn begin_snippet(&mut self, start: usize, snippet: &Snippet, tab_size: u8) {
+    fn begin_snippet(&mut self, start: usize, snippet: &Snippet, tab_size: u8) {
         let tabstops = snippet.tabstops.iter().map(|stop| Tabstop {
             index: stop.index,
             start: start + stop.start,
@@ -179,8 +204,8 @@ impl EditorTabState {
     pub fn active_tabstop(&self) -> Option<Range<(usize, usize)>> {
         let session = self.snippet_session.as_ref()?;
         let stop = session.tabstops[session.active];
-        let start = self.buffer.cursor_pos_from_char_offset(stop.start);
-        Some(start..self.buffer.cursor_pos_from_char_offset(stop.end))
+        let start = self.buffer.char_to_pos(stop.start);
+        Some(start..self.buffer.char_to_pos(stop.end))
     }
 
     pub(super) fn snippet_move_next(&mut self, tab_size: u8) -> bool {
@@ -210,39 +235,23 @@ impl EditorTabState {
     }
 
     fn select_tabstop(&mut self, stop: Tabstop, tab_size: u8) {
-        let start = self.buffer.cursor_pos_from_char_offset(stop.start);
-        let end = self.buffer.cursor_pos_from_char_offset(stop.end);
-        let selection = (start != end).then(|| {
-            let mut selection = Selection::new(start, Granularity::Char);
-            selection.update_cursor(end, self.buffer.rope());
-            selection
-        });
-        self.buffer.set_selection(selection);
-        self.buffer.set_cursor(end.0, end.1);
-        self.reset_cursor_goal_col();
+        let start = self.buffer.char_to_pos(stop.start);
+        let end = self.buffer.char_to_pos(stop.end);
+        self.set_cursors(vec![Cursor::selecting(start, end)]);
         self.viewport.follow_cursor = true;
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
+        self.follow_cursor(tab_size);
     }
 
     /// 正文改了：改在当前占位符里就跟着调整，改到别处就不再跳转。
-    pub(super) fn snippet_apply_edit(&mut self, op: &EditOp) {
+    pub(super) fn snippet_apply_edit(&mut self, changes: &[TextChange]) {
         let Some(session) = self.snippet_session.as_mut() else {
             return;
         };
-        let (start, end, inserted) = match &op.kind {
-            OpKind::Insert { char_offset, text } => (*char_offset, *char_offset, text.as_str()),
-            OpKind::Delete { start, end, .. } => (*start, *end, ""),
-            OpKind::Replace {
-                start,
-                end,
-                inserted,
-                ..
-            } => (*start, *end, inserted.as_str()),
-            OpKind::Batch { .. } => {
-                self.snippet_session = None;
-                return;
-            }
+        let [change] = changes else {
+            self.snippet_session = None;
+            return;
         };
+        let (start, end) = (change.start, change.end());
         let active = session.tabstops[session.active];
         let is_inside = active.start <= start && end <= active.end;
         // 到了 `$0` 就是写完了。
@@ -251,8 +260,7 @@ impl EditorTabState {
             return;
         }
 
-        let inserted_len = inserted.chars().count();
-        let shift = |offset: usize| offset + inserted_len - (end - start);
+        let shift = |offset: usize| offset - end + change.new_end();
         for (idx, stop) in session.tabstops.iter_mut().enumerate() {
             let is_around = stop.start <= active.start && active.end <= stop.end;
             if idx != session.active && stop.start >= active.end {

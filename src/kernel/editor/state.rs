@@ -1,5 +1,5 @@
 use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
-use crate::models::{EditHistory, Match, OpId, OpKind, SearchQuery, SecondaryCursor, TextBuffer};
+use crate::models::{Cursor, EditHistory, Match, SearchQuery, TextBuffer, TextChange};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -126,8 +126,9 @@ pub struct EditorTabState {
     pub history: EditHistory,
     pub dirty: bool,
     pub edit_version: u64,
-    pub last_edit_op_id: Option<OpId>,
-    pub(crate) secondary_cursors: Vec<SecondaryCursor>,
+    /// 上一个版本到现在的改动。重新载入之后没有，说不清改了什么。
+    pub last_changes: Vec<TextChange>,
+    pub(crate) secondary_cursors: Vec<Cursor>,
     pub(super) cursor_goal_col: Option<usize>,
     pub(super) snippet_session: Option<SnippetSession>,
     pub disk_state: DiskState,
@@ -160,7 +161,6 @@ impl EditorTabState {
             .unwrap_or_else(|| "Untitled".to_string());
 
         let buffer = TextBuffer::from_text(content);
-        let history = EditHistory::new();
         let syntax = SyntaxDocument::for_path(&path, buffer.rope());
 
         Self {
@@ -172,10 +172,10 @@ impl EditorTabState {
                 height: config.default_viewport_height,
                 ..EditorViewportState::default()
             },
-            history,
+            history: EditHistory::default(),
             dirty: false,
             edit_version: 0,
-            last_edit_op_id: None,
+            last_changes: Vec::new(),
             secondary_cursors: Vec::new(),
             cursor_goal_col: None,
             snippet_session: None,
@@ -202,59 +202,8 @@ impl EditorTabState {
         self.snippet_session = None;
     }
 
-    /// 取出所有光标，第一个是主光标。
-    pub(super) fn take_cursors(&mut self) -> Vec<SecondaryCursor> {
-        let primary = SecondaryCursor {
-            pos: self.buffer.cursor(),
-            selection: self.buffer.selection().cloned(),
-            goal_col: self.cursor_goal_col,
-        };
-        let mut cursors = vec![primary];
-        cursors.append(&mut self.secondary_cursors);
-        cursors
-    }
-
-    /// 放回 [`take_cursors`](Self::take_cursors) 取出的光标，重叠的合并成一个。
-    pub(super) fn put_cursors(&mut self, cursors: Vec<SecondaryCursor>) {
-        let mut cursors = cursors.into_iter();
-        let Some(primary) = cursors.next() else {
-            return;
-        };
-        self.secondary_cursors = cursors.collect();
-        self.cursor_goal_col = primary.goal_col;
-        self.buffer.set_cursor(primary.pos.0, primary.pos.1);
-        self.buffer.set_selection(primary.selection);
-        self.merge_cursors();
-    }
-
-    pub(super) fn merge_cursors(&mut self) {
-        let merged = crate::models::cursor_set::merge_overlapping(
-            self.buffer.cursor(),
-            self.buffer.selection(),
-            &mut self.secondary_cursors,
-        );
-        let (row, col) = merged.primary_pos;
-        self.buffer.set_cursor(row, col);
-        self.buffer.set_selection(merged.primary_selection);
-    }
-    pub(crate) fn reset_cursor_goal_col(&mut self) {
-        self.cursor_goal_col = None;
-    }
-
-    pub(crate) fn cursor_goal_col_or_current(&self) -> usize {
-        self.cursor_goal_col.unwrap_or(self.buffer.cursor().1)
-    }
-
-    pub(crate) fn set_cursor_goal_col(&mut self, col: usize) {
-        self.cursor_goal_col = Some(col);
-    }
-
     pub(crate) fn is_multi_cursor(&self) -> bool {
         !self.secondary_cursors.is_empty()
-    }
-
-    pub(crate) fn clear_secondary_cursors(&mut self) {
-        self.secondary_cursors.clear();
     }
 
     pub fn next_reload_request_id(&mut self) -> u64 {
@@ -481,22 +430,6 @@ impl EditorTabState {
             .map(|line| line as usize)
     }
 
-    pub(crate) fn next_visible_row_at_or_after(&self, row: usize) -> Option<usize> {
-        let total_lines = self.buffer.len_lines().max(1);
-        if row >= total_lines {
-            return None;
-        }
-
-        let Some(folding) = self.folding.as_ref() else {
-            return Some(row);
-        };
-
-        let total = total_lines.min(u32::MAX as usize) as u32;
-        folding
-            .next_visible_line_at_or_after(row.min(u32::MAX as usize) as u32, total)
-            .map(|line| line as usize)
-    }
-
     pub(crate) fn prev_visible_row_before(&self, row: usize) -> Option<usize> {
         if row == 0 {
             return None;
@@ -526,81 +459,52 @@ impl EditorTabState {
             .map(|line| line as usize)
     }
 
-    pub(crate) fn fold_toggle_at_cursor(&mut self, tab_size: u8) -> bool {
+    pub(super) fn fold_toggle_at_cursor(&mut self, tab_size: u8) -> bool {
+        self.fold_at_cursor(FoldingState::toggle, tab_size)
+    }
+
+    pub(super) fn fold_close_at_cursor(&mut self, tab_size: u8) -> bool {
+        self.fold_at_cursor(FoldingState::collapse, tab_size)
+    }
+
+    pub(super) fn fold_open_at_cursor(&mut self, tab_size: u8) -> bool {
+        self.fold_at_cursor(FoldingState::expand, tab_size)
+    }
+
+    /// 折叠或展开光标所在的那一段。光标被折进去时移到这一段的第一行。
+    fn fold_at_cursor(
+        &mut self,
+        change: impl FnOnce(&mut FoldingState, u32) -> bool,
+        tab_size: u8,
+    ) -> bool {
         let (row, col) = self.buffer.cursor();
-        let cursor_line = row.min(u32::MAX as usize) as u32;
-        let Some(state) = self.folding.as_mut() else {
+        let Some(folding) = self.folding.as_mut() else {
             return false;
         };
-        let Some(start_line) = state.target_start_line_for(cursor_line) else {
+        let Some(start) = folding.target_start_line_for(row as u32) else {
             return false;
         };
-
-        let end_line = state.fold_end(start_line);
-        let toggled = state.toggle(start_line);
-        if !toggled {
+        if !change(folding, start) {
             return false;
         }
-
-        if state.is_folded(start_line)
-            && end_line.is_some_and(|end| cursor_line > start_line && cursor_line <= end)
-        {
-            let target_row = start_line as usize;
-            let len = self.buffer.line_grapheme_len(target_row);
-            self.buffer.set_cursor(target_row, col.min(len));
-            self.set_cursor_goal_col(col);
-            self.buffer.update_selection_cursor(self.buffer.cursor());
+        if folding.hidden_range_containing(row as u32).is_some() {
+            let row = start as usize;
+            let pos = (row, col.min(self.buffer.line_grapheme_len(row)));
+            self.set_cursors(vec![Cursor {
+                goal_col: Some(col),
+                ..Cursor::at(pos)
+            }]);
         }
-
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
+        self.follow_cursor(tab_size);
         true
     }
 
-    pub(crate) fn fold_close_at_cursor(&mut self, tab_size: u8) -> bool {
-        let (row, col) = self.buffer.cursor();
-        let cursor_line = row.min(u32::MAX as usize) as u32;
-        let Some(state) = self.folding.as_mut() else {
-            return false;
-        };
-        let Some(start_line) = state.target_start_line_for(cursor_line) else {
-            return false;
-        };
-
-        let end_line = state.fold_end(start_line);
-        let changed = state.collapse(start_line);
-        if !changed {
-            return false;
+    /// 光标所在的行被折叠起来了，就展开。
+    pub(super) fn unfold_cursor(&mut self) {
+        let row = self.buffer.cursor().0 as u32;
+        if let Some(folding) = self.folding.as_mut() {
+            folding.reveal(row);
         }
-
-        if end_line.is_some_and(|end| cursor_line > start_line && cursor_line <= end) {
-            let target_row = start_line as usize;
-            let len = self.buffer.line_grapheme_len(target_row);
-            self.buffer.set_cursor(target_row, col.min(len));
-            self.set_cursor_goal_col(col);
-            self.buffer.update_selection_cursor(self.buffer.cursor());
-        }
-
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
-        true
-    }
-
-    pub(crate) fn fold_open_at_cursor(&mut self, tab_size: u8) -> bool {
-        let (row, _col) = self.buffer.cursor();
-        let cursor_line = row.min(u32::MAX as usize) as u32;
-        let Some(state) = self.folding.as_mut() else {
-            return false;
-        };
-        let Some(start_line) = state.target_start_line_for(cursor_line) else {
-            return false;
-        };
-
-        let changed = state.expand(start_line);
-        if !changed {
-            return false;
-        }
-
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
-        true
     }
 
     pub fn set_folding_ranges_from_slice(
@@ -643,12 +547,12 @@ impl EditorTabState {
         self.folding = None;
     }
 
-    /// `change` 已经作用在正文上；语法树和诊断标记跟着更新。
-    pub(super) fn follow_change(&mut self, change: &OpKind) {
+    /// 正文已经改好了，语法树和诊断标记跟着更新。
+    pub(super) fn follow_changes(&mut self, changes: &[TextChange]) {
         if let Some(syntax) = &mut self.syntax {
-            syntax.apply_change(self.buffer.rope(), change);
+            syntax.apply_changes(self.buffer.rope(), changes);
         }
-        self.diagnostics.apply_edit(change);
+        self.diagnostics.apply_changes(changes);
     }
 
     pub(super) fn next_parse_job(&mut self) -> Option<ParseJob> {
@@ -661,18 +565,14 @@ impl EditorTabState {
             .is_some_and(|syntax| syntax.accept(parsed))
     }
 
-    pub(super) fn bump_version(&mut self) {
-        self.edit_version = self.edit_version.saturating_add(1);
-    }
-
     pub fn reload_from_content(&mut self, content: &str, config: &EditorConfig) {
-        use crate::models::{EditHistory, TextBuffer};
         self.buffer = TextBuffer::from_text(content);
-        self.history = EditHistory::new();
+        self.history = EditHistory::default();
         self.dirty = false;
         self.edit_version = self.edit_version.saturating_add(1);
-        self.last_edit_op_id = None;
+        self.last_changes.clear();
         self.secondary_cursors.clear();
+        self.cursor_goal_col = None;
         self.snippet_session = None;
         self.disk_state = DiskState::ReloadedFromDisk { at: Instant::now() };
         self.syntax = self
@@ -768,14 +668,6 @@ impl FoldingState {
         }
     }
 
-    fn is_folded(&self, start_line: u32) -> bool {
-        self.collapsed.contains(&start_line)
-    }
-
-    fn fold_end(&self, start_line: u32) -> Option<u32> {
-        self.fold_starts.get(&start_line).copied()
-    }
-
     fn target_start_line_for(&self, cursor_line: u32) -> Option<u32> {
         if self.fold_starts.contains_key(&cursor_line) {
             return Some(cursor_line);
@@ -794,33 +686,40 @@ impl FoldingState {
     }
 
     fn toggle(&mut self, start_line: u32) -> bool {
-        if !self.fold_starts.contains_key(&start_line) {
-            return false;
+        match self.collapsed.contains(&start_line) {
+            true => self.expand(start_line),
+            false => self.collapse(start_line),
         }
-        if !self.collapsed.insert(start_line) {
-            self.collapsed.remove(&start_line);
-        }
-        self.hidden_ranges = Self::build_hidden_ranges(&self.collapsed, &self.fold_starts);
-        true
     }
 
     fn collapse(&mut self, start_line: u32) -> bool {
-        if !self.fold_starts.contains_key(&start_line) {
-            return false;
-        }
-        let changed = self.collapsed.insert(start_line);
-        if changed {
-            self.hidden_ranges = Self::build_hidden_ranges(&self.collapsed, &self.fold_starts);
-        }
+        let changed =
+            self.fold_starts.contains_key(&start_line) && self.collapsed.insert(start_line);
+        self.refresh_hidden_ranges();
         changed
     }
 
     fn expand(&mut self, start_line: u32) -> bool {
         let changed = self.collapsed.remove(&start_line);
-        if changed {
-            self.hidden_ranges = Self::build_hidden_ranges(&self.collapsed, &self.fold_starts);
-        }
+        self.refresh_hidden_ranges();
         changed
+    }
+
+    /// 展开盖住 `line` 的每一层。
+    fn reveal(&mut self, line: u32) {
+        if self.hidden_range_containing(line).is_none() {
+            return;
+        }
+        let fold_starts = &self.fold_starts;
+        self.collapsed.retain(|start| {
+            let end = fold_starts.get(start).copied().unwrap_or(*start);
+            !(*start < line && line <= end)
+        });
+        self.refresh_hidden_ranges();
+    }
+
+    fn refresh_hidden_ranges(&mut self) {
+        self.hidden_ranges = Self::build_hidden_ranges(&self.collapsed, &self.fold_starts);
     }
 
     fn hidden_range_containing(&self, line: u32) -> Option<(u32, u32)> {

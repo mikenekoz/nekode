@@ -14,13 +14,13 @@ impl LspClient {
         self.doc_versions.get(path) != Some(&version)
     }
 
-    /// `change` 是上一个版本到 `version` 的改动。服务器手里不是上一个版本时用不上，
-    /// 那就发送全文。
+    /// `changes` 是上一个版本到 `version` 的改动，依次应用。没有，或者服务器手里不是上一个
+    /// 版本，就发送全文。
     pub fn sync_document(
         &mut self,
         path: &Path,
         version: u64,
-        change: Option<LspTextChange>,
+        mut changes: Vec<LspTextChange>,
         text: impl FnOnce() -> String,
     ) {
         if !self.ensure_started() || !self.needs_sync(path, version) {
@@ -42,18 +42,18 @@ impl LspClient {
             });
         };
 
-        let change = change
-            .filter(|_| known_version + 1 == version)
-            .unwrap_or_else(|| LspTextChange {
+        if changes.is_empty() || known_version + 1 != version {
+            changes = vec![LspTextChange {
                 range: None,
                 text: text(),
-            });
+            }];
+        }
         self.notify::<DidChangeTextDocument>(lsp_types::DidChangeTextDocumentParams {
             text_document: lsp_types::VersionedTextDocumentIdentifier {
                 uri,
                 version: lsp_version(version),
             },
-            content_changes: vec![text_change_event(change)],
+            content_changes: changes.into_iter().map(text_change_event).collect(),
         });
     }
 

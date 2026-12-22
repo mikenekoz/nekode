@@ -225,17 +225,17 @@ fn changes_are_incremental_only_right_after_the_known_version() {
         range: Some(LspRange { start: at, end: at }),
         text: "a".to_string(),
     };
-    let mut content = |version, change| {
-        client.sync_document(path, version, change, || "full".to_string());
+    let mut content = |version, changes| {
+        client.sync_document(path, version, changes, || "full".to_string());
         rx.try_iter().next().map(|msg| match msg {
             Message::Notification(msg) => msg.params["contentChanges"][0]["text"].clone(),
             other => panic!("unexpected {other:?}"),
         })
     };
-    assert_eq!(content(1, Some(change.clone())), None);
-    assert_eq!(content(2, Some(change.clone())), Some(json!("a")));
-    assert_eq!(content(4, Some(change)), Some(json!("full")));
-    assert_eq!(content(5, None), Some(json!("full")));
+    assert_eq!(content(1, vec![change.clone()]), None);
+    assert_eq!(content(2, vec![change.clone()]), Some(json!("a")));
+    assert_eq!(content(4, vec![change]), Some(json!("full")));
+    assert_eq!(content(5, Vec::new()), Some(json!("full")));
 }
 
 #[test]

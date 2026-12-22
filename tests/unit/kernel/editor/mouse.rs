@@ -1,103 +1,53 @@
-use crate::kernel::editor::{EditorTabState, TabId};
-use crate::kernel::services::ports::EditorConfig;
-use crate::models::Granularity;
+use super::super::marked::{open, show};
+use super::*;
 
-fn tab_with_content(text: &str, viewport_height: usize) -> EditorTabState {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
-    tab.buffer = crate::models::TextBuffer::from_text(text);
-    tab.viewport.height = viewport_height;
-    tab.viewport.width = 40;
-    tab
-}
-
-#[test]
-fn place_cursor_word_selects_word() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 1, Granularity::Word, tab_size);
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("Hello"));
-}
-
-#[test]
-fn extend_selection_updates_cursor_and_selection() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 0, Granularity::Char, tab_size);
-    tab.extend_selection(0, 5, tab_size);
-
-    let (row, col) = tab.buffer.cursor();
-    assert_eq!(row, 0);
-    assert_eq!(col, 5);
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("Hello"));
-}
-
-#[test]
-fn end_selection_gesture_clears_empty_char_selection() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    // Place cursor creates a Char selection at (0,0) which is empty
-    tab.place_cursor(0, 0, Granularity::Char, tab_size);
-    assert!(tab.buffer.selection().is_some());
-
+/// 按下、拖到最后一处、松开之后的样子。
+fn drag(text: &str, granularity: Granularity, path: &[Pos]) -> String {
+    let mut tab = open("a.txt", text);
+    let (start, rest) = path.split_first().unwrap();
+    tab.place_cursor(start.0, start.1, granularity, 4);
+    for (row, col) in rest {
+        tab.extend_selection(*row, *col, 4);
+    }
     tab.end_selection_gesture();
-    assert!(tab.buffer.selection().is_none());
+    show(&tab)
 }
 
 #[test]
-fn end_selection_gesture_keeps_nonempty_selection() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 0, Granularity::Char, tab_size);
-    tab.extend_selection(0, 5, tab_size);
-
-    tab.end_selection_gesture();
-    // Selection is non-empty, should be kept
-    assert!(tab.buffer.selection().is_some());
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("Hello"));
+fn clicking_and_dragging() {
+    use Granularity::*;
+    let text = "one two three\nfour\nfive";
+    let cases: &[(Granularity, &[Pos], &str)] = &[
+        (Char, &[(0, 1)], "o^ne two three\nfour\nfive"),
+        (Char, &[(0, 1), (0, 5)], "o~ne t^wo three\nfour\nfive"),
+        (Char, &[(0, 5), (0, 1)], "o^ne t~wo three\nfour\nfive"),
+        (Word, &[(0, 5)], "one ~two^ three\nfour\nfive"),
+        // 按单词、按行拖动时，经过的整个选上，一开始点的那个始终选着。
+        (Word, &[(0, 5), (0, 9)], "one ~two three^\nfour\nfive"),
+        (Word, &[(0, 5), (0, 1)], "^one two~ three\nfour\nfive"),
+        (
+            Word,
+            &[(0, 5), (0, 1), (0, 5)],
+            "one ~two^ three\nfour\nfive",
+        ),
+        (Line, &[(1, 2)], "one two three\n~four^\nfive"),
+        (Line, &[(1, 2), (2, 1)], "one two three\n~four\nfive^"),
+        (Line, &[(1, 2), (0, 9)], "^one two three\nfour~\nfive"),
+    ];
+    for (granularity, path, expected) in cases {
+        let shown = drag(text, *granularity, path);
+        assert_eq!(shown, *expected, "{granularity:?} {path:?}");
+    }
 }
 
 #[test]
-fn end_selection_gesture_keeps_word_selection() {
-    let mut tab = tab_with_content("Hello World\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 1, Granularity::Word, tab_size);
-    // Word selection is non-empty even without extend
-    tab.end_selection_gesture();
-    assert!(tab.buffer.selection().is_some());
-}
-
-#[test]
-fn place_cursor_line_selects_full_line() {
-    let mut tab = tab_with_content("Hello World\nSecond line\n", 10);
-    let tab_size = EditorConfig::default().tab_size;
-
-    tab.place_cursor(0, 3, Granularity::Line, tab_size);
-    let text = tab.buffer.get_selection_text();
-    assert!(text.is_some());
-    let text = text.unwrap();
-    assert!(text.contains("Hello World"));
-}
-
-#[test]
-fn add_cursor_at_demotes_old_primary() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
-    tab.buffer = crate::models::TextBuffer::from_text("abc\ndef\n");
-    tab.viewport.height = 10;
-    tab.viewport.width = 40;
-
-    tab.buffer.set_cursor(0, 1);
-    assert!(tab.secondary_cursors.is_empty());
-
-    let changed = tab.add_cursor_at(1, 2, config.tab_size);
-    assert!(changed);
+fn adding_a_cursor_makes_it_the_primary_one() {
+    let mut tab = open("a.txt", "a^bc\ndef\n");
+    assert!(tab.add_cursor_at(1, 2, 4));
+    assert_eq!(show(&tab), "a^bc\nde^f\n");
     assert_eq!(tab.buffer.cursor(), (1, 2));
-    assert_eq!(tab.secondary_cursors.len(), 1);
-    assert_eq!(tab.secondary_cursors[0].pos, (0, 1));
+    assert!(!tab.add_cursor_at(1, 2, 4), "there is one already");
+    // 普通单击又回到一个光标。
+    tab.place_cursor(0, 0, Granularity::Char, 4);
+    assert_eq!(show(&tab), "^abc\ndef\n");
 }

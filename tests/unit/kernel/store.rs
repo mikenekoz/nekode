@@ -7,7 +7,7 @@ use crate::kernel::services::ports::{
 use crate::kernel::state::{
     ContextMenuRequest, EditorTarget, PendingAction, PendingEditorNavigation,
 };
-use crate::models::{FileTree, Granularity, LoadState, NodeKind, Selection};
+use crate::models::{FileTree, LoadState, NodeKind, Selection};
 use std::ffi::{OsStr, OsString};
 use std::time::Instant;
 use tempfile::tempdir;
@@ -164,7 +164,7 @@ fn escape_clears_editor_selection() {
         .active_tab_mut()
         .unwrap();
     tab.buffer
-        .set_selection(Some(Selection::new((0, 0), Granularity::Char)));
+        .set_selection(Some(Selection::between((0, 0), (0, 2))));
 
     let result = store.dispatch(Action::RunCommand(Command::Escape));
 

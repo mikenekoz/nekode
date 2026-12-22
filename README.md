@@ -134,6 +134,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Shift + Arrows` / `Home` / `End` | Extend selection |
 | `Ctrl + Shift + ←` / `→` | Extend selection by word |
 | `PageUp` / `PageDown` | Page up / down |
+| A bracket or quote with a selection | Wrap the selection in the pair |
 
 **Multiple Cursors**
 

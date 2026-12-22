@@ -4,7 +4,7 @@ use super::state::{
     EditorPaneState, EditorTabState, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
 use crate::core::{text_input, Command};
-use crate::models::{Match, SearchQuery};
+use crate::models::{Cursor, Match, SearchQuery, TextChange};
 
 /// 搜索结果是在哪一份文字里、按什么条件找出来的。
 #[derive(Debug, PartialEq, Eq)]
@@ -123,10 +123,7 @@ impl EditorPaneState {
                 self.search_bar.query.is_regex = false;
                 self.search_bar.query.pattern = selected;
                 let start = tab.buffer.selection().map(|selection| selection.range().0);
-                if let Some((row, col)) = start {
-                    tab.buffer.set_cursor(row, col);
-                    tab.buffer.clear_selection();
-                }
+                tab.set_cursors(start.into_iter().map(Cursor::at).collect());
             }
         }
         self.search_bar.show(mode);
@@ -202,7 +199,7 @@ impl EditorPaneState {
             return false;
         };
         let start = tab.buffer.rope().byte_to_char(found.start);
-        tab.buffer.cursor() == tab.buffer.cursor_pos_from_char_offset(start)
+        tab.buffer.cursor() == tab.buffer.char_to_pos(start)
     }
 
     /// 换掉当前这一处，然后跳到下一处。光标不在它上面时先跳过去，看清楚要换的是哪里。
@@ -212,6 +209,12 @@ impl EditorPaneState {
         };
         if self.is_at_current_match() {
             self.replace_matches(&[found], tab_size);
+            // 从换上去的内容后面接着找，不要又找到它自己。
+            if let Some(tab) = self.active_tab_mut() {
+                let end = tab.last_changes.first().map(TextChange::new_end);
+                let end = end.map(|end| tab.buffer.rope().char_to_byte(end));
+                tab.goto_byte_offset(end.unwrap_or(found.end), tab_size);
+            }
             self.refresh_search();
         }
         self.goto_current_match(tab_size)

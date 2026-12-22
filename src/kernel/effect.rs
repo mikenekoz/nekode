@@ -5,7 +5,8 @@ use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding,
     LspRange, LspResourceOp, LspWorkspaceFileEdit,
 };
-use crate::models::{Matcher, OpId};
+use crate::models::{Matcher, Revision};
+use ropey::Rope;
 
 #[derive(Debug, Clone)]
 pub enum Effect {
@@ -45,12 +46,9 @@ pub enum Effect {
     WriteFile {
         pane: usize,
         path: PathBuf,
-        // version：单调计数器，仅用于回调的去重/排序（LSP 同步）。
-        version: u64,
-        // head：发起写盘那一刻的编辑历史 HEAD，标识被写入磁盘的内容。
-        // 保存成功后据此判断当前缓冲区是否仍等于磁盘内容，避免用 version
-        // 计数器误判（undo/redo 会前进 version 却不改变内容）。
-        head: OpId,
+        rope: Rope,
+        /// `rope` 是哪个状态的内容，写完之后据此判断还有没有未保存的修改。
+        revision: Revision,
     },
     SetClipboardText(String),
     RequestClipboardText {

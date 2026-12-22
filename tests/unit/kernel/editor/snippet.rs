@@ -1,3 +1,4 @@
+use super::super::marked::{open, run, show};
 use super::*;
 use crate::core::Command;
 use crate::kernel::editor::TabId;
@@ -57,8 +58,7 @@ fn inserted(source: &str) -> EditorTabState {
     let config = EditorConfig::default();
     let mut tab = EditorTabState::from_file(TabId::new(1), "a.rs".into(), "", &config);
     let snippet = Snippet::parse(source);
-    tab.insert_text(&snippet.text, 4);
-    tab.begin_snippet(0, &snippet, 4);
+    tab.insert_snippet(0..0, &snippet, Vec::new(), 4);
     tab
 }
 
@@ -68,6 +68,31 @@ fn press(tab: &mut EditorTabState, command: Command) {
 
 fn selected(tab: &EditorTabState) -> String {
     tab.buffer.get_selection_text().unwrap_or_default()
+}
+
+#[test]
+fn a_snippet_replaces_its_range_along_with_other_edits() {
+    let insert = |marked: &str, range, source: &str, others: &[(Range<usize>, &str)]| {
+        let mut tab = open("a.rs", marked);
+        let others = others
+            .iter()
+            .map(|(range, text)| (range.clone(), text.to_string()));
+        tab.insert_snippet(range, &Snippet::parse(source), others.collect(), 4);
+        let shown = show(&tab);
+        run(&mut tab, Command::Undo);
+        assert_eq!(tab.buffer.text(), open("a.rs", marked).buffer.text());
+        shown
+    };
+    let import = [(0..0, "use b;\n"), (4..5, "")];
+    assert_eq!(insert("a fo^;", 2..4, "foo", &import), "use b;\na foo^");
+    assert_eq!(
+        insert("a fo^;", 2..4, "f(${1:x})", &import),
+        "use b;\na f(~x^)"
+    );
+    // 连光标后面的部分一起换掉时，光标也停在末尾。
+    assert_eq!(insert("fo^bar;", 0..5, "foobaz", &[]), "foobaz^;");
+    // 和片段重叠的改动不要。
+    assert_eq!(insert("fo^;", 0..2, "foo", &[(1..3, "x")]), "foo^;");
 }
 
 #[test]

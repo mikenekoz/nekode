@@ -1,6 +1,7 @@
 use lsp_server::{Message, Notification, Request, Response};
 use lsp_types::notification::Notification as _;
 use lsp_types::request::Request as _;
+use ropey::Rope;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Write};
@@ -73,6 +74,23 @@ impl Trace {
     }
 }
 
+/// 位置按 UTF-16 算。
+fn apply_change(document: &mut Rope, change: &lsp_types::TextDocumentContentChangeEvent) {
+    let Some(range) = change.range else {
+        *document = Rope::from_str(&change.text);
+        return;
+    };
+    let char_at = |position: lsp_types::Position| {
+        let line = document.line_to_char(position.line as usize);
+        let column = document.char_to_utf16_cu(line) + position.character as usize;
+        document.utf16_cu_to_char(column)
+    };
+    let range = char_at(range.start)..char_at(range.end);
+    let start = range.start;
+    document.remove(range);
+    document.insert(start, &change.text);
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -83,6 +101,8 @@ fn main() {
     let mut trace = Trace::from_env();
     let mut workspace_root: Option<PathBuf> = None;
     let mut next_server_request_id: i32 = 1;
+    // 最近打开的那个文件，跟着编辑器发来的增量更新。
+    let mut document = Rope::new();
 
     loop {
         let msg = match Message::read(&mut reader) {
@@ -131,6 +151,7 @@ fn main() {
                                 lsp_types::DidOpenTextDocumentParams,
                             >(not.params.clone())
                             {
+                                document = Rope::from_str(&params.text_document.text);
                                 trace.log(&format!(
                                     "didOpen languageId {}",
                                     params.text_document.language_id
@@ -141,6 +162,10 @@ fn main() {
                                 lsp_types::DidChangeTextDocumentParams,
                             >(not.params.clone())
                             {
+                                for change in &params.content_changes {
+                                    apply_change(&mut document, change);
+                                }
+                                trace.log(&format!("text {}", json!(document.to_string())));
                                 let details: Vec<Value> = params
                                     .content_changes
                                     .iter()

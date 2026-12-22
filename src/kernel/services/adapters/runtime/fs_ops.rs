@@ -1,6 +1,6 @@
 //! 对文件系统的改动：写、建、移、复制、删。都会阻塞，只在后台线程里调用。
 
-use crate::kernel::services::ports::lsp::{char_at_position, edits_back_to_front};
+use crate::kernel::services::ports::lsp::char_edits;
 use crate::kernel::services::ports::{LspPositionEncoding, LspResourceOp, LspTextEdit};
 use ropey::Rope;
 use std::fs::{self, File};
@@ -195,11 +195,11 @@ pub(super) fn apply_text_edits(
     encoding: LspPositionEncoding,
 ) -> io::Result<()> {
     let mut rope = Rope::from_str(&fs::read_to_string(path)?);
-    for edit in edits_back_to_front(edits) {
-        let start = char_at_position(&rope, edit.range.start, encoding);
-        let end = char_at_position(&rope, edit.range.end, encoding).max(start);
-        rope.remove(start..end);
-        rope.insert(start, &edit.new_text);
+    // 从后往前改，前面的位置就不会被推走。
+    for (range, text) in char_edits(&rope, edits, encoding).into_iter().rev() {
+        let start = range.start;
+        rope.remove(range);
+        rope.insert(start, &text);
     }
     write_rope(path, &rope)
 }

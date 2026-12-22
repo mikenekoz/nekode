@@ -3,7 +3,7 @@ use crate::kernel::editor::{
     EditorPaneState, EditorTabState, HighlightKind, HighlightSpan, SearchBarMode, Snippet, TabId,
 };
 use crate::kernel::services::ports::EditorConfig;
-use crate::models::{Granularity, Selection};
+use crate::models::Selection;
 use crate::ui::backend::test::TestBackend;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
@@ -243,8 +243,7 @@ fn paint_editor_pane_selection_background_overrides_search_match_background() {
         "hello world hello\n",
         &config,
     );
-    let mut selection = Selection::new((0, 12), Granularity::Char);
-    selection.update_cursor((0, 17), tab.buffer.rope());
+    let selection = Selection::between((0, 12), (0, 17));
     tab.buffer.set_selection(Some(selection));
     pane.tabs.push(tab);
     pane.active = 0;
@@ -282,14 +281,10 @@ fn paint_editor_pane_snippet_placeholder_background_highlights_active_tabstop() 
     let config = EditorConfig::default();
     let mut pane = EditorPaneState::new();
 
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("snippet.rs"),
-        "fn name(arg) {  }\n",
-        &config,
-    );
+    let mut tab =
+        EditorTabState::from_file(TabId::new(1), PathBuf::from("snippet.rs"), "\n", &config);
     let snippet = Snippet::parse("fn ${1:name}(${2:arg}) { $0 }");
-    tab.begin_snippet(0, &snippet, config.tab_size);
+    tab.insert_snippet(0..0, &snippet, Vec::new(), config.tab_size);
     tab.buffer.clear_selection();
     tab.buffer.set_cursor(0, 0);
     pane.tabs.push(tab);
@@ -367,8 +362,7 @@ fn paint_editor_pane_indent_guides_respect_selection_background() {
         "    fn main() {}\n",
         &config,
     );
-    let mut sel = Selection::new((0, 0), Granularity::Char);
-    sel.update_cursor((0, 6), tab.buffer.rope());
+    let sel = Selection::between((0, 0), (0, 6));
     tab.buffer.set_selection(Some(sel));
     pane.tabs.push(tab);
     pane.active = 0;

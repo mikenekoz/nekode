@@ -1,140 +1,94 @@
-use super::edit_op::{EditOp, OpId, OpKind};
-use ropey::Rope;
-use rustc_hash::FxHashMap;
+//! 撤销和重做。只记在内存里，不落盘。
 
-#[derive(Clone, Debug)]
-pub struct UndoResult {
-    pub rope: Rope,
-    pub cursor: (usize, usize),
-    pub secondary_cursors: Option<Vec<(usize, usize)>>,
-    /// 实际施加到 rope 上的改动，供依赖位置的数据跟着移动。
-    pub change: OpKind,
-}
+use super::cursor::Pos;
+use super::TextChange;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 纯内存撤销/重做 DAG。
+/// 正文的一个状态。撤销回同一处时是同一个值，用来判断内容和磁盘上的是不是一样。
 ///
-/// 历史只在进程内维护，不落盘——磁盘持久化 / 恢复子系统（备份文件、检查点快照、
-/// reflog/checkout）已整体移除，因为生产从未启用它（`ops_file_path` 恒为 None）。
-/// undo/redo 全程增量：对调用方传入的当前 Rope 应用 `op` 的逆 / 正变换，无需基线快照。
-pub struct EditHistory {
-    ops: FxHashMap<OpId, EditOp>,
-    head: OpId,
-    saved_head: OpId,
-    children: FxHashMap<OpId, Vec<OpId>>,
-    preferred_child: FxHashMap<OpId, OpId>,
+/// 刚打开的文件是默认值；之后每次编辑换一个新的，不同文件之间也不重复。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revision(u64);
+
+impl Revision {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
-impl Default for EditHistory {
-    fn default() -> Self {
-        Self::new()
-    }
+struct Edit {
+    revision: Revision,
+    changes: Vec<TextChange>,
+    cursors_before: Vec<Pos>,
+    cursors_after: Vec<Pos>,
+}
+
+/// 撤销或重做一步要做的事：应用这些改动，再把光标放到这里。
+#[derive(Debug, PartialEq, Eq)]
+pub struct HistoryStep {
+    pub changes: Vec<TextChange>,
+    /// 第一个是主光标。
+    pub cursors: Vec<Pos>,
+}
+
+#[derive(Default)]
+pub struct EditHistory {
+    edits: Vec<Edit>,
+    /// 前面这么多个是生效的，后面的是撤销掉的，还可以重做。
+    done: usize,
+    saved: Revision,
 }
 
 impl EditHistory {
-    /// 创建空历史。
-    pub fn new() -> Self {
-        Self {
-            ops: FxHashMap::default(),
-            head: OpId::root(),
-            saved_head: OpId::root(),
-            children: FxHashMap::default(),
-            preferred_child: FxHashMap::default(),
-        }
+    /// 记下一次编辑。撤销掉的那些就不能再重做了。
+    pub fn push(
+        &mut self,
+        changes: Vec<TextChange>,
+        cursors_before: Vec<Pos>,
+        cursors_after: Vec<Pos>,
+    ) {
+        self.edits.truncate(self.done);
+        self.edits.push(Edit {
+            revision: Revision::next(),
+            changes,
+            cursors_before,
+            cursors_after,
+        });
+        self.done += 1;
     }
 
-    /// 记录新操作。
-    pub fn push(&mut self, op: EditOp) {
-        let op_id = op.id;
-        let parent_id = op.parent;
-
-        self.ops.insert(op_id, op);
-        self.children.entry(parent_id).or_default().push(op_id);
-        self.preferred_child.insert(parent_id, op_id);
-        self.head = op_id;
-    }
-
-    /// Undo：返回恢复后的 Rope 和光标位置。
-    pub fn undo(&mut self, current_rope: &Rope) -> Option<UndoResult> {
-        let current_id = self.head;
-        if current_id.is_root() {
-            return None;
-        }
-
-        let current_op = self.ops.get(&current_id)?;
-        let cursor_pos = current_op.cursor_before();
-        let secondary_cursors = current_op.extra_cursors_before.clone();
-        let parent_id = current_op.parent;
-
-        self.preferred_child.insert(parent_id, current_id);
-
-        let mut rope = current_rope.clone();
-        let change = current_op.inverse();
-        change.apply(&mut rope);
-
-        // 移动 HEAD 到父节点
-        self.head = parent_id;
-
-        Some(UndoResult {
-            rope,
-            cursor: cursor_pos,
-            secondary_cursors,
-            change,
+    pub fn undo(&mut self) -> Option<HistoryStep> {
+        self.done = self.done.checked_sub(1)?;
+        let edit = &self.edits[self.done];
+        Some(HistoryStep {
+            changes: edit.changes.iter().rev().map(TextChange::inverse).collect(),
+            cursors: edit.cursors_before.clone(),
         })
     }
 
-    /// Redo：沿着最近的分支前进。
-    pub fn redo(&mut self, current_rope: &Rope) -> Option<UndoResult> {
-        let head_id = self.head;
-        let children = self.children.get(&head_id)?;
-        if children.is_empty() {
-            return None;
-        }
-
-        let next_id = self
-            .preferred_child
-            .get(&head_id)
-            .copied()
-            .filter(|id| children.contains(id))
-            .unwrap_or_else(|| *children.last().unwrap());
-        let next_op = self.ops.get(&next_id)?;
-        let cursor_pos = next_op.cursor_after();
-        let secondary_cursors = next_op.extra_cursors_after.clone();
-
-        let mut rope = current_rope.clone();
-        let change = next_op.kind.clone();
-        change.apply(&mut rope);
-
-        // 移动 HEAD
-        self.head = next_id;
-        self.preferred_child.insert(head_id, next_id);
-
-        Some(UndoResult {
-            rope,
-            cursor: cursor_pos,
-            secondary_cursors,
-            change,
+    pub fn redo(&mut self) -> Option<HistoryStep> {
+        let edit = self.edits.get(self.done)?;
+        self.done += 1;
+        Some(HistoryStep {
+            changes: edit.changes.clone(),
+            cursors: edit.cursors_after.clone(),
         })
     }
 
-    /// 获取当前 HEAD
-    pub fn head(&self) -> OpId {
-        self.head
+    pub fn revision(&self) -> Revision {
+        let last = self.done.checked_sub(1).map(|index| &self.edits[index]);
+        last.map_or(Revision::default(), |edit| edit.revision)
     }
 
-    /// 是否有未保存的修改
+    /// 有没有未保存的修改。
     pub fn is_dirty(&self) -> bool {
-        self.head != self.saved_head
+        self.revision() != self.saved
     }
 
-    pub fn get_op(&self, id: &OpId) -> Option<&EditOp> {
-        self.ops.get(id)
-    }
-
-    /// 把指定 HEAD 记为已保存基线。用于异步写盘：基线应是发起写盘那一刻的
-    /// HEAD（被写入磁盘的内容），而非回调到达时的当前 HEAD —— 两者可能因
-    /// 期间的编辑或 undo/redo 而不同。
-    pub fn mark_saved_at(&mut self, head: OpId) {
-        self.saved_head = head;
+    /// `revision` 是写进磁盘的那个状态，写盘期间可能又有了新的编辑，不一定是当前的。
+    pub fn mark_saved(&mut self, revision: Revision) {
+        self.saved = revision;
     }
 }
 

@@ -1899,14 +1899,15 @@ fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     };
 
     let mut out = Vec::new();
+    let click = |workbench: &mut Workbench, x: u16| {
+        let _ = workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), x, cay));
+        let _ = workbench.handle_input(&mouse(MouseEventKind::Up(MouseButton::Left), x, cay));
+    };
     for k in 0..clicks {
         let click_x = cax + k;
-        let _ = workbench.handle_input(&mouse(
-            MouseEventKind::Down(MouseButton::Left),
-            click_x,
-            cay,
-        ));
-        let _ = workbench.handle_input(&mouse(MouseEventKind::Up(MouseButton::Left), click_x, cay));
+        // 先点远处一下，免得连着点相邻的格子被当成双击。
+        click(&mut workbench, cax + 60);
+        click(&mut workbench, click_x);
         let mut backend = TestBackend::new(w, h);
         workbench.render(&mut backend, Rect::new(0, 0, w, h));
         let cx = backend.cursor().map(|p| p.x).unwrap_or(9999);

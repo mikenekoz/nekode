@@ -1,8 +1,7 @@
-use crate::kernel::services::ports::lsp::char_at_position;
-use crate::kernel::services::ports::{LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit};
-use crate::kernel::{Action, Effect};
+use crate::kernel::services::ports::lsp::char_edits;
+use crate::kernel::{Action, EditorAction, Effect};
 
-use super::intel::completion::{begin_inserted_snippet, completion_replace_range};
+use super::intel::completion::completion_replace_range;
 use super::DispatchResult;
 
 impl super::Store {
@@ -55,37 +54,16 @@ impl super::Store {
 
         let encoding = self.state.lsp_position_encoding(&request.path);
         let range = completion_replace_range(tab, request.version, &item.raw, encoding);
-        let start = char_at_position(tab.buffer.rope(), range.start, encoding);
-        let insertion = item.insertion.indented(&tab.line_indent_before(start));
-        self.state.ui.completion.close();
-
-        let mut edits = item.raw.additional_text_edits;
-        edits.push(LspTextEdit {
+        let action = EditorAction::InsertSnippet {
+            tab_id: tab.id,
+            snippet: item
+                .insertion
+                .indented(&tab.line_indent_before(range.start)),
             range,
-            new_text: insertion.text.clone(),
-        });
-        let mut effects = Vec::new();
-        self.apply_workspace_edit(
-            LspWorkspaceEdit {
-                changes: vec![LspWorkspaceFileEdit {
-                    path: request.path.clone(),
-                    edits,
-                }],
-                ..Default::default()
-            },
-            &mut effects,
-        );
-
-        let tab_size = self.state.editor.config.tab_size;
-        let tab = self
-            .state
-            .editor
-            .pane_mut(request.pane)
-            .and_then(|pane| pane.active_tab_mut());
-        if let Some(tab) = tab {
-            begin_inserted_snippet(tab, &insertion, tab_size);
-        }
-
+            others: char_edits(tab.buffer.rope(), &item.raw.additional_text_edits, encoding),
+        };
+        self.state.ui.completion.close();
+        let (_, mut effects) = self.state.editor.dispatch_action(action);
         if let Some(command) = item.raw.command {
             effects.push(Effect::LspExecuteCommand {
                 path: request.path.clone(),

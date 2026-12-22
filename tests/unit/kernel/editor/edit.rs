@@ -1,295 +1,188 @@
+use super::super::marked::{open, run, show, type_keys};
 use super::*;
-use crate::kernel::editor::TabId;
-use std::path::PathBuf;
+use crate::models::{Granularity, Selection};
+use ropey::Rope;
 
 #[test]
-fn test_rust_brace_pair_and_electric_enter() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "fn main() ",
-        &config,
-    );
-
-    let end = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, end);
-
-    let _ = tab.apply_command(Command::InsertChar('{'), 0, &config);
-    assert_eq!(tab.buffer.text(), "fn main() {}");
-    assert_eq!(tab.buffer.cursor(), (0, "fn main() {".len()));
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    // Rust 缩进单位是一个硬 Tab。
-    assert_eq!(tab.buffer.text(), "fn main() {\n\t\n}");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
+fn typing() {
+    let cases = [
+        // 括号和引号成对输入，再打一次右边那个就跳过去。
+        ("a.rs", "^", "()", "()^"),
+        ("a.rs", "^", "\"\"", "\"\"^"),
+        ("a.rs", "^", "''", "''^"),
+        ("a.py", "^", "(", "(^)"),
+        ("a.txt", "^", "(", "(^"),
+        // 在空括号里回车，右括号另起一行；中间只有空白也算空的。
+        ("a.rs", "fn main() ^", "{\n", "fn main() {\n\t^\n}"),
+        ("a.rs", "fn main() ^", "{  \n", "fn main() {\n\t^\n}"),
+        ("a.rs", "\tvec![^];", "\n", "\tvec![\n\t\t^\n\t];"),
+        ("a.go", "import (^)", "\n", "import (\n\t^\n)"),
+        // 缩进单位随语言变。
+        ("a.cpp", "int main() ^", "{\n", "int main() {\n\t\t^\n}"),
+        ("a.rs", "^", "\t", "\t^"),
+        ("a.c", "^", "\t", "\t\t^"),
+        // 新的一行沿用缩进，冒号之后更深一级。
+        ("a.py", "\tx = 1^", "\n", "\tx = 1\n\t^"),
+        ("a.py", "if value:  ^", "\n", "if value:  \n\t^"),
+        // 注释里不补括号，下一行又恢复。
+        ("a.rs", "/// f^", "({\n(", "/// f({\n(^)"),
+        // 选中的内容被换掉；能成对的就包起来，还选着它。
+        ("a.rs", "a ~b^ c", "x", "a x^ c"),
+        ("a.rs", "a ~b^ c", "(", "a (~b^) c"),
+        ("a.rs", "a ^b~ c", "\"x", "a \"x^\" c"),
+        ("a.txt", "a ~b^ c", "(", "a (^ c"),
+        ("a.rs", "{~x^}", "\n", "{\n\t^\n}"),
+        // 组合字符和前一个字符合成一个字素。
+        ("a.txt", "e^x", "\u{301}y", "e\u{301}y^x"),
+        ("a.txt", "e^", "\u{301}\u{8}", "^"),
+        // 每个光标都输入，同一行的也各自挪开。
+        ("a.txt", "a^bcd^ef\n^", "X", "aX^bcdX^ef\nX^"),
+        ("a.rs", "f^ g^", "()", "f()^ g()^"),
+        ("a.rs", "{^}\n{^}", "\n", "{\n\t^\n}\n{\n\t^\n}"),
+    ];
+    for (path, before, keys, after) in cases {
+        let mut tab = open(path, before);
+        type_keys(&mut tab, keys);
+        assert_eq!(show(&tab), after, "{path}: {before:?} + {keys:?}");
+        while run(&mut tab, Command::Undo) {}
+        assert_eq!(tab.buffer.text(), open(path, before).buffer.text());
+    }
 }
 
 #[test]
-fn test_electric_enter_with_whitespace_between_braces() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "fn main() ",
-        &config,
-    );
-
-    let end = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, end);
-    let _ = tab.apply_command(Command::InsertChar('{'), 0, &config);
-
-    let _ = tab.apply_command(Command::InsertChar(' '), 0, &config);
-    let _ = tab.apply_command(Command::InsertChar(' '), 0, &config);
-    assert_eq!(tab.buffer.text(), "fn main() {  }");
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    assert_eq!(tab.buffer.text(), "fn main() {\n\t\n}");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
+fn deleting() {
+    let cases = [
+        (Command::DeleteBackward, "a👍🏽^b", "a^b"),
+        (Command::DeleteBackward, "a\n^b", "a^b"),
+        (Command::DeleteBackward, "中\r\n^b", "中^b"),
+        (Command::DeleteBackward, "^ab", "^ab"),
+        (Command::DeleteBackward, "a~bc^d", "a^d"),
+        (Command::DeleteBackward, "a^b^c\n^", "^c^"),
+        (Command::DeleteForward, "^e\u{301}b", "^b"),
+        (Command::DeleteForward, "a^\r\nb", "a^b"),
+        (Command::DeleteForward, "ab^", "ab^"),
+        (Command::DeleteSelection, "ab^", "ab^"),
+        (Command::DeleteSelection, "~ab^ ~cd^", "^ ^"),
+        (Command::DeleteToLineEnd, "a^bc\nd", "a^\nd"),
+        (Command::DeleteToLineEnd, "a^\r\nd", "a^d"),
+        (Command::DeleteToLineEnd, "a^b^c\nd", "a^\nd"),
+        (Command::DeleteLine, "a\nb^b\nc", "a\n^c"),
+        (Command::DeleteLine, "a\nb^b", "a\n^"),
+        (Command::DeleteLine, "~a^b\nc", "^b\nc"),
+        // 同一行上有两个光标，也只删这一行。
+        (Command::DeleteLine, "a\nb^b^\nc\n^d", "a\n^c\n^"),
+        // 一个删选区，一个删紧挨着的字符。
+        (Command::DeleteBackward, "~ab^c^d", "^d"),
+    ];
+    for (command, before, after) in cases {
+        let mut tab = open("a.txt", before);
+        let changed = run(&mut tab, command.clone());
+        assert_eq!(show(&tab), after, "{command:?}: {before:?}");
+        assert_eq!(changed, before != after, "{command:?}: {before:?}");
+    }
 }
 
 #[test]
-fn test_go_paren_pair_and_electric_enter() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.go"),
-        "import ()",
-        &config,
-    );
+fn undo_and_redo_put_every_cursor_back() {
+    let mut tab = open("a.txt", "~a^bc\n~a^bc");
+    type_keys(&mut tab, "XY");
+    assert_eq!(show(&tab), "XY^bc\nXY^bc");
 
-    tab.buffer.set_cursor(0, "import (".len());
+    let mut undo = |expected: &str| {
+        assert!(run(&mut tab, Command::Undo));
+        assert_eq!(show(&tab), expected);
+    };
+    undo("X^bc\nX^bc");
+    undo("a^bc\na^bc");
+    assert!(!run(&mut tab, Command::Undo));
+    assert!(!tab.dirty);
 
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    // Go 缩进单位是一个硬 Tab。
-    assert_eq!(tab.buffer.text(), "import (\n\t\n)");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
+    // 移走光标不影响重做；重做之后光标回到编辑的地方。
+    run(&mut tab, Command::RemoveSecondaryCursors);
+    assert!(run(&mut tab, Command::Redo));
+    assert_eq!(show(&tab), "X^bc\nX^bc");
+
+    // 撤销之后又输入，被撤销的那些就不能重做了。
+    run(&mut tab, Command::Undo);
+    type_keys(&mut tab, "Z");
+    assert!(!run(&mut tab, Command::Redo));
 }
 
 #[test]
-fn test_cpp_brace_pair_uses_two_tabs() {
+fn copying_and_cutting_take_every_selection_in_order() {
+    let mut tab = open("a.txt", "~foo^ bar ~baz^");
+    // 主光标在后面也一样按先后排。
+    let mut cursors = tab.cursors();
+    cursors.reverse();
+    tab.set_cursors(cursors);
     let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.cpp"),
-        "int main() ",
-        &config,
-    );
+    let copied = |effects: Vec<Effect>| match effects.as_slice() {
+        [Effect::SetClipboardText(text)] => text.clone(),
+        other => panic!("unexpected {other:?}"),
+    };
 
-    let end = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, end);
+    let (changed, effects) = tab.apply_command(Command::Copy, 0, &config);
+    assert_eq!((changed, copied(effects).as_str()), (false, "foo\nbaz"));
+    let (changed, effects) = tab.apply_command(Command::Cut, 0, &config);
+    assert_eq!((changed, copied(effects).as_str()), (true, "foo\nbaz"));
+    assert_eq!(show(&tab), "^ bar ^");
+    run(&mut tab, Command::Undo);
+    assert_eq!(tab.buffer.text(), "foo bar baz");
 
-    let _ = tab.apply_command(Command::InsertChar('{'), 0, &config);
-    assert_eq!(tab.buffer.text(), "int main() {}");
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    // C/C++/CUDA 缩进单位是两个硬 Tab。
-    assert_eq!(tab.buffer.text(), "int main() {\n\t\t\n}");
-    assert_eq!(tab.buffer.cursor(), (1, 2));
+    let mut tab = open("a.txt", "^foo");
+    let (changed, effects) = tab.apply_command(Command::Cut, 0, &config);
+    assert!(!changed && effects.is_empty(), "nothing is selected");
 }
 
 #[test]
-fn test_tab_key_inserts_indent_unit() {
-    let config = EditorConfig::default();
-
-    // Rust：一次 Tab 一个 \t。
-    let mut rust = EditorTabState::from_file(TabId::new(1), PathBuf::from("test.rs"), "", &config);
-    let _ = rust.apply_command(Command::InsertTab, 0, &config);
-    assert_eq!(rust.buffer.text(), "\t");
-    assert_eq!(rust.buffer.cursor(), (0, 1));
-
-    // C++：一次 Tab 两个 \t。
-    let mut cpp = EditorTabState::from_file(TabId::new(2), PathBuf::from("test.cpp"), "", &config);
-    let _ = cpp.apply_command(Command::InsertTab, 0, &config);
-    assert_eq!(cpp.buffer.text(), "\t\t");
-    assert_eq!(cpp.buffer.cursor(), (0, 2));
+fn pasting() {
+    let cases = [
+        ("a~b^c", "X", "aX^c"),
+        ("a^", "1\n2", "a1\n2^"),
+        // 行数和光标数一样，一个光标分一行；否则每个光标都粘贴全部。
+        ("^a\n^b\n~c^", "1\r\n2\n3", "1^a\n2^b\n3^"),
+        ("^a\n^b", "1\n", "1\n^a\n1\n^b"),
+        ("^a\n^b", "x", "x^a\nx^b"),
+    ];
+    for (before, text, after) in cases {
+        let mut tab = open("a.txt", before);
+        assert!(tab.insert_text(text, 4));
+        assert_eq!(show(&tab), after, "{before:?} + {text:?}");
+        assert!(run(&mut tab, Command::Undo));
+        assert_eq!(tab.buffer.text(), open("a.txt", before).buffer.text());
+    }
 }
 
 #[test]
-fn test_paste_over_selection_single_undo() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(1), PathBuf::from("test.txt"), "abc", &config);
-
-    tab.buffer.set_cursor(0, 1);
-    tab.buffer
-        .set_selection(Some(Selection::new((0, 1), Granularity::Char)));
-    tab.buffer.update_selection_cursor((0, 2));
-
-    assert!(tab.insert_text("X", config.tab_size));
-    assert_eq!(tab.buffer.text(), "aXc");
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "abc");
-}
-
-#[test]
-fn test_cursor_left_does_not_extend_empty_char_selection() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "out = out.bg(to_ratatui_color(bg));",
-        &config,
-    );
-
-    let end = tab.buffer.line_grapheme_len(0);
-    assert!(tab.place_cursor(0, end, crate::models::Granularity::Char, config.tab_size));
-    assert!(tab.end_selection_gesture());
-    assert!(
-        tab.buffer.selection().is_none(),
-        "single click should not keep empty char selection"
-    );
-
-    let (changed, _) = tab.apply_command(Command::CursorLeft, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (0, end - 1));
-    assert!(
-        tab.buffer.selection().is_none(),
-        "plain cursor move should clear empty char selection"
-    );
-}
-
-#[test]
-fn test_cursor_left_clears_empty_selection_created_by_shift_right_at_line_end() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "println!(\"{}\", self.payload);",
-        &config,
-    );
-
-    let end = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, end);
-
-    let (changed, _) = tab.apply_command(Command::ExtendSelectionRight, 0, &config);
-    assert!(!changed, "at line end, shift+right should not move cursor");
-    assert!(
-        tab.buffer
-            .selection()
-            .is_some_and(|selection| selection.is_empty()),
-        "boundary shift selection currently leaves an empty selection marker"
-    );
-
-    let (changed, _) = tab.apply_command(Command::CursorLeft, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (0, end - 1));
-    assert!(
-        tab.buffer.selection().is_none(),
-        "plain left should clear residual empty selection instead of extending it"
-    );
-}
-
-#[test]
-fn test_cursor_down_clears_empty_selection_created_by_shift_up_at_file_start() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "first\nsecond",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 0);
-
-    let (changed, _) = tab.apply_command(Command::ExtendSelectionUp, 0, &config);
-    assert!(!changed, "at file start, shift+up should not move cursor");
-    assert!(
-        tab.buffer
-            .selection()
-            .is_some_and(|selection| selection.is_empty()),
-        "boundary shift selection currently leaves an empty selection marker"
-    );
-
-    let (changed, _) = tab.apply_command(Command::CursorDown, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (1, 0));
-    assert!(
-        tab.buffer.selection().is_none(),
-        "plain down should clear residual empty selection instead of extending it"
-    );
-}
-
-#[test]
-fn test_cursor_up_restores_original_column_after_multiple_short_lines() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "very very very long first line\nshort\ns",
-        &config,
-    );
-
-    let long_col = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, long_col);
-
-    let _ = tab.apply_command(Command::CursorDown, 0, &config);
-    let _ = tab.apply_command(Command::CursorDown, 0, &config);
-    assert_eq!(tab.buffer.cursor(), (2, 1));
-
-    let _ = tab.apply_command(Command::CursorUp, 0, &config);
-    assert_eq!(tab.buffer.cursor(), (1, 5));
-    let _ = tab.apply_command(Command::CursorUp, 0, &config);
-    assert_eq!(tab.buffer.cursor(), (0, long_col));
-}
-
-#[test]
-fn test_horizontal_move_resets_vertical_goal_column() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.rs"),
-        "abcdefghij\nxy",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 10);
-    let _ = tab.apply_command(Command::CursorDown, 0, &config);
-    assert_eq!(tab.buffer.cursor(), (1, 2));
-
-    let _ = tab.apply_command(Command::CursorLeft, 0, &config);
-    assert_eq!(tab.buffer.cursor(), (1, 1));
-
-    let _ = tab.apply_command(Command::CursorUp, 0, &config);
-    assert_eq!(
-        tab.buffer.cursor(),
-        (0, 1),
-        "after horizontal move, up should use current column instead of stale goal"
-    );
-}
-
-#[test]
-fn test_auto_pair_and_skip_closing() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), PathBuf::from("test.rs"), "", &config);
-
-    let _ = tab.apply_command(Command::InsertChar('('), 0, &config);
-    assert_eq!(tab.buffer.text(), "()");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-
-    let _ = tab.apply_command(Command::InsertChar(')'), 0, &config);
-    assert_eq!(tab.buffer.text(), "()");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
-
-    tab = EditorTabState::from_file(TabId::new(1), PathBuf::from("test.rs"), "", &config);
-    let _ = tab.apply_command(Command::InsertChar('"'), 0, &config);
-    assert_eq!(tab.buffer.text(), "\"\"");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-
-    let _ = tab.apply_command(Command::InsertChar('"'), 0, &config);
-    assert_eq!(tab.buffer.text(), "\"\"");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
-
-    tab = EditorTabState::from_file(TabId::new(1), PathBuf::from("test.rs"), "", &config);
-    let _ = tab.apply_command(Command::InsertChar('\''), 0, &config);
-    assert_eq!(tab.buffer.text(), "''");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-
-    let _ = tab.apply_command(Command::InsertChar('\''), 0, &config);
-    assert_eq!(tab.buffer.text(), "''");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
+fn replacing_ranges_keeps_cursors_with_their_text() {
+    let replace = |marked: &str, edits: &[(Range<usize>, &str)]| {
+        let mut tab = open("a.txt", marked);
+        let edits = edits
+            .iter()
+            .map(|(range, text)| (range.clone(), text.to_string()));
+        let changed = tab.replace_ranges(edits.collect(), 4);
+        (tab, changed)
+    };
+    type Case<'a> = (&'a str, &'a [(Range<usize>, &'a str)], &'a str);
+    let cases: &[Case] = &[
+        ("^abcdef", &[(4..6, "XY")], "^abcdXY"),
+        ("abcd^ef", &[(0..2, "XYZ")], "XYZcd^ef"),
+        ("a^bcdef", &[(0..2, "XYZ")], "X^YZcdef"),
+        ("abc^def", &[(0..6, "x")], "x^"),
+        ("^abc", &[(0..3, "x")], "^x"),
+        ("a^bc", &[(1..1, "XYZ")], "aXYZ^bc"),
+        ("a~b^c ^d", &[(0..0, "++"), (2..4, "")], "++a~b^^d"),
+        ("e\u{301}xy^", &[(2..4, "z\u{301}q")], "e\u{301}z\u{301}q^"),
+    ];
+    for (before, edits, after) in cases {
+        let (mut tab, changed) = replace(before, edits);
+        assert!(changed);
+        assert_eq!(show(&tab), *after, "{before:?} {edits:?}");
+        assert!(run(&mut tab, Command::Undo), "one undo step");
+        assert!(!run(&mut tab, Command::Undo), "one undo step");
+    }
+    let (tab, changed) = replace("ab^", &[(0..1, "a"), (2..2, "")]);
+    assert!(!changed && !tab.dirty, "nothing changes");
 }
 
 #[test]
@@ -308,483 +201,89 @@ fn a_line_comment_goes_on_at_its_end_but_a_block_comment_does_not() {
         ("a.rs", "let s = \"see\"", false),
         ("a.txt", "// see", false),
     ];
-    let config = EditorConfig::default();
     for (path, text, expected) in cases {
-        let tab = EditorTabState::from_file(TabId::new(1), path.into(), text, &config);
+        let tab = open(path, text);
         let end = tab.buffer.pos_to_char((0, tab.buffer.line_grapheme_len(0)));
         let writes_comment = tab.writes_string_or_comment_at_char(end);
         assert_eq!(writes_comment, expected, "{path}: {text}");
     }
 }
 
+/// 随便编辑一通：光标始终有效，每次的增量都对得上，全部撤销再重做能回到同样的地方。
 #[test]
-fn brackets_are_paired_again_on_the_line_after_a_comment() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), "a.rs".into(), "/// f", &config);
-    tab.buffer.set_cursor(0, 5);
-    let typed = [
-        Command::InsertChar('('),
-        Command::InsertChar('{'),
+fn random_editing_can_be_replayed_and_undone() {
+    let commands = [
         Command::InsertNewline,
-        Command::InsertChar('('),
+        Command::InsertTab,
+        Command::DeleteBackward,
+        Command::DeleteForward,
+        Command::DeleteLine,
+        Command::DeleteToLineEnd,
+        Command::CursorLeft,
+        Command::CursorRight,
+        Command::CursorUp,
+        Command::CursorDown,
+        Command::CursorWordLeft,
+        Command::ExtendSelectionLeft,
+        Command::ExtendSelectionDown,
+        Command::ExtendSelectionWordRight,
+        Command::AddCursorAbove,
+        Command::AddCursorBelow,
+        Command::AddCursorAtNextMatch,
+        Command::RemoveSecondaryCursors,
+        Command::Undo,
+        Command::Undo,
+        Command::Redo,
+        Command::MoveLineDown,
+        Command::ToggleComment,
     ];
-    for command in typed {
-        let _ = tab.apply_command(command, 0, &config);
-    }
-    assert_eq!(tab.buffer.text(), "/// f({\n()");
-}
-
-#[test]
-fn test_c_auto_pair_and_electric_enter() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.c"),
-        "int main() ",
-        &config,
-    );
-
-    let end = tab.buffer.line_grapheme_len(0);
-    tab.buffer.set_cursor(0, end);
-
-    let _ = tab.apply_command(Command::InsertChar('{'), 0, &config);
-    assert_eq!(tab.buffer.text(), "int main() {}");
-    assert_eq!(tab.buffer.cursor(), (0, "int main() {".len()));
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    // C 缩进单位是两个硬 Tab。
-    assert_eq!(tab.buffer.text(), "int main() {\n\t\t\n}");
-    assert_eq!(tab.buffer.cursor(), (1, 2));
-}
-
-#[test]
-fn test_python_auto_pair_and_colon_indent() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), PathBuf::from("test.py"), "", &config);
-
-    let _ = tab.apply_command(Command::InsertChar('('), 0, &config);
-    assert_eq!(tab.buffer.text(), "()");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-
-    let mut tab = EditorTabState::from_file(
-        TabId::new(2),
-        PathBuf::from("test.py"),
-        "if value:",
-        &config,
-    );
-    tab.buffer.set_cursor(0, "if value:".len());
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    assert_eq!(tab.buffer.text(), "if value:\n\t");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
-}
-
-#[test]
-fn test_plain_text_does_not_auto_pair() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(3), PathBuf::from("test.txt"), "", &config);
-
-    let _ = tab.apply_command(Command::InsertChar('('), 0, &config);
-    assert_eq!(tab.buffer.text(), "(");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-}
-
-#[test]
-fn test_rust_paren_newline_uses_electric_enter() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(4), PathBuf::from("test.rs"), "call()", &config);
-
-    tab.buffer.set_cursor(0, "call(".len());
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    assert_eq!(tab.buffer.text(), "call(\n\t\n)");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
-}
-
-#[test]
-fn test_rust_bracket_newline_uses_electric_enter() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(5),
-        PathBuf::from("test.rs"),
-        "let items = vec![];",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, "let items = vec![".len());
-
-    let _ = tab.apply_command(Command::InsertNewline, 0, &config);
-    assert_eq!(tab.buffer.text(), "let items = vec![\n\t\n];");
-    assert_eq!(tab.buffer.cursor(), (1, 1));
-}
-
-#[test]
-fn multi_cursor_insert_delete_and_undo_restore_all_cursors() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "abc\nabc\nabc",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 1);
-    tab.secondary_cursors = vec![
-        SecondaryCursor {
-            pos: (1, 1),
-            selection: None,
-            goal_col: None,
-        },
-        SecondaryCursor {
-            pos: (2, 1),
-            selection: None,
-            goal_col: None,
-        },
+    let typed = [
+        'a', 'b', ' ', '_', '.', '(', ')', '{', '"', 'é', '你', '\u{301}', '👍', '🏽',
     ];
-
-    let (changed, _) = tab.apply_command(Command::InsertChar('X'), 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "aXbc\naXbc\naXbc");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(1, 2), (2, 2)]
-    );
-
-    let (changed, _) = tab.apply_command(Command::DeleteBackward, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "abc\nabc\nabc");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(1, 1), (2, 1)]
-    );
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "aXbc\naXbc\naXbc");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(1, 2), (2, 2)]
-    );
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "abc\nabc\nabc");
-    assert_eq!(tab.buffer.cursor(), (0, 1));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(1, 1), (2, 1)]
-    );
-}
-
-#[test]
-fn multi_cursor_insert_adjusts_later_cursor_on_same_line() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(1), PathBuf::from("test.txt"), "abcdef", &config);
-
-    tab.buffer.set_cursor(0, 1); // after 'a'
-    tab.secondary_cursors = vec![SecondaryCursor {
-        pos: (0, 4), // after 'd'
-        selection: None,
-        goal_col: None,
-    }];
-
-    let (changed, _) = tab.apply_command(Command::InsertChar('X'), 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "aXbcdXef");
-    assert_eq!(tab.buffer.cursor(), (0, 2));
-    assert_eq!(tab.secondary_cursors[0].pos, (0, 6));
-}
-
-#[test]
-fn add_cursor_above_and_below_add_for_each_existing_cursor() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(1), PathBuf::from("test.txt"), "a\nb\nc", &config);
-
-    tab.buffer.set_cursor(1, 0);
-    assert!(tab.secondary_cursors.is_empty());
-
-    let (changed, _) = tab.apply_command(Command::AddCursorAbove, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (0, 0));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(1, 0)]
-    );
-
-    let (changed, _) = tab.apply_command(Command::AddCursorBelow, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.cursor(), (1, 0));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(0, 0), (2, 0)]
-    );
-}
-
-#[test]
-fn add_cursor_at_next_match_selects_word_then_adds_next_occurrence() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "foo foo foo",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 0);
-    assert!(tab.buffer.selection().is_none());
-
-    let (changed, _) = tab.apply_command(Command::AddCursorAtNextMatch, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("foo"));
-    assert!(tab.secondary_cursors.is_empty());
-
-    let (changed, _) = tab.apply_command(Command::AddCursorAtNextMatch, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.secondary_cursors.len(), 1);
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("foo"));
-    assert_eq!(tab.buffer.cursor(), (0, 7)); // end of second match
-
-    let secondary = &tab.secondary_cursors[0];
-    assert_eq!(secondary.pos, (0, 3)); // end of first match
-    assert_eq!(
-        secondary.selection.as_ref().and_then(|s| {
-            (!s.is_empty()).then(|| {
-                tab.buffer
-                    .rope()
-                    .slice(tab.buffer.pos_to_char(s.range().0)..tab.buffer.pos_to_char(s.range().1))
-                    .to_string()
-            })
-        }),
-        Some("foo".to_string())
-    );
-}
-
-#[test]
-fn add_cursor_at_all_matches_selects_all_occurrences() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "foo foo foo",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 0);
-    let (changed, _) = tab.apply_command(Command::AddCursorAtAllMatches, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.get_selection_text().as_deref(), Some("foo"));
-    assert_eq!(tab.buffer.cursor(), (0, 3));
-    assert_eq!(
-        tab.secondary_cursors
-            .iter()
-            .map(|c| c.pos)
-            .collect::<Vec<_>>(),
-        vec![(0, 7), (0, 11)]
-    );
-}
-
-#[test]
-fn multi_cursor_copy_joins_selections_in_order() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "foo bar foo",
-        &config,
-    );
-
-    let mut primary_sel = Selection::new((0, 0), Granularity::Char);
-    primary_sel.update_cursor((0, 3), tab.buffer.rope());
-    tab.buffer.set_selection(Some(primary_sel));
-    tab.buffer.set_cursor(0, 3);
-
-    let mut secondary_sel = Selection::new((0, 8), Granularity::Char);
-    secondary_sel.update_cursor((0, 11), tab.buffer.rope());
-    tab.secondary_cursors = vec![SecondaryCursor {
-        pos: (0, 11),
-        selection: Some(secondary_sel),
-        goal_col: None,
-    }];
-
-    let (_changed, effects) = tab.apply_command(Command::Copy, 0, &config);
-    assert_eq!(effects.len(), 1);
-    match &effects[0] {
-        crate::kernel::Effect::SetClipboardText(text) => assert_eq!(text, "foo\nfoo"),
-        other => panic!("unexpected effect: {other:?}"),
-    }
-}
-
-#[test]
-fn multi_cursor_cut_deletes_all_selections_single_undo() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "foo bar foo",
-        &config,
-    );
-
-    let mut primary_sel = Selection::new((0, 0), Granularity::Char);
-    primary_sel.update_cursor((0, 3), tab.buffer.rope());
-    tab.buffer.set_selection(Some(primary_sel));
-    tab.buffer.set_cursor(0, 3);
-
-    let mut secondary_sel = Selection::new((0, 8), Granularity::Char);
-    secondary_sel.update_cursor((0, 11), tab.buffer.rope());
-    tab.secondary_cursors = vec![SecondaryCursor {
-        pos: (0, 11),
-        selection: Some(secondary_sel),
-        goal_col: None,
-    }];
-
-    let (changed, effects) = tab.apply_command(Command::Cut, 0, &config);
-    assert!(changed);
-    assert_eq!(effects.len(), 1);
-    assert_eq!(tab.buffer.text(), " bar ");
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "foo bar foo");
-}
-
-#[test]
-fn multi_cursor_paste_distributes_lines() {
-    let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(
-        TabId::new(1),
-        PathBuf::from("test.txt"),
-        "one\ntwo\nthree",
-        &config,
-    );
-
-    tab.buffer.set_cursor(0, 0);
-    tab.secondary_cursors = vec![
-        SecondaryCursor {
-            pos: (1, 0),
-            selection: None,
-            goal_col: None,
-        },
-        SecondaryCursor {
-            pos: (2, 0),
-            selection: None,
-            goal_col: None,
-        },
-    ];
-
-    assert!(tab.insert_text("A\nB\nC", config.tab_size));
-    assert_eq!(tab.buffer.text(), "Aone\nBtwo\nCthree");
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "one\ntwo\nthree");
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u32(&mut self) -> u32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 32) as u32
-    }
-
-    fn gen_range(&mut self, upper: usize) -> usize {
-        if upper == 0 {
-            return 0;
-        }
-        (self.next_u32() as usize) % upper
-    }
-}
-
-fn assert_cursor_invariants(tab: &EditorTabState) {
-    let (row, col) = tab.buffer.cursor();
-    let total_lines = tab.buffer.len_lines().max(1);
-    assert!(row < total_lines);
-    assert!(col <= tab.buffer.line_grapheme_len(row));
-}
-
-fn random_insert_char(rng: &mut Rng) -> char {
-    match rng.gen_range(36) {
-        0..=25 => (b'a' + rng.gen_range(26) as u8) as char,
-        26 => ' ',
-        27 => 'é',
-        28 => '你',
-        29 => '\u{301}',
-        30 => '👍',
-        31 => '🏽',
-        _ => (b'a' + rng.gen_range(26) as u8) as char,
-    }
-}
-
-#[test]
-fn fuzz_editing_undo_redo_roundtrip() {
-    let config = EditorConfig {
-        auto_indent: false,
-        ..Default::default()
+    let mut seed = 0xC0FFEE_u64;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % limit
     };
 
-    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
-    let mut rng = Rng::new(0xC0FFEE);
+    let text = "fn a() {\r\n\tlet b = 1;\r\n}\r\n";
+    let plain = |tab: &EditorTabState| tab.buffer.text();
+    for path in ["a.rs", "a.css"] {
+        let mut tab = open(path, &format!("^{text}"));
+        let mut mirror: Rope = tab.buffer.rope().clone();
+        for step in 0..2000 {
+            let command = match random(2) {
+                0 => Command::InsertChar(typed[random(typed.len())]),
+                _ => commands[random(commands.len())].clone(),
+            };
+            let version = tab.edit_version;
+            run(&mut tab, command.clone());
+            if tab.edit_version != version {
+                tab.last_changes.iter().for_each(|c| c.apply(&mut mirror));
+            }
+            let context = format!("{path} step {step}: {command:?}");
+            assert_eq!(&mirror, tab.buffer.rope(), "{context}");
+            let anchors = tab.selections().map(Selection::anchor);
+            for (row, col) in tab.positions().chain(anchors) {
+                assert!(row < tab.buffer.len_lines(), "{context}");
+                assert!(col <= tab.buffer.line_grapheme_len(row), "{context}");
+            }
+        }
 
-    const STEPS: usize = 2000;
-    for _ in 0..STEPS {
-        let cmd = match rng.gen_range(10) {
-            0 => Command::InsertChar(random_insert_char(&mut rng)),
-            1 => Command::InsertNewline,
-            2 => Command::InsertTab,
-            3 => Command::DeleteBackward,
-            4 => Command::DeleteForward,
-            5 => Command::CursorLeft,
-            6 => Command::CursorRight,
-            7 => Command::CursorUp,
-            8 => Command::CursorDown,
-            _ => Command::InsertChar(random_insert_char(&mut rng)),
-        };
-        let _ = tab.apply_command(cmd, 0, &config);
-        assert_cursor_invariants(&tab);
+        while run(&mut tab, Command::Redo) {}
+        let edited = plain(&tab);
+        while run(&mut tab, Command::Undo) {}
+        assert_eq!(plain(&tab), text);
+        while run(&mut tab, Command::Redo) {}
+        assert_eq!(plain(&tab), edited);
     }
+}
 
-    let final_text = tab.buffer.text();
-    let final_cursor = tab.buffer.cursor();
-
-    while tab.apply_command(Command::Undo, 0, &config).0 {
-        assert_cursor_invariants(&tab);
-    }
-
-    while tab.apply_command(Command::Redo, 0, &config).0 {
-        assert_cursor_invariants(&tab);
-    }
-
-    assert_eq!(tab.buffer.text(), final_text);
-    assert_eq!(tab.buffer.cursor(), final_cursor);
+#[test]
+fn an_empty_selection_from_a_click_is_not_replaced_by_text() {
+    let mut tab = open("a.txt", "^ab");
+    tab.place_cursor(0, 1, Granularity::Char, 4);
+    assert!(tab.buffer.selection().is_some_and(Selection::is_empty));
+    type_keys(&mut tab, "x");
+    assert_eq!(show(&tab), "ax^b");
 }

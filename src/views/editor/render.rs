@@ -4,8 +4,9 @@ use crate::kernel::editor::{
     SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::services::ports::EditorConfig;
+use crate::models::cursor::selected_columns;
+use crate::models::slice_to_cow;
 use crate::models::Match;
-use crate::models::{cursor_set, slice_to_cow};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Color, Mod, Style};
@@ -579,8 +580,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
             }
         }
 
-        let selection_ranges =
-            cursor_set::selections_for_row(tab.buffer.selection(), &tab.secondary_cursors, row);
+        let selection_ranges = selected_columns(tab.selections(), row);
         let has_selection = !selection_ranges.is_empty();
         let mut selection_cursor: usize = 0;
 
@@ -883,7 +883,8 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
             let cursor_style = Style::default()
                 .bg(theme.palette_selected_fg)
                 .fg(theme.palette_selected_bg);
-            for col in cursor_set::secondary_positions_for_row(&tab.secondary_cursors, row) {
+            let secondary = tab.secondary_cursors.iter().map(|cursor| cursor.pos);
+            for (_, col) in secondary.filter(|pos| pos.0 == row) {
                 let x_abs = display_x_abs_for_grapheme_col(
                     line,
                     col.min(tab.buffer.line_grapheme_len(row)),
@@ -920,8 +921,7 @@ fn transient_row_bg(
 }
 
 fn append_markdown_selection_spans(line: &mut DocLine, tab: &EditorTabState, row: usize) {
-    let ranges =
-        cursor_set::selections_for_row(tab.buffer.selection(), &tab.secondary_cursors, row);
+    let ranges = selected_columns(tab.selections(), row);
     if ranges.is_empty() {
         return;
     };

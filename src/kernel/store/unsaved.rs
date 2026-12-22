@@ -87,8 +87,8 @@ impl super::Store {
                     effects.push(Effect::WriteFile {
                         pane,
                         path,
-                        version: tab.edit_version,
-                        head: tab.history.head(),
+                        rope: tab.buffer.rope().clone(),
+                        revision: tab.history.revision(),
                     });
                 }
             }

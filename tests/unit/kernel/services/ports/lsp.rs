@@ -111,22 +111,31 @@ fn document_positions_roundtrip_and_clamp() {
 }
 
 #[test]
-fn edits_are_applied_from_the_end_and_keep_the_order_of_inserts() {
+fn edits_are_sorted_keep_the_order_of_inserts_and_do_not_overlap() {
     let edit = |start, end, text: &str| LspTextEdit {
         range: LspRange { start, end },
         new_text: text.to_string(),
     };
     let edits = [
+        edit(at(0, 3), at(0, 5), "Y"),
         edit(at(0, 0), at(0, 0), "use a;\n"),
         edit(at(0, 0), at(0, 0), "use b;\n"),
-        edit(at(0, 3), at(0, 4), "Y"),
+        edit(at(0, 4), at(0, 6), "overlaps"),
+        edit(at(0, 5), at(9, 9), "Z"),
     ];
-    let mut rope = Rope::from_str("fn x");
-    for edit in edits_back_to_front(&edits) {
-        let char_at = |position| char_at_position(&rope, position, LspPositionEncoding::Utf16);
-        let start = char_at(edit.range.start);
-        rope.remove(start..char_at(edit.range.end));
-        rope.insert(start, &edit.new_text);
-    }
-    assert_eq!(rope.to_string(), "use a;\nuse b;\nfn Y");
+    let edits = char_edits(
+        &Rope::from_str("fn xyz"),
+        &edits,
+        LspPositionEncoding::Utf16,
+    );
+    let expected = [
+        (0..0, "use a;\n"),
+        (0..0, "use b;\n"),
+        (3..5, "Y"),
+        (5..6, "Z"),
+    ];
+    assert_eq!(
+        edits,
+        expected.map(|(range, text)| (range, text.to_string()))
+    );
 }

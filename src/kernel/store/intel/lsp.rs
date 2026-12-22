@@ -1,8 +1,6 @@
 use crate::kernel::completion::{rules_for, CodeContext, CompletionItem};
 use crate::kernel::editor::{EditorTabState, TabDiagnostics};
-use crate::kernel::services::ports::lsp::{
-    char_at_position, edits_back_to_front, position_at_char,
-};
+use crate::kernel::services::ports::lsp::{char_edits, position_at_char};
 use crate::kernel::services::ports::{
     LspClientKey, LspCompletionItem, LspFoldingRange, LspInlayHint, LspPosition,
     LspPositionEncoding, LspRange, LspResolvedCompletion, LspResourceOp, LspServerCapabilities,
@@ -189,33 +187,18 @@ impl super::super::Store {
                 continue;
             }
 
-            let edits = edits_back_to_front(&file_edit.edits);
             for (pane, tab_index) in targets {
-                for edit in &edits {
-                    let tab = self
-                        .state
-                        .editor
-                        .pane(pane)
-                        .and_then(|pane_state| pane_state.tabs.get(tab_index));
-                    let Some(tab) = tab else {
-                        continue;
-                    };
-                    let rope = tab.buffer.rope();
-                    let byte_at =
-                        |position| rope.char_to_byte(char_at_position(rope, position, encoding));
-                    let (changed, editor_effects) =
-                        self.state
-                            .editor
-                            .dispatch_action(EditorAction::ApplyTextEditToTab {
-                                pane,
-                                tab_index,
-                                start_byte: byte_at(edit.range.start),
-                                end_byte: byte_at(edit.range.end),
-                                text: edit.new_text.clone(),
-                            });
-                    effects.extend(editor_effects);
-                    any_changed |= changed;
-                }
+                let pane = self.state.editor.pane(pane);
+                let Some(tab) = pane.and_then(|pane| pane.tabs.get(tab_index)) else {
+                    continue;
+                };
+                let action = EditorAction::ReplaceRanges {
+                    tab_id: tab.id,
+                    edits: char_edits(tab.buffer.rope(), &file_edit.edits, encoding),
+                };
+                let (changed, editor_effects) = self.state.editor.dispatch_action(action);
+                effects.extend(editor_effects);
+                any_changed |= changed;
             }
         }
 
