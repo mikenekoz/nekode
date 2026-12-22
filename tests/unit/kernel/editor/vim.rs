@@ -263,6 +263,51 @@ fn marks_remember_a_place_while_text_moves() {
 }
 
 #[test]
+fn carets_that_end_up_together_are_one() {
+    for (keys, expected) in [
+        ("d0", "|baz end\n"),
+        ("diw", "| end\n"),
+        ("db", "|baz end\n"),
+        ("dd", "|"),
+        ("yiwP", "foobarba|zfoobarbaz end\n"),
+        ("gUiw", "|FOOBARBAZ end\n"),
+        ("ysiw)", "|(foobarbaz) end\n"),
+    ] {
+        let mut vim = Vim::open("a.txt", "foobarbaz end\n", (0, 3));
+        let carets = vec![Cursor::at((0, 3)), Cursor::at((0, 6))];
+        vim.tab_mut().set_cursors(carets);
+        vim.press(keys);
+        assert_eq!(vim.shown(), expected, "{keys}");
+    }
+}
+
+#[test]
+fn overlapping_edits_lose_no_text() {
+    let cases = [
+        ("foo bar baz end\n", "gU2w", "|FOO BAR BAZ end\n"),
+        ("foo bar baz end\n", "d2w", "|end\n"),
+        ("foo bar baz end\n", "ys2w)", "|(foo bar baz) end\n"),
+        ("foo bar baz end\n", "5rx", "xxxx|xxxxxaz end\n"),
+        ("foo bar baz end\n", "5~", "FOO B|AR Baz end\n"),
+    ];
+    for (text, keys, expected) in cases {
+        let mut vim = Vim::open("a.txt", text, (0, 0));
+        let carets = vec![Cursor::at((0, 0)), Cursor::at((0, 4))];
+        vim.tab_mut().set_cursors(carets.clone());
+        vim.press(keys);
+        assert_eq!(vim.shown(), expected, "{keys}");
+        vim.press("u");
+        assert_eq!(vim.tab().buffer.text(), text, "{keys}");
+    }
+
+    let mut vim = Vim::open("a.txt", "a\nb\nc\nd\n", (0, 0));
+    let carets = vec![Cursor::at((0, 0)), Cursor::at((1, 0))];
+    vim.tab_mut().set_cursors(carets);
+    vim.press("J");
+    assert_eq!(vim.tab().buffer.text(), "a b c\nd\n");
+}
+
+#[test]
 fn yanked_text_is_shared_with_other_programs() {
     let mut vim = Vim::open("a.txt", "one two\n", (0, 0));
     vim.press("yw");

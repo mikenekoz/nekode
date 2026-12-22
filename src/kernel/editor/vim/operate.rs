@@ -51,7 +51,13 @@ impl EditorTabState {
                 goal_col: None,
             })
         });
-        let areas: Vec<Area> = areas.collect();
+        let mut areas = self.merge_same_carets(areas.collect());
+        if matches!(
+            edit.operator,
+            Operator::Delete | Operator::Change | Operator::Surround(_)
+        ) {
+            areas = self.merge_overlapping(areas);
+        }
 
         let clip = matches!(
             edit.operator,
@@ -105,8 +111,8 @@ impl EditorTabState {
                 self.place_carets(&areas);
             }
             Operator::Uppercase | Operator::Lowercase | Operator::ToggleCase => {
-                let edits = areas.iter().map(|area| {
-                    let range = self.span_range(&area.span);
+                let ranges = areas.iter().map(|area| self.span_range(&area.span));
+                let edits = apart(ranges.collect()).into_iter().map(|range| {
                     let text = self.buffer.rope().slice(range.clone()).to_string();
                     CursorEdit::replace(range, recase(&text, edit.operator))
                 });
@@ -431,13 +437,79 @@ impl EditorTabState {
         }
     }
 
-    fn place_carets(&mut self, areas: &[Area]) {
-        let last = self.buffer.len_lines() - 1;
-        let carets = areas.iter().map(|area| {
-            let row = area.caret.0.min(last);
-            Cursor::at((row, area.caret.1.min(self.last_col(row))))
+    /// 把 `overlaps` 说重叠的并成一个。主光标的仍排在第一，其余从前到后。
+    fn merge_areas(
+        &self,
+        areas: Vec<Area>,
+        start: impl Fn(&Area) -> Pos,
+        overlaps: impl Fn(&Area, &Area) -> bool,
+    ) -> Vec<Area> {
+        let areas = areas.into_iter().enumerate();
+        let mut areas: Vec<(bool, Area)> = areas.map(|(at, area)| (at == 0, area)).collect();
+        areas.sort_by_key(|(_, area)| start(area));
+        let mut merged: Vec<(bool, Area)> = Vec::with_capacity(areas.len());
+        for (is_primary, area) in areas {
+            let last = merged.pop_if(|(_, last)| overlaps(last, &area));
+            merged.push(match last {
+                Some((had_primary, last)) => {
+                    let goal_col = if is_primary {
+                        area.goal_col
+                    } else {
+                        last.goal_col
+                    };
+                    let joined = Area {
+                        span: self.span_over(&last.span, &area.span),
+                        caret: last.caret.min(area.caret),
+                        goal_col,
+                    };
+                    (had_primary || is_primary, joined)
+                }
+                None => (is_primary, area),
+            });
+        }
+        merged.sort_by_key(|(is_primary, _)| !is_primary);
+        merged.into_iter().map(|(_, area)| area).collect()
+    }
+
+    /// 做完之后会停在同一处的光标算一个。比如同一行上有两个光标时按 `d0`。
+    fn merge_same_carets(&self, areas: Vec<Area>) -> Vec<Area> {
+        let caret = |area: &Area| self.caret_on_text(area.caret);
+        self.merge_areas(areas, caret, |a, b| caret(a) == caret(b))
+    }
+
+    /// 要动的地方有重叠的算一个，免得同一段动两次。
+    fn merge_overlapping(&self, areas: Vec<Area>) -> Vec<Area> {
+        let start = |area: &Area| self.buffer.char_to_pos(self.span_range(&area.span).start);
+        self.merge_areas(areas, start, |a, b| match (&a.span, &b.span) {
+            (Span::Rows(a), Span::Rows(b)) => b.start() <= a.end(),
+            (a, b) => {
+                let (a, b) = (self.span_range(a), self.span_range(b));
+                b.start < a.end || a.start == b.start
+            }
+        })
+    }
+
+    /// 盖住两段的一段。
+    fn span_over(&self, a: &Span, b: &Span) -> Span {
+        if let (Span::Rows(a), Span::Rows(b)) = (a, b) {
+            return Span::Rows(*a.start().min(b.start())..=*a.end().max(b.end()));
+        }
+        let (x, y) = (self.span_range(a), self.span_range(b));
+        let range = x.start.min(y.start)..x.end.max(y.end);
+        let by_rows = [(a, x), (b, y)].into_iter().find_map(|(span, covered)| {
+            (matches!(span, Span::Rows(_)) && covered == range).then(|| span.clone())
         });
-        let carets = carets.collect();
+        by_rows.unwrap_or(Span::Text(range))
+    }
+
+    fn caret_on_text(&self, (row, col): Pos) -> Pos {
+        let row = row.min(self.buffer.len_lines() - 1);
+        (row, col.min(self.last_col(row)))
+    }
+
+    fn place_carets(&mut self, areas: &[Area]) {
+        let carets = areas.iter().map(|area| self.caret_on_text(area.caret));
+        let carets = carets.map(Cursor::at).collect();
         self.set_cursors(carets);
     }
 
@@ -683,48 +755,62 @@ impl EditorTabState {
         if !cursors.iter().all(|cursor| fits(&cursor.pos)) {
             return false;
         }
-        let edits = cursors.iter().map(|cursor| {
+        let ranges = cursors.iter().map(|cursor| {
             let (row, col) = cursor.pos;
-            let range =
-                self.buffer.pos_to_char((row, col))..self.buffer.pos_to_char((row, col + count));
-            match ch {
-                '\n' => {
-                    let indent = self.line_indent_before(self.indent_end(row).min(range.start));
-                    let rest = self.buffer.rope().slice(range.end..self.line_end(row));
-                    let blanks = rest
-                        .chars()
-                        .take_while(|ch| matches!(ch, ' ' | '\t'))
-                        .count();
-                    // 后面没有字了，就不留下一行空白。
-                    let indent = if blanks == rest.len_chars() {
-                        String::new()
-                    } else {
-                        indent
-                    };
-                    let caret = breaks + indent.chars().count().saturating_sub(1);
-                    CursorEdit {
-                        range: range.start..range.end + blanks,
-                        inserted: format!("{line_break}{indent}"),
-                        selected: caret..caret,
+            self.buffer.pos_to_char((row, col))..self.buffer.pos_to_char((row, col + count))
+        });
+        let ranges: Vec<Range<usize>> = ranges.collect();
+        let rests = apart(ranges.clone());
+        let edits = cursors
+            .iter()
+            .zip(ranges)
+            .zip(rests)
+            .map(|((cursor, range), rest)| {
+                let (row, col) = cursor.pos;
+                match ch {
+                    '\n' => {
+                        let indent = self.line_indent_before(self.indent_end(row).min(range.start));
+                        let rest = self.buffer.rope().slice(range.end..self.line_end(row));
+                        let blanks = rest
+                            .chars()
+                            .take_while(|ch| matches!(ch, ' ' | '\t'))
+                            .count();
+                        // 后面没有字了，就不留下一行空白。
+                        let indent = if blanks == rest.len_chars() {
+                            String::new()
+                        } else {
+                            indent
+                        };
+                        let caret = breaks + indent.chars().count().saturating_sub(1);
+                        CursorEdit {
+                            range: range.start..range.end + blanks,
+                            inserted: format!("{line_break}{indent}"),
+                            selected: caret..caret,
+                        }
+                    }
+                    _ => {
+                        // 前一个光标换过的字不再换一遍。
+                        let count = col + count - self.buffer.char_to_pos(rest.start).1;
+                        CursorEdit {
+                            range: rest,
+                            inserted: ch.to_string().repeat(count),
+                            selected: count - 1..count - 1,
+                        }
                     }
                 }
-                _ => CursorEdit {
-                    range,
-                    inserted: ch.to_string().repeat(count),
-                    selected: count - 1..count - 1,
-                },
-            }
-        });
+            });
         let edits = edits.collect();
         self.commit_cursor_edits(edits, tab_size)
     }
 
     /// `~`：换大小写，光标往后走。
     pub(super) fn toggle_chars(&mut self, count: usize, tab_size: u8) -> bool {
-        let edits = self.cursors().into_iter().map(|cursor| {
+        let ranges = self.cursors().into_iter().map(|cursor| {
             let (row, col) = cursor.pos;
             let end = (col + count).min(self.buffer.line_grapheme_len(row));
-            let range = self.buffer.pos_to_char((row, col))..self.buffer.pos_to_char((row, end));
+            self.buffer.pos_to_char((row, col))..self.buffer.pos_to_char((row, end))
+        });
+        let edits = apart(ranges.collect()).into_iter().map(|range| {
             let text = self.buffer.rope().slice(range.clone()).to_string();
             CursorEdit::replace(range, recase(&text, Operator::ToggleCase))
         });
@@ -747,16 +833,26 @@ impl EditorTabState {
             self.set_cursors(carets);
             return false;
         }
-        let edits = self.cursors().into_iter().map(|cursor| {
-            let rows = match cursor.selected() {
+        let areas = cursors.iter().map(|cursor| {
+            let (first, last) = match cursor.selected() {
                 Some(_) => {
-                    let (first, last) = covered(&cursor).into_inner();
-                    first..=last.max(first + 1)
+                    let (first, last) = covered(cursor).into_inner();
+                    (first, last.max(first + 1))
                 }
-                None => cursor.pos.0..=cursor.pos.0 + count.max(2) - 1,
+                None => (cursor.pos.0, cursor.pos.0 + count.max(2) - 1),
             };
-            let (first, last) = rows.into_inner();
-            let last = last.min(last_row);
+            Area {
+                span: Span::Rows(first..=last.min(last_row).max(first)),
+                caret: cursor.pos,
+                goal_col: None,
+            }
+        });
+        let areas = self.merge_overlapping(areas.collect());
+        if areas.len() < cursors.len() {
+            self.place_carets(&areas);
+        }
+        let edits = areas.iter().map(|area| {
+            let (first, last) = self.rows_of(&area.span).into_inner();
             if first >= last {
                 return CursorEdit::move_to(self.buffer.rope().line_to_char(first));
             }
@@ -893,6 +989,19 @@ impl EditorTabState {
         let by_rows = matches!(span, Span::Rows(_));
         (self.span_range(&span), by_rows)
     }
+}
+
+/// 几段重叠时，后面的只留下前面没有的部分，每个字只动一次。顺序不变。
+fn apart(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut order: Vec<usize> = (0..ranges.len()).collect();
+    order.sort_by_key(|index| ranges[*index].start);
+    let mut done = 0;
+    for index in order {
+        let range = &mut ranges[index];
+        *range = range.start.max(done)..range.end.max(done);
+        done = range.end;
+    }
+    ranges
 }
 
 /// 对选中的内容做完一件事之后，光标停在它的开头；整行选的，往上选时留在那一列。
