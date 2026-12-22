@@ -583,6 +583,15 @@ impl ExplorerDrag {
         drive_until(&mut self.workbench, &self.rx, Duration::from_secs(5), done);
     }
 
+    /// 等 `b.txt` 的这些副本写完。Linux 上文件先出现，内容后到。
+    fn wait_for_copies(&mut self, copies: &[impl AsRef<str>]) {
+        let copies = Vec::from_iter(copies.iter().map(|copy| self.root.join(copy.as_ref())));
+        self.wait(|_| {
+            let mut copies = copies.iter().map(std::fs::read_to_string);
+            copies.all(|text| text.is_ok_and(|text| text == "b"))
+        });
+    }
+
     fn row_of(&self, path: &str) -> (u16, u16) {
         let path = self.root.join(path);
         let explorer = &self.workbench.store.state().explorer;
@@ -2413,16 +2422,13 @@ fn files_are_copied_cut_and_deleted_with_ctrl_keys() {
     assert!(has_notice(&app.workbench, "Copied src/b.txt"));
     for copy in ["src/b copy.txt", "src/b copy 2.txt"] {
         press_ctrl(&mut app, 'v');
-        let copy = app.root.join(copy);
-        app.wait(|_| copy.exists());
-        assert_eq!(std::fs::read_to_string(copy).unwrap(), "b");
+        app.wait_for_copies(&[copy]);
     }
     // 文件夹贴在自己身上也是这样。
     click_on(&mut app, "src");
     press_ctrl(&mut app, 'c');
     press_ctrl(&mut app, 'v');
-    let copied = app.root.join("src copy/b copy 2.txt");
-    app.wait(|_| copied.exists());
+    app.wait_for_copies(&["b", "b copy", "b copy 2"].map(|name| format!("src copy/{name}.txt")));
 
     // 剪切的文件贴回原处没有意义。
     render_once(&mut app.workbench, 120, 40);
