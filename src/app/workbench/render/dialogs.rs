@@ -1,6 +1,7 @@
 //! 屏幕中央的对话框。
 
 use super::super::Workbench;
+use super::{paint_popup, popup_style};
 use crate::core::event::{Key, KeyCode};
 use crate::core::text_window;
 use crate::kernel::InputDialogKind;
@@ -33,8 +34,7 @@ fn dialog_area(screen: UiRect, width: u16, lines: u16) -> (UiRect, UiRect) {
 
 impl Workbench {
     fn dialog_style(&self) -> UiStyle {
-        let theme = &self.theme.core;
-        UiStyle::default().bg(theme.popup_bg).fg(theme.palette_fg)
+        popup_style(&self.theme.core)
     }
 
     fn dialog_title_style(&self) -> UiStyle {
@@ -71,7 +71,7 @@ impl Workbench {
         let width = CONFIRM_WIDTH.min(screen.w.saturating_sub(4));
         let message = text_window::wrap(&dialog.message, width as usize);
         let (popup, inner) = dialog_area(screen, CONFIRM_WIDTH, message.len() as u16 + 2);
-        painter.fill_rect(popup, self.dialog_style());
+        paint_popup(painter, &self.theme.core, popup);
         for (y, line) in (inner.y..inner.bottom()).zip(message) {
             painter.text_clipped(Pos::new(inner.x, y), line, self.dialog_title_style(), inner);
         }
@@ -90,7 +90,7 @@ impl Workbench {
         }
         let base = self.dialog_style();
         let (popup, title, input, below) = input_dialog_rows(screen);
-        painter.fill_rect(popup, base);
+        paint_popup(painter, &self.theme.core, popup);
         let title_style = self.dialog_title_style();
         painter.text_clipped(
             Pos::new(title.x, title.y),

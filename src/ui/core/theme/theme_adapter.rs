@@ -35,6 +35,7 @@ pub fn adapt_theme(theme: &Theme, support: TerminalColorSupport) -> Theme {
         sidebar_bg: map_color_for_support(theme.sidebar_bg, support),
         tab_bar_bg: map_color_for_support(theme.tab_bar_bg, support),
         popup_bg: map_color_for_support(theme.popup_bg, support),
+        shadow_bg: map_color_for_support(theme.shadow_bg, support),
         statusbar_bg: map_color_for_support(theme.statusbar_bg, support),
         md_heading1_fg: map_color_for_support(theme.md_heading1_fg, support),
         md_heading2_fg: map_color_for_support(theme.md_heading2_fg, support),

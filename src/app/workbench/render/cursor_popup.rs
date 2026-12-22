@@ -1,13 +1,14 @@
 //! 跟着光标的浮窗：悬停说明、参数提示、补全列表和它的说明。
 
 use super::super::Workbench;
+use super::{paint_popup, popup_style};
 use crate::core::color::SyntaxColorGroup;
 use crate::core::text_window::wrap;
 use crate::kernel::completion::CompletionItem;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::layout::Insets;
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Color, Style};
+use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
 use crate::views::doc::paint_doc_lines;
 use crate::views::{compute_editor_pane_layout, cursor_position_editor};
@@ -50,7 +51,7 @@ impl Workbench {
         }
         let theme = &self.theme.core;
         let base = popup_style(theme);
-        painter.fill_rect(area, base);
+        paint_popup(painter, theme, area);
         let first = popup.viewport.show(area, inner.h, text.lines.len());
         paint_doc_lines(painter, inner, &text.lines[first..], tab_size, theme, base);
     }
@@ -72,7 +73,7 @@ impl Workbench {
             return;
         }
         let base = popup_style(&self.theme.core);
-        painter.fill_rect(area, base);
+        paint_popup(painter, &self.theme.core, area);
         for (y, line) in (inner.y..inner.bottom()).zip(lines) {
             painter.text_clipped(Pos::new(inner.x, y), line, base, inner);
         }
@@ -106,6 +107,7 @@ impl Workbench {
         let size = (width.min(screen.w.into()) as u16, rows(shown.len()));
         let area = beside_cursor(screen, cursor, size, false);
         let base = popup_style(theme);
+        paint_popup(painter, theme, area);
         for (y, (index, item, detail)) in (area.y..area.bottom()).zip(&shown) {
             let row = Rect::new(area.x, y, area.w, 1);
             let base = match *index == selected {
@@ -163,7 +165,7 @@ impl Workbench {
         }
         let theme = &self.theme.core;
         let base = popup_style(theme);
-        painter.fill_rect(area, base);
+        paint_popup(painter, theme, area);
         if is_beside {
             let separator = base.fg(theme.separator);
             painter.vline(Pos::new(area.x, area.y), area.h, '│', separator);
@@ -180,10 +182,6 @@ impl Workbench {
         let layout = compute_editor_pane_layout(area, pane, &editor.config);
         cursor_position_editor(&layout, pane, &editor.config)
     }
-}
-
-fn popup_style(theme: &Theme) -> Style {
-    Style::default().bg(theme.popup_bg).fg(theme.palette_fg)
 }
 
 fn rows(len: usize) -> u16 {

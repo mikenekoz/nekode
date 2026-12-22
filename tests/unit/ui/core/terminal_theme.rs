@@ -184,3 +184,19 @@ fn layers_stay_distinct_after_256_color_mapping() {
         }
     }
 }
+
+#[test]
+fn shadows_are_darker_than_what_they_fall_on() {
+    for (name, palette) in palettes() {
+        let background = palette.background.unwrap();
+        let Color::Rgb(r, g, b) = theme_for_terminal(&palette).shadow_bg else {
+            panic!("{name}: no shadow");
+        };
+        let is_black = background == (0, 0, 0);
+        assert_eq!((r, g, b) == background, is_black, "{name}");
+        assert!(r <= background.0 && g <= background.1 && b <= background.2);
+    }
+    // 不知道背景色时没有阴影。
+    let unknown = theme_for_terminal(&TerminalPalette::default());
+    assert_eq!(unknown.shadow_bg, Color::Reset);
+}

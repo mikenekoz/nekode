@@ -1,6 +1,6 @@
 use super::super::state::is_picture;
 use super::super::Workbench;
-use super::highlight_matches;
+use super::{highlight_matches, paint_popup};
 use crate::core::text_window::{column_of, keep_tail};
 use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
@@ -175,10 +175,7 @@ impl Workbench {
         painter.style_rect(area, UiStyle::default().add_mod(Mod::DIM));
 
         let theme = &self.theme.core;
-        painter.fill_rect(
-            layout.popup,
-            UiStyle::default().bg(theme.popup_bg).fg(theme.palette_fg),
-        );
+        paint_popup(painter, theme, layout.popup);
         painter.border(
             layout.popup,
             UiStyle::default().fg(theme.focus_border),

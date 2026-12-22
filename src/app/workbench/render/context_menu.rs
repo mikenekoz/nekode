@@ -1,6 +1,7 @@
 //! 右键菜单。
 
 use super::super::Workbench;
+use super::{paint_popup, popup_style};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::id::IdPath;
 use crate::ui::core::painter::Painter;
@@ -39,11 +40,11 @@ impl Workbench {
         }
 
         let theme = &self.theme.core;
-        let base = UiStyle::default().bg(theme.popup_bg).fg(theme.palette_fg);
+        let base = popup_style(theme);
         let selected = UiStyle::default()
             .bg(theme.palette_selected_bg)
             .fg(theme.palette_selected_fg);
-        painter.fill_rect(popup, base);
+        paint_popup(painter, theme, popup);
         for (index, item) in menu.items.iter().enumerate().take(h as usize) {
             let row = UiRect::new(popup.x, popup.y + index as u16, popup.w, 1);
             let pos = Pos::new(row.x, row.y);

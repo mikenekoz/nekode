@@ -32,6 +32,12 @@ const SEPARATOR_MIX: u32 = 260;
 const CHANGED_LINE_MIX: u32 = 160;
 const CHANGED_WORD_MIX: u32 = 380;
 const MUTED_MIX: u32 = 580;
+/// 阴影往黑色掺多少。浅色背景上很淡的阴影就看得出来。
+const SHADOW_MIX_ON_DARK: u32 = 290;
+const SHADOW_MIX_ON_LIGHT: u32 = 130;
+
+const WHITE: Rgb = (255, 255, 255);
+const BLACK: Rgb = (0, 0, 0);
 
 /// 彩色文字与弱化文字对背景的最低对比度。
 const MIN_TEXT_CONTRAST: f64 = 3.5;
@@ -52,6 +58,7 @@ struct Roles {
     guide: Color,
     frame_bg: Color,
     popup_bg: Color,
+    shadow_bg: Color,
     status_bg: Color,
     code_bg: Color,
     selected_bg: Color,
@@ -87,6 +94,7 @@ pub fn theme_for_terminal(palette: &TerminalPalette) -> Theme {
             guide: Color::Indexed(BRIGHT_BLACK),
             frame_bg: Color::Reset,
             popup_bg: Color::Reset,
+            shadow_bg: Color::Reset,
             status_bg: Color::Reset,
             code_bg: Color::Reset,
             selected_bg: Color::Indexed(BRIGHT_BLACK),
@@ -116,6 +124,10 @@ fn roles_on(background: Rgb, palette: &TerminalPalette) -> Roles {
     let blue = known(BLUE).unwrap_or(TYPICAL_BLUE);
     let green = known(GREEN).unwrap_or(TYPICAL_GREEN);
     let red = known(RED).unwrap_or(TYPICAL_RED);
+    let shadow = match pole(background) {
+        WHITE => SHADOW_MIX_ON_DARK,
+        _ => SHADOW_MIX_ON_LIGHT,
+    };
     Roles {
         red: ansi(RED),
         green: ansi(GREEN),
@@ -132,6 +144,7 @@ fn roles_on(background: Rgb, palette: &TerminalPalette) -> Roles {
         guide: blend(GUIDE_MIX),
         frame_bg: blend(FRAME_MIX),
         popup_bg: blend(POPUP_MIX),
+        shadow_bg: rgb(mix(background, BLACK, shadow)),
         status_bg: blend(STATUS_MIX),
         code_bg: blend(CODE_MIX),
         selected_bg: rgb(mix(mix(background, foreground, CODE_MIX), blue, 220)),
@@ -190,6 +203,7 @@ fn theme_from_roles(roles: Roles) -> Theme {
         sidebar_bg: roles.frame_bg,
         tab_bar_bg: roles.frame_bg,
         popup_bg: roles.popup_bg,
+        shadow_bg: roles.shadow_bg,
         statusbar_bg: roles.status_bg,
         md_heading1_fg: roles.blue,
         md_heading2_fg: roles.cyan,
@@ -237,8 +251,6 @@ fn readable(color: Rgb, background: Rgb, min_contrast: f64) -> Rgb {
 
 /// 与背景反差更大的那一端：纯白或纯黑。
 fn pole(background: Rgb) -> Rgb {
-    const WHITE: Rgb = (255, 255, 255);
-    const BLACK: Rgb = (0, 0, 0);
     if contrast(WHITE, background) >= contrast(BLACK, background) {
         WHITE
     } else {

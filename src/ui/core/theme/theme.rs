@@ -30,6 +30,8 @@ pub struct Theme {
     pub sidebar_bg: Color,
     pub tab_bar_bg: Color,
     pub popup_bg: Color,
+    /// 浮层投在下面的阴影；和默认底色一样时表示没有。
+    pub shadow_bg: Color,
     pub statusbar_bg: Color,
     pub md_heading1_fg: Color,
     pub md_heading2_fg: Color,

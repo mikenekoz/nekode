@@ -2,7 +2,9 @@ use super::Workbench;
 use crate::kernel::{Action as KernelAction, EditorAction, FocusTarget};
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
-use crate::ui::core::style::Style as UiStyle;
+use crate::ui::core::painter::Painter;
+use crate::ui::core::style::{Color, Style as UiStyle};
+use crate::ui::core::theme::Theme;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -47,6 +49,25 @@ fn highlight_matches<'a>(
         (&text[start..end], style)
     };
     parts.into_iter().map(styled).collect()
+}
+
+fn popup_style(theme: &Theme) -> UiStyle {
+    UiStyle::default().bg(theme.popup_bg).fg(theme.palette_fg)
+}
+
+/// 浮层的底：自己的底色，右边和下边投一道阴影，看起来浮在正文上面。
+fn paint_popup(painter: &mut Painter, theme: &Theme, area: Rect) {
+    /// 一行的高度约等于两列的宽度。
+    const DEPTH: (u16, u16) = (2, 1);
+    if theme.shadow_bg != Color::Reset {
+        let shadow = UiStyle::default().bg(theme.shadow_bg);
+        let right = Rect::new(area.right(), area.y + DEPTH.1, DEPTH.0, area.h);
+        let width = area.w.saturating_sub(DEPTH.0);
+        let below = Rect::new(area.x + DEPTH.0, area.bottom(), width, DEPTH.1);
+        painter.style_rect(right, shadow);
+        painter.style_rect(below, shadow);
+    }
+    painter.fill_rect(area, popup_style(theme));
 }
 
 pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area: Rect) {
@@ -96,3 +117,7 @@ impl Workbench {
         changed
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/app/workbench/render/mod.rs"]
+mod tests;

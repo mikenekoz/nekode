@@ -1,5 +1,5 @@
 use super::super::Workbench;
-use super::highlight_matches;
+use super::{highlight_matches, paint_popup};
 use crate::core::text_window::keep_tail;
 use crate::kernel::command_line::CommandMatch;
 use crate::ui::core::geom::{Pos, Rect as UiRect};
@@ -20,6 +20,8 @@ impl Workbench {
         if area.is_empty() {
             return;
         }
+        // 候选先画，它的阴影不会落在命令行上。
+        self.paint_command_matches(painter, area);
         let theme = &self.theme.core;
         let line = &self.store.state().ui.command_line;
         let base = UiStyle::default().bg(theme.statusbar_bg);
@@ -34,7 +36,6 @@ impl Workbench {
             let input = keep_tail(&line.input, area.w.saturating_sub(2) as usize);
             painter.text_clipped(text, input, base.fg(theme.palette_fg), area);
         }
-        self.paint_command_matches(painter, area);
     }
 
     fn paint_command_matches(&mut self, painter: &mut Painter, below: UiRect) {
@@ -46,6 +47,10 @@ impl Workbench {
         let width = below.w.min(MAX_WIDTH);
         let top = below.y - count as u16;
 
+        if count > 0 {
+            let area = UiRect::new(below.x, top, width, count as u16);
+            paint_popup(painter, &self.theme.core, area);
+        }
         let mut areas = Vec::with_capacity(count);
         let matches = line.matches.iter().enumerate().skip(first).take(count);
         for (y, (index, item)) in (top..).zip(matches) {
