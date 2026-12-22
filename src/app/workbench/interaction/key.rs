@@ -131,12 +131,10 @@ impl Workbench {
             KeyCode::Esc => {
                 self.dispatch_kernel(KernelAction::CompletionClose);
             }
-            KeyCode::Tab => {
-                self.dispatch_kernel(KernelAction::CompletionMoveSelection { delta: 1 });
-            }
-            KeyCode::BackTab => {
-                self.dispatch_kernel(KernelAction::CompletionMoveSelection { delta: -1 });
-            }
+            KeyCode::Tab => self.move_completion(1),
+            KeyCode::BackTab => self.move_completion(-1),
+            KeyCode::Down if event.modifiers.is_empty() => self.move_completion(1),
+            KeyCode::Up if event.modifiers.is_empty() => self.move_completion(-1),
             KeyCode::Enter => self.confirm_completion(),
             KeyCode::PageUp => doc.scroll_by(-doc.page()),
             KeyCode::PageDown => doc.scroll_by(doc.page()),
@@ -149,6 +147,10 @@ impl Workbench {
             _ => return false,
         }
         true
+    }
+
+    fn move_completion(&mut self, delta: isize) {
+        self.dispatch_kernel(KernelAction::CompletionMoveSelection { delta });
     }
 
     fn confirm_completion(&mut self) {

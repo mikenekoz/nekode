@@ -84,15 +84,7 @@ impl super::Store {
                     },
                 )
                 .into(),
-            Command::LspSignatureHelp => self
-                .lsp_target(|c| c.signature_help)
-                .map(
-                    |LspTarget { path, position, .. }| Effect::LspSignatureHelpRequest {
-                        path,
-                        position,
-                    },
-                )
-                .into(),
+            Command::LspSignatureHelp => self.request_signature_help().into(),
             Command::LspFormat => self.format_request().into(),
             Command::LspFormatSelection => self.format_selection_request().into(),
             Command::LspRename => {
@@ -227,6 +219,16 @@ impl super::Store {
                 start: tab_position(tab, start, encoding),
                 end: tab_position(tab, end, encoding),
             },
+        })
+    }
+
+    /// 正显示着的内容先留着，新的到了再换，免得每打一个逗号就闪一下。
+    pub(super) fn request_signature_help(&mut self) -> Option<Effect> {
+        let target = self.lsp_target(|c| c.signature_help)?;
+        self.state.ui.signature_help.request = Some(target.popup_request());
+        Some(Effect::LspSignatureHelpRequest {
+            path: target.path,
+            position: target.position,
         })
     }
 

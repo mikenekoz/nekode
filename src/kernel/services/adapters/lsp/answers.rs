@@ -9,6 +9,7 @@ use super::convert::{
 use super::definition_preview::definition_window;
 use super::reader::parse;
 use super::requests::LspRequestKind;
+use crate::core::Command;
 use crate::kernel::services::ports::{LspHoverBlock, LspWorkspaceEdit, LspWorkspaceFileEdit};
 use crate::kernel::state::HoverSection;
 use crate::kernel::Action;
@@ -100,6 +101,16 @@ pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> 
         }
         LspRequestKind::ExecuteCommand | LspRequestKind::Shutdown => return None,
     })
+}
+
+/// 问到一半文件又改了时，哪些问题要按新的内容再问一遍。
+/// 行内提示和折叠范围不在内：文件一改就已经排着下一次了。
+pub(super) fn command_to_ask_again(kind: &LspRequestKind) -> Option<Command> {
+    match kind {
+        LspRequestKind::Completion => Some(Command::LspCompletion),
+        LspRequestKind::SignatureHelp => Some(Command::LspSignatureHelp),
+        _ => None,
+    }
 }
 
 fn apply_edit(edit: LspWorkspaceEdit) -> Option<Action> {

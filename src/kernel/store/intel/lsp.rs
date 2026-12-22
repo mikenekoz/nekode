@@ -1,3 +1,4 @@
+use crate::core::Command;
 use crate::kernel::completion::{rules_for, CodeContext, CompletionItem};
 use crate::kernel::editor::{EditorTabState, TabDiagnostics};
 use crate::kernel::services::ports::lsp::{char_edits, position_at_char};
@@ -16,7 +17,7 @@ use super::super::util::{open_tabs_for_path, resolve_renamed_path};
 use super::super::DispatchResult;
 use super::completion::{chosen_item, filter_completion_items, sort_completion_items};
 use super::hover::hover_text;
-use super::signature_help::signature_text;
+use super::signature_help::{is_in_call, signature_text};
 
 /// 缓冲区里 `(行, 列)` 处的 LSP 位置。
 pub(in crate::kernel::store) fn tab_position(
@@ -421,6 +422,34 @@ impl super::super::Store {
         }
     }
 
+    /// 等着的答案作废了；光标处还用得着就按现在的内容重新问，用不着就不等了。
+    fn ask_again(&mut self, command: Command) -> DispatchResult {
+        let ui = &mut self.state.ui;
+        let is_completion = matches!(command, Command::LspCompletion);
+        let request = match is_completion {
+            true => &ui.completion.pending_request,
+            false => &ui.signature_help.request,
+        };
+        let Some(request) = request else {
+            return DispatchResult::changed(false);
+        };
+        let is_wanted = request.tab(&self.state.editor).is_some_and(|tab| {
+            let at = CodeContext::at_cursor(tab);
+            match is_completion {
+                true => {
+                    request.version == tab.edit_version
+                        || rules_for(tab.language()).completes_at(&at)
+                }
+                false => is_in_call(&at),
+            }
+        });
+        match (is_wanted, is_completion) {
+            (true, _) => self.reduce_lsp_command(command),
+            (false, true) => DispatchResult::changed(ui.completion.close()),
+            (false, false) => DispatchResult::changed(ui.signature_help.close()),
+        }
+    }
+
     /// 刚打开的文件可能早就有诊断（例如工程检查的结果），立刻标出来。
     pub(in crate::kernel::store) fn show_known_problems(&mut self, path: &Path) {
         // 已有标记的标签页不动：那些位置跟着编辑走，比列表里的新。
@@ -558,6 +587,7 @@ impl super::super::Store {
                 self.handle_completion_resolved(id, *resolved)
             }
             Action::LspSignatureHelp { payload } => self.handle_signature_help(payload),
+            Action::LspAnswerOutdated { command } => self.ask_again(command),
             Action::LspApplyWorkspaceEdit { edit } => {
                 let mut effects = Vec::new();
                 let changed = self.apply_workspace_edit(edit, &mut effects);

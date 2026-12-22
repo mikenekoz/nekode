@@ -86,6 +86,7 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspCodeActions { .. } => "kernel.action.lsp_code_actions",
         Action::LspSymbols { .. } => "kernel.action.lsp_symbols",
         Action::LspSignatureHelp { .. } => "kernel.action.lsp_signature_help",
+        Action::LspAnswerOutdated { .. } => "kernel.action.lsp_answer_outdated",
         Action::LspApplyWorkspaceEdit { .. } => "kernel.action.lsp_apply_workspace_edit",
         Action::LspServerCapabilities { .. } => "kernel.action.lsp_server_capabilities",
         Action::LspServerPhase { .. } => "kernel.action.lsp_server_phase",
@@ -441,6 +442,7 @@ impl Store {
             | action @ Action::LspCompletion { .. }
             | action @ Action::LspCompletionResolved { .. }
             | action @ Action::LspSignatureHelp { .. }
+            | action @ Action::LspAnswerOutdated { .. }
             | action @ Action::LspApplyWorkspaceEdit { .. } => self.reduce_lsp_action(action),
             Action::SetOutlineVisible(visible) => DispatchResult::changed(
                 std::mem::replace(&mut self.state.ui.outline_visible, visible) != visible,

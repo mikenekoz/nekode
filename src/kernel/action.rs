@@ -141,6 +141,10 @@ pub enum Action {
     LspSignatureHelp {
         payload: LspSignatureHelpPayload,
     },
+    /// 服务器还没答完，文件又改了，这次不会有答案；`command` 是当初问的。
+    LspAnswerOutdated {
+        command: Command,
+    },
     LspApplyWorkspaceEdit {
         edit: LspWorkspaceEdit,
     },

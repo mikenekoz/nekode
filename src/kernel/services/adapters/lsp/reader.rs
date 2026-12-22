@@ -1,6 +1,6 @@
 //! 读服务器发来的消息，变成动作派发出去。每个服务器一个线程。
 
-use super::answers::action_for;
+use super::answers::{action_for, command_to_ask_again};
 use super::convert::{diagnostics_from_params, server_capabilities_from_lsp};
 use super::process::Outbox;
 use super::requests::{InFlightRequests, LspRequestKind};
@@ -81,6 +81,10 @@ impl Reader {
             return lock(&self.outbox).send_now(Message::Notification(exit));
         }
         if let Some(err) = &response.error {
+            let is_outdated = err.code == ErrorCode::ContentModified as i32;
+            if let Some(command) = command_to_ask_again(&kind).filter(|_| is_outdated) {
+                return self.ctx.dispatch(Action::LspAnswerOutdated { command });
+            }
             tracing::warn!(?kind, code = err.code, error = %err.message, "lsp request failed");
         }
         if let Some(action) = action_for(kind, response.result.unwrap_or_default()) {

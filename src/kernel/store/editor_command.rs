@@ -2,8 +2,6 @@ use crate::core::Command;
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::lsp_registry::is_lsp_source_path;
 use crate::kernel::services::ports::LspCompletionTriggerContext;
-use crate::kernel::state::SignatureHelpPopupState;
-use crate::kernel::Effect;
 
 use super::intel::completion::refresh_completion_items;
 use super::intel::signature_help::{is_in_call, triggers_signature_help};
@@ -84,17 +82,7 @@ impl super::Store {
         if !keeps_signature {
             result.state_changed |= self.state.ui.signature_help.close();
         } else if should_show_signature {
-            if let Some(target) = self.lsp_target(|c| c.signature_help) {
-                self.state.ui.signature_help = SignatureHelpPopupState {
-                    request: Some(target.popup_request()),
-                    text: None,
-                };
-                result.effects.push(Effect::LspSignatureHelpRequest {
-                    path: target.path,
-                    position: target.position,
-                });
-                result.state_changed = true;
-            }
+            result.effects.extend(self.request_signature_help());
         }
         result
     }

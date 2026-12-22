@@ -174,7 +174,7 @@ zcode
 | `F12` | 跳转定义 (Go to Definition) |
 | `Shift + F12` | 查找引用 (Find References) |
 | `Alt + Enter` | Code Action |
-| `Ctrl + Space` / `Ctrl + .` | 自动补全 (Completion) |
+| `Ctrl + Space` / `Ctrl + .` | 自动补全 (Completion)；列表里用 `Tab` / `Shift + Tab` 或 `↑` / `↓` 选择，`Enter` 确认，`PageUp` / `PageDown` 翻看说明 |
 | `Ctrl + Shift + r` | 重命名 (Rename) |
 | `Ctrl + Shift + o` | 当前文件符号 (Document Symbols) |
 | `Ctrl + t` | 工作区符号 (Workspace Symbols) |

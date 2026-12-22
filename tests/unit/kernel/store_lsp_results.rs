@@ -176,6 +176,43 @@ fn signature_help_lives_as_long_as_the_cursor_is_in_the_call() {
     assert_eq!(text(&store), shown);
     press(&mut store, Command::DeleteBackward);
     assert_eq!(text(&store), shown);
+    // 新的还没到之前不闪。
+    assert!(press(&mut store, Command::InsertChar(',')));
+    assert_eq!(text(&store), shown);
+    press(&mut store, Command::CursorLeft);
     press(&mut store, Command::CursorLeft);
     assert!(!store.state.ui.signature_help.is_active());
+}
+
+#[test]
+fn an_outdated_answer_is_asked_for_again_while_it_is_still_wanted() {
+    let (mut store, _) = store_with_rust_file();
+    let run = |store: &mut Store, command| store.dispatch(Action::RunCommand(command)).effects;
+    let ask_again = |store: &mut Store, command| {
+        let outdated = Action::LspAnswerOutdated { command };
+        let effects = store.dispatch(outdated).effects;
+        effects.into_iter().find_map(|effect| match effect {
+            Effect::LspSignatureHelpRequest { position, .. }
+            | Effect::LspCompletionRequest { position, .. } => Some(position.character),
+            _ => None,
+        })
+    };
+
+    let signature = Command::LspSignatureHelp;
+    assert_eq!(ask_again(&mut store, signature.clone()), None);
+    run(&mut store, Command::InsertChar('('));
+    run(&mut store, Command::InsertChar('1'));
+    assert_eq!(ask_again(&mut store, signature.clone()), Some(2));
+    run(&mut store, Command::InsertChar(')'));
+    assert_eq!(ask_again(&mut store, signature), None);
+
+    // 按键要的补全，光标处没有名字也要重新问；改过之后就看还是不是在写名字。
+    let completion = Command::LspCompletion;
+    run(&mut store, completion.clone());
+    assert_eq!(ask_again(&mut store, completion.clone()), Some(3));
+    run(&mut store, Command::InsertChar('a'));
+    assert_eq!(ask_again(&mut store, completion.clone()), Some(4));
+    run(&mut store, Command::InsertChar(';'));
+    assert_eq!(ask_again(&mut store, completion), None);
+    assert_eq!(store.state.ui.completion.pending_request, None);
 }

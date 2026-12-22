@@ -174,7 +174,7 @@ While the search bar is open:
 | `F12` | Go to Definition |
 | `Shift + F12` | Find References |
 | `Alt + Enter` | Code Action |
-| `Ctrl + Space` / `Ctrl + .` | Completion |
+| `Ctrl + Space` / `Ctrl + .` | Completion; in the list, `Tab` / `Shift + Tab` or `↑` / `↓` select, `Enter` accepts, `PageUp` / `PageDown` scroll the documentation |
 | `Ctrl + Shift + r` | Rename |
 | `Ctrl + Shift + o` | Document Symbols |
 | `Ctrl + t` | Workspace Symbols |
