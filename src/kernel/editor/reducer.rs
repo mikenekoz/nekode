@@ -616,8 +616,9 @@ impl EditorState {
         else {
             return (false, Vec::new());
         };
-        if !tab.can_apply_reload(&request) {
-            return (false, Vec::new());
+        if !tab.accept_reload(&request) {
+            let conflicts = matches!(tab.disk_state, DiskState::ConflictExternalModified);
+            return (conflicts, Vec::new());
         }
         tab.reload_from_content(&content, &config);
         self.open_paths_version = self.open_paths_version.saturating_add(1);

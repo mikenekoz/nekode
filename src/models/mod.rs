@@ -19,5 +19,5 @@ pub use selection::{Granularity, Selection};
 pub use substitute::{Replacement, Substitution};
 pub use text_buffer::{slice_to_cow, TextBuffer};
 pub use text_change::TextChange;
-pub use text_diff::{diff_edited, diff_lines, diff_words, line_at, update_diff, Hunk};
+pub use text_diff::{diff_edited, diff_lines, diff_words, line_at, rows_after, update_diff, Hunk};
 pub use text_search::{Match, Matcher, SearchQuery};

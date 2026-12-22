@@ -330,6 +330,21 @@ fn command_lines_do_what_they_do_in_neovim() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn questions_stop_when_another_program_changes_the_file() {
+    let mut store = open("foo\nfoo\nfoo\n", 0);
+    ex(&mut store, "%s/foo/bar/c");
+    let config = EditorConfig::default();
+    let pane = &mut store.state.editor.panes[0];
+    let tab = pane.active_tab_mut().unwrap();
+    tab.reload_from_content("a\n", &config);
+    let _ = store.answer_substitute(SubstituteAnswer::All);
+    assert_eq!(text(&store), "a\n");
+    assert!(store.state.ui.substituting.is_none());
+    assert!(store.state.ui.notice.as_ref().unwrap().is_error);
+}
+
 #[test]
 fn putting_the_clipboard_adds_whole_lines() {
     let mut store = open("abc\ndef\n", 0);

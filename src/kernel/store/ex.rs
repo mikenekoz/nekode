@@ -20,6 +20,8 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Substituting {
     tab_id: TabId,
+    /// 正文是这个版本时找出来的。
+    version: u64,
     /// 还没问的，从前到后。
     left: Vec<Replacement>,
     /// 答应了的。最后一起换，撤销时也是一步。
@@ -395,7 +397,7 @@ impl super::Store {
             }
         };
         let tab = self.state.active_tab().ok_or("No open file")?;
-        let rope = tab.buffer.rope().clone();
+        let (rope, version) = (tab.buffer.rope().clone(), tab.edit_version);
         let regex = self.regex_of(&wanted.pattern, wanted.ignore_case)?;
         let template = wanted.template.as_deref().unwrap_or_default();
         let found = Substitution::new(regex, template, wanted.every_match);
@@ -415,6 +417,7 @@ impl super::Store {
         if confirms {
             self.state.ui.substituting = Some(Substituting {
                 tab_id,
+                version,
                 left: found,
                 accepted: Vec::new(),
             });
@@ -450,16 +453,17 @@ impl super::Store {
             return DispatchResult::changed(false);
         };
         let pane = self.pane();
+        let tab = self.state.active_tab();
+        let is_same =
+            |tab: &&EditorTabState| (tab.id, tab.edit_version) == (asking.tab_id, asking.version);
+        let Some(tab) = tab.filter(is_same) else {
+            // 别的程序改了文件，找到的位置都不对了。
+            self.editor(EditorAction::Preview { pane, edits: None });
+            return self.set_notice("The text changed, nothing replaced".to_string(), true);
+        };
         let Some((next, rest)) = asking.left.split_first() else {
             self.editor(EditorAction::Preview { pane, edits: None });
             return self.apply_substitute(asking.tab_id, asking.accepted);
-        };
-        let Some(tab) = self
-            .state
-            .active_tab()
-            .filter(|tab| tab.id == asking.tab_id)
-        else {
-            return DispatchResult::changed(false);
         };
         let byte_offset = tab.buffer.rope().char_to_byte(next.0.start);
         let message = match next.1.as_str() {

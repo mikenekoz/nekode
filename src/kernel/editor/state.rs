@@ -1,6 +1,8 @@
 use crate::kernel::notes::NoteMark;
 use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
-use crate::models::{Cursor, EditHistory, Match, SearchQuery, TextBuffer, TextChange};
+use crate::models::{
+    diff_edited, rows_after, Cursor, EditHistory, Match, Pos, SearchQuery, TextBuffer, TextChange,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -268,7 +270,8 @@ impl EditorTabState {
         })
     }
 
-    pub fn can_apply_reload(&mut self, request: &ReloadRequest) -> bool {
+    /// 读到的内容能不能换上去。读文件的这会儿又打了字就不能换，但要记着磁盘上的已经不一样了。
+    pub fn accept_reload(&mut self, request: &ReloadRequest) -> bool {
         if request.request_id < self.last_reload_request_id {
             return false;
         }
@@ -277,6 +280,7 @@ impl EditorTabState {
         }
         self.last_reload_request_id = request.request_id;
         if self.dirty && !request.cause.allows_dirty_overwrite() {
+            self.disk_state = DiskState::ConflictExternalModified;
             return false;
         }
         self.last_applied_reload_request_id = request.request_id;
@@ -619,14 +623,37 @@ impl EditorTabState {
             .is_some_and(|syntax| syntax.accept(parsed))
     }
 
+    /// 换成别的程序写的内容。光标和看着的地方跟着原来的那一行走。
     pub fn reload_from_content(&mut self, content: &str, config: &EditorConfig) {
-        self.buffer = TextBuffer::from_text(content);
+        if *self.buffer.rope() == *content {
+            // 内容没变，撤销历史还用得着。
+            self.on_saved(self.history.revision());
+            self.disk_state = DiskState::ReloadedFromDisk { at: Instant::now() };
+            return;
+        }
+        let old = std::mem::replace(&mut self.buffer, TextBuffer::from_text(content));
+        let hunks = diff_edited(old.rope(), self.buffer.rope());
+        let line_count = self.buffer.len_lines();
+        let moved_row = |row| rows_after(&(row..row + 1), &hunks, line_count).start;
+        let moved = |(row, col): Pos| {
+            let row = moved_row(row);
+            (row, col.min(self.buffer.line_grapheme_len(row)))
+        };
+        let caret = moved(old.cursor());
+        let others = self.secondary_cursors.iter();
+        let others: Vec<Cursor> = others.map(|c| Cursor::at(moved(c.pos))).collect();
+        self.vim.move_marks(|at| {
+            let pos = old.char_to_pos(at.min(old.len_chars()));
+            self.buffer.pos_to_char(moved(pos))
+        });
+        self.viewport.line_offset = moved_row(self.viewport.line_offset);
+        let carets = std::iter::once(Cursor::at(caret)).chain(others);
+        self.set_cursors(carets.collect());
+        self.preview = None;
         self.history = EditHistory::default();
         self.dirty = false;
         self.edit_version = self.edit_version.saturating_add(1);
         self.last_changes.clear();
-        self.secondary_cursors.clear();
-        self.cursor_goal_col = None;
         self.snippet_session = None;
         self.disk_state = DiskState::ReloadedFromDisk { at: Instant::now() };
         self.syntax = self

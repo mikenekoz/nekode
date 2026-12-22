@@ -87,6 +87,28 @@ fn same_len<'a>(
     }
 }
 
+/// 原来在 `rows` 的内容，改动之后在哪几行。整段都没了时给出它原来所在的那一行。
+pub fn rows_after(rows: &Range<usize>, hunks: &[Hunk], line_count: usize) -> Range<usize> {
+    let (mut start, mut end) = (rows.start, rows.end);
+    for hunk in hunks {
+        let (old, new) = (&hunk.old, &hunk.new);
+        if old.end <= rows.start {
+            start = rows.start - old.end + new.end;
+        } else if old.start < rows.start {
+            start = new.start + (rows.start - old.start).min(new.len());
+        }
+        if old.start >= rows.end {
+            break;
+        }
+        end = match old.end <= rows.end {
+            true => rows.end - old.end + new.end,
+            false => new.end - (old.end - rows.end).min(new.len()),
+        };
+    }
+    let start = start.min(line_count.saturating_sub(1));
+    start..end.clamp(start + 1, line_count.max(start + 1))
+}
+
 fn diff_rows(old: &Rope, old_rows: Range<usize>, new: &Rope, new_rows: Range<usize>) -> Vec<Hunk> {
     let mut input = InternedInput::default();
     input.update_before(lines(old, &old_rows));

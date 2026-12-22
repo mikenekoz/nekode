@@ -1,6 +1,6 @@
 //! 批注指着的一段代码，以及代码变了以后去哪里找它。
 
-use crate::models::{diff_lines, line_at, Hunk};
+use crate::models::{diff_lines, line_at, rows_after, Hunk};
 use ropey::Rope;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ impl Place {
     /// 文件变成了 `text`，`hunks` 是和上次相比哪里不一样。先算出这段代码应该在哪一行，
     /// 原文不在那里，再到改过的地方找。
     pub(super) fn follow(&mut self, text: &Rope, hunks: &[Hunk]) {
-        self.rows = moved(&self.rows, hunks, text.len_lines());
+        self.rows = rows_after(&self.rows, hunks, text.len_lines());
         let found = nearest(&self.lines, text, self.rows.start, hunks);
         self.is_changed = found.is_none();
         if let Some(row) = found {
@@ -59,29 +59,7 @@ pub fn moved_rows(before: &Rope, after: &Rope, rows: Range<usize>) -> Range<usiz
     if before.is_instance(after) {
         return rows;
     }
-    moved(&rows, &diff_lines(before, after), after.len_lines())
-}
-
-/// 原来在 `rows` 的内容，改动之后在哪几行。整段都没了时给出它原来所在的那一行。
-fn moved(rows: &Range<usize>, hunks: &[Hunk], line_count: usize) -> Range<usize> {
-    let (mut start, mut end) = (rows.start, rows.end);
-    for hunk in hunks {
-        let (old, new) = (&hunk.old, &hunk.new);
-        if old.end <= rows.start {
-            start = rows.start - old.end + new.end;
-        } else if old.start < rows.start {
-            start = new.start + (rows.start - old.start).min(new.len());
-        }
-        if old.start >= rows.end {
-            break;
-        }
-        end = match old.end <= rows.end {
-            true => rows.end - old.end + new.end,
-            false => new.end - (old.end - rows.end).min(new.len()),
-        };
-    }
-    let start = start.min(line_count.saturating_sub(1));
-    start..end.clamp(start + 1, line_count.max(start + 1))
+    rows_after(&rows, &diff_lines(before, after), after.len_lines())
 }
 
 /// `lines` 在正文里从哪一行开始；有好几处时取离 `row` 最近的。

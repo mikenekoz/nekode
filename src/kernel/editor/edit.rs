@@ -514,6 +514,7 @@ impl EditorTabState {
     fn finish_change(&mut self, changes: Vec<TextChange>, tab_size: u8) {
         self.follow_changes(&changes);
         self.update_changes(&changes);
+        self.preview = None;
         self.last_changes = changes;
         self.edit_version += 1;
         self.dirty = self.history.is_dirty();

@@ -86,7 +86,7 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
             request_id: 1,
         },
     });
-    assert!(!changed);
+    assert!(changed);
     assert!(effects.is_empty());
 
     let tab_after_external = editor
@@ -95,6 +95,9 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
         .expect("tab exists");
     assert!(tab_after_external.dirty);
     assert_eq!(tab_after_external.buffer.text(), before);
+    // 磁盘上的已经不一样了，存盘之前要问。
+    let state = &tab_after_external.disk_state;
+    assert!(matches!(state, DiskState::ConflictExternalModified));
 
     let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
         content: "disk-manual".to_string(),
