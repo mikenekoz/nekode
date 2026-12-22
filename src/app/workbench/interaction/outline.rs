@@ -1,8 +1,8 @@
-use super::super::util::rect_contains;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::kernel::Action as KernelAction;
+use crate::ui::core::geom::Pos;
 
 const SCROLL_STEP: isize = 3;
 
@@ -41,7 +41,7 @@ impl Workbench {
         self.frame_layout
             .breadcrumbs
             .iter()
-            .find(|(area, _)| rect_contains(*area, x, y))
+            .find(|(area, _)| area.contains(Pos::new(x, y)))
             .map(|&(_, item)| item)
     }
 

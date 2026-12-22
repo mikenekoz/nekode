@@ -1,9 +1,9 @@
-use super::super::util;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::core::Command;
 use crate::kernel::{Action as KernelAction, OverlayKind, SearchResultItem};
+use crate::ui::core::geom::Pos;
 
 impl Workbench {
     /// 居中浮层鼠标：点击框外即关闭；点击结果行选中并打开；滚轮滚动列表。
@@ -18,7 +18,7 @@ impl Workbench {
 
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if !util::rect_contains(popup, event.column, event.row) {
+                if !popup.contains(Pos::from(event)) {
                     self.run_command(Command::CloseOverlay);
                     return EventResult::Consumed;
                 }
@@ -26,7 +26,7 @@ impl Workbench {
                 let Some(list) = self
                     .frame_layout
                     .overlay_list_area
-                    .filter(|list| util::rect_contains(*list, event.column, event.row))
+                    .filter(|list| list.contains(Pos::from(event)))
                 else {
                     return EventResult::Consumed;
                 };

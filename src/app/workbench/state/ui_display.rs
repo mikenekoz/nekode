@@ -1,7 +1,7 @@
 //! 悬浮窗与补全文档的显示状态。纯展示，不含业务决策。
 
 use crate::kernel::services::ports::LspPosition;
-use crate::ui::core::geom::Rect;
+use crate::ui::core::geom::{Pos, Rect};
 use crate::views::markdown::MarkdownTextCache;
 use std::path::PathBuf;
 
@@ -82,8 +82,7 @@ impl PopupViewport {
     }
 
     pub(in crate::app::workbench) fn contains(&self, x: u16, y: u16) -> bool {
-        self.area
-            .is_some_and(|area| super::super::util::rect_contains(area, x, y))
+        self.area.is_some_and(|area| area.contains(Pos::new(x, y)))
     }
 
     fn max_offset(&self) -> usize {

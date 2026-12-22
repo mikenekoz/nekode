@@ -1,9 +1,10 @@
 use super::super::state::{StartAction, MAX_RECENT};
-use super::super::{util, Workbench};
+use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::kernel::services::adapters::KeybindingContext;
 use crate::kernel::Action as KernelAction;
+use crate::ui::core::geom::Pos;
 
 impl Workbench {
     pub(in super::super) fn handle_start_page_mouse(&mut self, event: &MouseEvent) -> EventResult {
@@ -14,7 +15,7 @@ impl Workbench {
             .frame_layout
             .start_page
             .iter()
-            .find(|(area, _)| util::rect_contains(*area, event.column, event.row))
+            .find(|(area, _)| area.contains(Pos::from(event)))
             .map(|(_, action)| action.clone());
         let action = match action {
             Some(StartAction::OpenFile(path)) => KernelAction::OpenPath(path),

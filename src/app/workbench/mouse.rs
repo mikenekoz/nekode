@@ -1,11 +1,11 @@
-use super::util::{clamp_sidebar_width, rect_contains};
+use super::util::clamp_sidebar_width;
 use super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::{Action as KernelAction, FocusTarget};
-use crate::ui::core::geom::Pos;
+use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::id::{Id, IdPath};
 use crate::ui::core::input::UiEvent;
 use crate::ui::core::runtime::UiRuntimeOutput;
@@ -51,7 +51,7 @@ impl Workbench {
 
         // 拖拽途中经过大纲或启动页时，事件仍归拖拽的来源处理。
         if self.ui_runtime.capture().is_none() {
-            let under_mouse = |area| rect_contains(area, event.column, event.row);
+            let under_mouse = |area: Rect| area.contains(Pos::from(event));
             if self.frame_layout.outline_list_area.is_some_and(under_mouse) {
                 return MouseTarget::Outline;
             }
@@ -68,7 +68,7 @@ impl Workbench {
 
     /// 记下指针在哪个标签上；移开或被别的东西挡住就没有。返回有没有变化。
     pub(super) fn track_hovered_tab(&mut self, target: MouseTarget, event: &MouseEvent) -> bool {
-        let at = Pos::new(event.column, event.row);
+        let at = Pos::from(event);
         let is_free = target == MouseTarget::Focused && self.ui_runtime.capture().is_none();
         let hovered = self.tab_row.tab_at(at).filter(|_| is_free);
         std::mem::replace(&mut self.interaction.hovered_tab, hovered) != hovered
@@ -112,7 +112,7 @@ impl Workbench {
         ) {
             return false;
         }
-        let clicked = |area| rect_contains(area, event.column, event.row);
+        let clicked = |area: Rect| area.contains(Pos::from(event));
         let command = if self.frame_layout.sidebar_area.is_some_and(clicked) {
             Command::FocusExplorer
         } else if self.frame_layout.editor_area.is_some_and(clicked) {
@@ -125,7 +125,7 @@ impl Workbench {
 
     /// 对话框开着时，除了它的按钮，别处都点不了。
     fn handle_dialog_mouse(&mut self, event: &MouseEvent) -> EventResult {
-        let at = Pos::new(event.column, event.row);
+        let at = Pos::from(event);
         let mut buttons = self.frame_layout.dialog_buttons.iter();
         match buttons.find(|(area, _)| area.contains(at)) {
             Some(&(_, key)) if event.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -137,7 +137,7 @@ impl Workbench {
 
     /// 点候选就执行它，点别处收起命令行，滚轮上下选。
     fn handle_command_line_mouse(&mut self, event: &MouseEvent) -> EventResult {
-        let at = Pos::new(event.column, event.row);
+        let at = Pos::from(event);
         let mut matches = self.frame_layout.command_matches.iter();
         let clicked = matches.find(|(area, _)| area.contains(at));
         match (event.kind, clicked) {
@@ -206,7 +206,7 @@ impl Workbench {
             .push_str("sidebar_splitter")
             .finish();
         self.ui_tree
-            .hit_test_with_sense(Pos::new(event.column, event.row), Sense::DRAG_SOURCE)
+            .hit_test_with_sense(Pos::from(event), Sense::DRAG_SOURCE)
             .is_some_and(|node| node.id == splitter)
     }
 

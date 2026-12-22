@@ -1,7 +1,6 @@
-use super::settings_parse::{parse_settings, ParsedSettings};
 use super::Workbench;
 use crate::kernel::lsp_status::LspProgressUpdate;
-use crate::kernel::services::adapters::{FileWatchEvent, KeybindingService, LspService};
+use crate::kernel::services::adapters::FileWatchEvent;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use std::time::Instant;
 
@@ -98,29 +97,6 @@ impl Workbench {
         changed
     }
 
-    fn poll_settings(&mut self) -> bool {
-        if !super::settings_enabled() {
-            return false;
-        }
-
-        let Some(path) = self.settings_path.as_ref() else {
-            return false;
-        };
-
-        if self.last_settings_check.elapsed() < super::SETTINGS_CHECK_INTERVAL {
-            return false;
-        }
-        self.last_settings_check = Instant::now();
-
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if modified.is_some() && modified != self.last_settings_modified {
-            self.last_settings_modified = modified;
-            return self.reload_settings();
-        }
-
-        false
-    }
-
     /// 停止输入后再重新提取大纲，不占用按键路径。
     fn poll_outline(&mut self) -> bool {
         if self.last_input_at.elapsed() < super::OUTLINE_IDLE_DELAY {
@@ -139,54 +115,6 @@ impl Workbench {
         {
             self.recent_files.record(path);
         }
-    }
-
-    pub(super) fn reload_settings(&mut self) -> bool {
-        if !super::settings_enabled() {
-            return false;
-        }
-
-        let settings = match crate::kernel::services::adapters::settings::load_settings() {
-            Ok(settings) => settings,
-            Err(error) => {
-                self.notify(error);
-                return true;
-            }
-        };
-
-        let ParsedSettings {
-            keybindings,
-            editor_config,
-            lsp_launch,
-            outline_visible,
-        } = parse_settings(settings);
-
-        let _ = self
-            .store
-            .dispatch(KernelAction::SetOutlineVisible(outline_visible));
-
-        let _ = self.store.dispatch(KernelAction::EditorConfigUpdated {
-            config: editor_config.clone(),
-        });
-
-        if let Some(service) = self.kernel_services.get_mut::<KeybindingService>() {
-            *service = keybindings;
-        } else {
-            let _ = self.kernel_services.register(keybindings);
-        }
-        if let Some(service) = self.kernel_services.get_mut::<LspService>() {
-            if service.reconfigure(super::with_env_lsp_command(lsp_launch)) {
-                self.lsp_sync.open_paths.clear();
-                self.lsp_sync.open_paths_version = 0;
-            }
-        }
-
-        self.last_settings_modified = self
-            .settings_path
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
-
-        true
     }
 
     fn poll_definition_jump_highlight(&mut self) -> bool {

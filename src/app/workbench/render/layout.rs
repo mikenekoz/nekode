@@ -11,6 +11,7 @@ use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Mod as UiMod, Style as UiStyle};
 use crate::ui::core::theme::Theme;
 use crate::views::{compute_editor_pane_layout, cursor_position_editor};
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area: Rect) {
     let _scope = perf::scope("render.frame");
@@ -210,62 +211,22 @@ fn drag_label(workbench: &Workbench, payload: DragPayload) -> Option<String> {
     }
 }
 
+/// 跟着鼠标的小标签，写着正在拖什么；靠近屏幕边缘时往回收。
 fn paint_drag_chip(painter: &mut Painter, screen: Rect, mouse: Pos, label: &str, theme: &Theme) {
-    if screen.is_empty() {
-        return;
-    }
+    let width = label.width() as u16 + 3;
+    let width = width.min(screen.w);
+    let x = (mouse.x + 1).min(screen.right() - width).max(screen.x);
+    let y = (mouse.y + 1)
+        .min(screen.bottom().saturating_sub(1))
+        .max(screen.y);
+    let chip = Rect::new(x, y, width, 1);
 
-    let label = label.trim();
-    if label.is_empty() {
-        return;
-    }
-
-    // Minimal floating chip: a single-line badge with a thin accent bar + subtle shadow.
-    // This looks more "GUI-like" than a boxed tooltip.
-    let label_w = unicode_width::UnicodeWidthStr::width(label).min(u16::MAX as usize) as u16;
-
-    let accent_w = 1u16;
-    let pad_left = 1u16;
-    let pad_right = 1u16;
-    let desired_w = accent_w
-        .saturating_add(pad_left)
-        .saturating_add(label_w)
-        .saturating_add(pad_right);
-    let w = desired_w.min(screen.w);
-    let h = 1u16;
-
-    if w < 4 || screen.h < h {
-        return;
-    }
-
-    let mut x = mouse.x.saturating_add(1);
-    let mut y = mouse.y.saturating_add(1);
-    if x.saturating_add(w) > screen.right() {
-        x = screen.right().saturating_sub(w);
-    }
-    if y.saturating_add(h) > screen.bottom() {
-        y = screen.bottom().saturating_sub(h);
-    }
-    x = x.max(screen.x);
-    y = y.max(screen.y);
-
-    let rect = Rect::new(x, y, w, h);
-
-    let chip_bg = theme.palette_selected_bg;
-    let chip_fg = theme.palette_selected_fg;
-
-    let fill = UiStyle::default().bg(chip_bg).fg(chip_fg);
-    painter.fill_rect(rect, fill);
-
-    let accent_style = UiStyle::default().bg(chip_bg).fg(theme.focus_border);
-    painter.vline(Pos::new(rect.x, rect.y), rect.h, '\u{258F}', accent_style);
-
-    let text_style = UiStyle::default()
-        .bg(chip_bg)
-        .fg(chip_fg)
-        .add_mod(UiMod::BOLD);
-    let text_x = rect.x.saturating_add(accent_w.saturating_add(pad_left));
-    painter.text_clipped(Pos::new(text_x, rect.y), label, text_style, rect);
+    let style = UiStyle::default()
+        .bg(theme.palette_selected_bg)
+        .fg(theme.palette_selected_fg);
+    painter.fill_rect(chip, style);
+    painter.vline(Pos::new(x, y), 1, '\u{258F}', style.fg(theme.focus_border));
+    painter.text_clipped(Pos::new(x + 2, y), label, style.add_mod(UiMod::BOLD), chip);
 }
 
 pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {

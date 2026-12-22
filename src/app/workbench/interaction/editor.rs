@@ -38,7 +38,7 @@ impl Workbench {
 
         let mut handled = false;
         if !matches!(event.kind, MouseEventKind::Drag(_)) {
-            let pointer = Pos::new(event.column, event.row);
+            let pointer = Pos::from(event);
             let hovered = layout.v_scrollbar_area.is_some_and(|a| a.contains(pointer));
             handled |= hovered != self.interaction.editor_scrollbar_hover;
             self.interaction.editor_scrollbar_hover = hovered;
@@ -46,7 +46,7 @@ impl Workbench {
         handled |= match event.kind {
             MouseEventKind::Down(MouseButton::Left) => self.press_in_editor(&layout, event),
             MouseEventKind::Down(MouseButton::Middle) => {
-                let tab = self.tab_row.tab_at(Pos::new(event.column, event.row));
+                let tab = self.tab_row.tab_at(Pos::from(event));
                 if let Some(index) = tab {
                     self.close_tab(index);
                 }
@@ -379,7 +379,7 @@ impl Workbench {
             _ => (0, columns),
         };
 
-        if layout.tab_area.contains(Pos::new(event.column, event.row)) {
+        if layout.tab_area.contains(Pos::from(event)) {
             self.tab_row.scroll_by((lines + columns).signum());
             return;
         }

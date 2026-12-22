@@ -68,3 +68,23 @@ fn parses_per_server_override_by_kind_and_ignores_unknown() {
     // Unknown server keys are dropped, so only gopls remains.
     assert_eq!(parsed.lsp_launch.servers.len(), 1);
 }
+
+#[test]
+fn key_names_are_understood() {
+    use crate::core::event::{Key, KeyCode, KeyModifiers};
+    let control_shift = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+    for (name, key) in [
+        ("ctrl+f", Some(Key::ctrl(KeyCode::Char('f')))),
+        (
+            "Ctrl + Shift + F",
+            Some(Key::new(KeyCode::Char('f'), control_shift).normalized()),
+        ),
+        ("F12", Some(Key::new(KeyCode::F(12), KeyModifiers::NONE))),
+        ("ctrl+space", Some(Key::ctrl(KeyCode::Char(' ')))),
+        ("fn", None),
+        ("ctrl", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_keybinding(name), key, "{name}");
+    }
+}

@@ -26,7 +26,7 @@ impl Workbench {
 
     /// 点浮层外面关闭。
     pub(in super::super) fn handle_picture_mouse(&mut self, event: &MouseEvent) -> EventResult {
-        let at = Pos::new(event.column, event.row);
+        let at = Pos::from(event);
         let inside = self
             .frame_layout
             .picture_viewer

@@ -21,7 +21,7 @@ use crate::views::markdown::MarkdownDocument;
 use crate::views::{ExplorerView, TabRow};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 mod bridge;
 mod dnd_rules;
@@ -31,7 +31,7 @@ mod lsp;
 mod mouse;
 mod mouse_tracker;
 mod render;
-mod settings_parse;
+mod settings;
 mod state;
 #[cfg(test)]
 #[path = "../../../tests/unit/app/workbench.rs"]
@@ -39,6 +39,7 @@ mod tests;
 mod tick;
 mod util;
 
+use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState,
     PictureState, PreviewState, RenderCache, ThemeState, UiDisplayState,
@@ -48,7 +49,6 @@ const STATUS_HEIGHT: u16 = 1;
 const SIDEBAR_WIDTH_PERCENT: u16 = 20;
 const SIDEBAR_MIN_WIDTH: u16 = 20;
 const MAX_KERNEL_BUS_DRAIN_PER_TICK: usize = 256;
-const SETTINGS_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const OUTLINE_IDLE_DELAY: Duration = Duration::from_millis(200);
 const HOVER_IDLE_DELAY: Duration = Duration::from_millis(500);
 const DEFINITION_JUMP_HIGHLIGHT_DURATION: Duration = Duration::from_millis(1100);
@@ -78,10 +78,6 @@ struct DefinitionJumpHighlight {
     started_at: Instant,
 }
 
-fn settings_enabled() -> bool {
-    !cfg!(test) && !env::flag("ZCODE_DISABLE_SETTINGS")
-}
-
 fn lsp_enabled() -> bool {
     if env::flag("ZCODE_DISABLE_LSP") {
         return false;
@@ -98,28 +94,11 @@ fn lsp_enabled() -> bool {
     true
 }
 
-/// 环境变量指定了服务器命令时，它优先于设置里写的。
-fn with_env_lsp_command(settings: LspLaunchSettings) -> LspLaunchSettings {
-    let command = std::env::var("ZCODE_LSP_COMMAND").unwrap_or_default();
-    let command = command.trim();
-    if command.is_empty() {
-        return settings;
-    }
-    let args = std::env::var("ZCODE_LSP_ARGS").unwrap_or_default();
-    let args = args.split_whitespace().map(str::to_string).collect();
-    LspLaunchSettings {
-        global: Some((command.to_string(), args)),
-        ..settings
-    }
-}
-
 pub struct Workbench {
     store: Store,
     explorer: ExplorerView,
     clipboard_unavailable_warned: bool,
-    settings_path: Option<PathBuf>,
-    last_settings_check: Instant,
-    last_settings_modified: Option<SystemTime>,
+    settings: SettingsFile,
     last_input_at: Instant,
     ui: UiDisplayState,
     lsp_sync: LspSyncState,
@@ -152,36 +131,6 @@ impl Workbench {
     pub fn new(root_path: &Path, runtime: AsyncRuntime) -> std::io::Result<Self> {
         let file_tree = build_file_tree(root_path)?;
         let absolute_root = file_tree.absolute_root().to_path_buf();
-        let mut keybindings = KeybindingService::new();
-        let mut editor_config = EditorConfig::default();
-        let mut lsp_launch = LspLaunchSettings::default();
-        let mut outline_visible = true;
-
-        let settings_path = if !settings_enabled() {
-            None
-        } else {
-            crate::kernel::services::adapters::ensure_settings_file()
-                .ok()
-                .or_else(crate::kernel::services::adapters::get_settings_path)
-        };
-        let last_settings_modified = settings_path
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
-
-        let mut settings_error = None;
-        if settings_enabled() {
-            match crate::kernel::services::adapters::settings::load_settings() {
-                Ok(settings) => {
-                    let parsed = settings_parse::parse_settings(settings);
-                    keybindings = parsed.keybindings;
-                    editor_config = parsed.editor_config;
-                    lsp_launch = parsed.lsp_launch;
-                    outline_visible = parsed.outline_visible;
-                }
-                Err(error) => settings_error = Some(error),
-            }
-        }
-
         let terminal_colors = TerminalColors {
             support: detect_terminal_color_support(),
             palette: Default::default(),
@@ -191,11 +140,11 @@ impl Workbench {
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
         let _ = kernel_services.register(ClipboardService::new());
-        let _ = kernel_services.register(keybindings);
+        let _ = kernel_services.register(KeybindingService::new());
         if lsp_enabled() {
             let ctx = kernel_services.context();
-            let service =
-                LspService::new(absolute_root.clone(), with_env_lsp_command(lsp_launch), ctx);
+            let launch = with_env_lsp_command(LspLaunchSettings::default());
+            let service = LspService::new(absolute_root.clone(), launch, ctx);
             let _ = kernel_services.register(service);
         }
 
@@ -208,13 +157,12 @@ impl Workbench {
                 .then(RecentFiles::default_storage)
                 .flatten(),
         );
-        let mut store = Store::new(crate::kernel::AppState::new(
+        let store = Store::new(crate::kernel::AppState::new(
             absolute_root,
             file_tree,
-            editor_config,
+            EditorConfig::default(),
         ))
         .with_completion_ranker(completion_ranker);
-        let _ = store.dispatch(KernelAction::SetOutlineVisible(outline_visible));
         let lsp_open_paths_version = store.state().editor.open_paths_version;
         let file_watcher_open_paths_version = store.state().editor.open_paths_version;
 
@@ -222,9 +170,7 @@ impl Workbench {
             store,
             explorer: ExplorerView::new(),
             clipboard_unavailable_warned: false,
-            settings_path,
-            last_settings_check: Instant::now(),
-            last_settings_modified,
+            settings: SettingsFile::locate(),
             last_input_at: Instant::now(),
             ui: UiDisplayState::default(),
             lsp_sync: LspSyncState {
@@ -262,9 +208,7 @@ impl Workbench {
         };
 
         workbench.maybe_warn_clipboard_unavailable();
-        if let Some(error) = settings_error {
-            workbench.notify(error);
-        }
+        workbench.reload_settings();
         Ok(workbench)
     }
 
@@ -304,25 +248,6 @@ impl Workbench {
         } else {
             self.runtime.load_file(path);
         }
-    }
-
-    pub(super) fn open_settings(&mut self) {
-        if !settings_enabled() {
-            return;
-        }
-
-        let path = match crate::kernel::services::adapters::ensure_settings_file() {
-            Ok(path) => path,
-            Err(e) => {
-                tracing::error!(error = %e, "ensure_settings_file failed");
-                self.notify(format!("Could not open settings: {e}"));
-                return;
-            }
-        };
-
-        self.settings_path = Some(path.clone());
-        self.last_settings_modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        self.runtime.load_file(path);
     }
 
     pub fn handle_message(&mut self, msg: AppMessage) {
@@ -371,11 +296,7 @@ impl Workbench {
                         service.save_document(&path);
                     }
 
-                    if self
-                        .settings_path
-                        .as_ref()
-                        .is_some_and(|settings_path| settings_path.as_path() == path.as_path())
-                    {
+                    if self.settings.is(&path) {
                         self.reload_settings();
                     }
                 }

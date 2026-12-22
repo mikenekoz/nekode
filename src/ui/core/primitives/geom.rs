@@ -1,7 +1,15 @@
+use crate::core::event::MouseEvent;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pos {
     pub x: u16,
     pub y: u16,
+}
+
+impl From<&MouseEvent> for Pos {
+    fn from(event: &MouseEvent) -> Self {
+        Self::new(event.column, event.row)
+    }
 }
 
 impl Pos {

@@ -11,7 +11,7 @@ const SETTINGS_FILE: &str = "setting.json";
 const COMPLETION_RANK_FILE: &str = "completion_rank.json";
 
 pub fn get_settings_path() -> Option<PathBuf> {
-    get_cache_dir().map(|dir| dir.join(SETTINGS_DIR).join(SETTINGS_FILE))
+    app_cache_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
 
 pub fn ensure_settings_file() -> std::io::Result<PathBuf> {
@@ -62,13 +62,12 @@ pub fn parse_keybinding(value: &str) -> Option<Key> {
 }
 
 fn parse_key_code(value: &str) -> Option<KeyCode> {
-    let v = value.trim();
-    if v.is_empty() {
-        return None;
+    let name = value.to_ascii_lowercase();
+    let mut chars = value.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return Some(KeyCode::Char(ch));
     }
-
-    let v_lc = v.to_ascii_lowercase();
-    let code = match v_lc.as_str() {
+    let code = match name.as_str() {
         "enter" => KeyCode::Enter,
         "tab" => KeyCode::Tab,
         "backtab" => KeyCode::BackTab,
@@ -84,20 +83,8 @@ fn parse_key_code(value: &str) -> Option<KeyCode> {
         "pageup" => KeyCode::PageUp,
         "pagedown" => KeyCode::PageDown,
         "space" => KeyCode::Char(' '),
-        _ if v_lc.starts_with('f') => {
-            let n = v_lc.strip_prefix('f')?.parse::<u8>().ok()?;
-            KeyCode::F(n)
-        }
-        _ => {
-            let mut chars = v.chars();
-            let ch = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            KeyCode::Char(ch)
-        }
+        _ => KeyCode::F(name.strip_prefix('f')?.parse().ok()?),
     };
-
     Some(code)
 }
 
@@ -106,7 +93,7 @@ pub fn app_cache_dir() -> Option<PathBuf> {
     get_cache_dir().map(|dir| dir.join(SETTINGS_DIR))
 }
 
-pub fn completion_ranker_path() -> Option<PathBuf> {
+fn completion_ranker_path() -> Option<PathBuf> {
     app_cache_dir().map(|dir| dir.join(COMPLETION_RANK_FILE))
 }
 

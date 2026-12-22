@@ -34,12 +34,6 @@ fn main() -> io::Result<()> {
         }
     }
 
-    if !flag("ZCODE_DISABLE_SETTINGS") {
-        if let Ok(path) = zcode::kernel::services::adapters::ensure_settings_file() {
-            tracing::info!(settings_path = %path.display(), "settings ready");
-        }
-    }
-
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("Usage: zcode [path]\n\nIf no path is provided, zcode opens the current directory.\nThe path can be a directory or a file.");
