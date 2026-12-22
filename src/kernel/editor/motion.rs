@@ -311,6 +311,8 @@ impl EditorTabState {
             let half = self.viewport.height as isize / 2;
             self.viewport.scroll_to(self.row_at(row, -half));
         }
+        // 滚轮滚走之后，画面不再跟着光标；这里要它跟过来。
+        self.viewport.follow_cursor = true;
         self.follow_cursor(tab_size);
     }
 

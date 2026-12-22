@@ -175,11 +175,10 @@ impl EditorTabState {
             let below = content_range(&self.buffer, block.end() + 1);
             let ending = self.text_of(block_end..below.start);
             let text = self.text_of(below.clone());
-            edits.push(
-                self.buffer
-                    .change(block_start..block_start, &(text + &ending)),
-            );
+            // 这一段是空行时两处改动在同一个位置，要先删后插。
             edits.push(self.buffer.change(block_end..below.end, ""));
+            let moved = text + &ending;
+            edits.push(self.buffer.change(block_start..block_start, &moved));
         }
         let shift = |block: usize| isize::from(*blocks[block].end() < last_row);
         self.shift_blocks(edits, &blocks, shift, tab_size)

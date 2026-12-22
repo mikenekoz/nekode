@@ -67,6 +67,8 @@ fn editing_whole_lines() {
             &[MoveLineUp, MoveLineUp],
             "~b\nc^\na\nd",
         ),
+        ("a.txt", "a\n^\nb", &[MoveLineDown], "a\nb\n^"),
+        ("a.txt", "a\n^\nb", &[MoveLineUp], "^\na\nb"),
         ("a.txt", "a\r\nb\nc^", &[MoveLineUp], "a\r\nc^\nb"),
         ("a.txt", "a\r\nb^\nc", &[MoveLineUp], "b^\r\na\nc"),
         ("a.txt", "a\n^b\nc\n^d\n", &[MoveLineUp], "^b\na\n^d\nc\n"),

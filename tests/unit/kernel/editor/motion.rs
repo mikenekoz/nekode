@@ -181,3 +181,17 @@ fn going_to_an_offset_leaves_one_cursor_and_clamps() {
     tab.goto_byte_offset(99, 4);
     assert_eq!(show(&tab), "é x^");
 }
+
+#[test]
+fn going_to_an_offset_scrolls_sideways_even_after_the_wheel() {
+    let mut tab = open("a.txt", &format!("^{}", "x".repeat(200)));
+    (tab.viewport.width, tab.viewport.height) = (20, 5);
+    for (from, to) in [(0, 100), (50, 0)] {
+        tab.viewport.horiz_offset = from;
+        tab.viewport.follow_cursor = false;
+        tab.goto_byte_offset(to, 4);
+        let left = tab.viewport.horiz_offset as usize;
+        assert!((left..left + 20).contains(&to), "{to}: {left}");
+    }
+}
+
