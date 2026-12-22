@@ -177,6 +177,14 @@ fn the_cursor_row_dims_its_marks() {
 }
 
 #[test]
+fn a_tab_in_a_table_cell_takes_one_column() {
+    let rope = Rope::from_str("| a\tb | c |\n| --- | --- |\n| wxyz | d |");
+    let doc = MarkdownDocument::new(&rope, 0, None);
+    let row = |row| doc.render_line(row, &rope, 80).text;
+    assert_eq!([row(0), row(2)], ["a b  │ c  ", "wxyz │ d  "]);
+}
+
+#[test]
 fn tables_line_up() {
     let source = "\
 | Name | Count | Note |

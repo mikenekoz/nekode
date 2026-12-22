@@ -401,6 +401,9 @@ impl Table {
             line.decorate(&" ".repeat(before), cell.start);
             let start = line.text.len();
             inline::render(line, &source, cell.clone(), math);
+            // 各格的宽度按一列算，制表符画出来不止一列。
+            let text = line.text.split_off(start).replace('\t', " ");
+            line.text.push_str(&text);
             if row == self.rows.start {
                 line.mark(start, DocSpanKind::Bold);
             }

@@ -471,8 +471,9 @@ fn draw_text(buf: &mut Buffer, pos: Pos, text: &str, style: Style, clip: Option<
     }
     for g in graphemes(text) {
         // 控制字符绝不能进 cell：cell 内容会原样写给终端，文件里的 ESC 序列就会被终端执行
-        // （改标题、改写剪贴板……）。换行不占格；其余画成同为一格宽的可见符号，不影响列对齐。
-        if matches!(g, "\n" | "\r" | "\r\n") {
+        // （改标题、改写剪贴板……）。换行不占格；其余画成同为一格宽的可见符号，不影响列对齐，
+        // 行中间单独的 `\r` 也是。
+        if matches!(g, "\n" | "\r\n") {
             continue;
         }
         let mut picture = [0u8; 4];

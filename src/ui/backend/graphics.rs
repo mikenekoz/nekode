@@ -5,7 +5,7 @@
 //! 被浮层盖住、tmux 里切换窗口都和文字一样，不用管图片在屏幕上的位置。
 
 use crate::core::escape::{base64, tmux_passthrough, ImageTransport};
-use crate::ui::core::image::{Image, ImageData};
+use crate::ui::core::image::{Image, ImageData, MAX_CELLS};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
@@ -143,7 +143,7 @@ impl ImageStore {
 
 /// 第 n 个附加符号表示数字 n。顺序由协议规定，见 kitty 的 rowcolumn-diacritics.txt。
 #[rustfmt::skip]
-const DIACRITICS: [u32; 297] = [
+const DIACRITICS: [u32; MAX_CELLS as usize] = [
     0x0305, 0x030d, 0x030e, 0x0310, 0x0312, 0x033d, 0x033e, 0x033f,
     0x0346, 0x034a, 0x034b, 0x034c, 0x0350, 0x0351, 0x0352, 0x0357,
     0x035b, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369,

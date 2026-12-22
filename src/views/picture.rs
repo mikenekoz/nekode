@@ -2,7 +2,7 @@
 
 use super::pixel_art::{cut_out, pixelate};
 use crate::core::color::Rgb;
-use crate::ui::core::image::Image;
+use crate::ui::core::image::{Image, MAX_CELLS};
 use image::imageops::{overlay, FilterType};
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 use std::iter::repeat_n;
@@ -38,9 +38,12 @@ pub enum PictureDrawing {
 }
 
 /// 宽高是 `size` 的图片等比缩放到 `space`（列数、行数）以内：缩放几倍，占几列几行。
-fn fit(size: (u32, u32), space: (u16, u16), cell: (f64, f64)) -> (f64, u16, u16) {
+fn fit(size: (u32, u32), space: (u16, u16), cell_pixels: Option<(u16, u16)>) -> (f64, u16, u16) {
+    let cell = cell_size(cell_pixels);
+    // 画成色块时没有这个限制。
+    let limit = cell_pixels.map_or(u16::MAX, |_| MAX_CELLS);
     let (width, height) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
-    let (max_cols, max_rows) = (space.0.max(1), space.1.max(1));
+    let (max_cols, max_rows) = (space.0.clamp(1, limit), space.1.clamp(1, limit));
     let scale = (f64::from(max_cols) * cell.0 / width)
         .min(f64::from(max_rows) * cell.1 / height)
         .min(MAX_ENLARGE);
@@ -61,7 +64,7 @@ impl Picture {
         space: (u16, u16),
         cell_pixels: Option<(u16, u16)>,
     ) -> (u16, u16) {
-        let (_, cols, rows) = fit(size, space, cell_size(cell_pixels));
+        let (_, cols, rows) = fit(size, space, cell_pixels);
         (cols, rows)
     }
 
@@ -69,7 +72,7 @@ impl Picture {
     pub fn fit(source: &DynamicImage, space: (u16, u16), cell_pixels: Option<(u16, u16)>) -> Self {
         let size = source.dimensions();
         let (cell_w, cell_h) = cell_size(cell_pixels);
-        let (scale, cols, rows) = fit(size, space, (cell_w, cell_h));
+        let (scale, cols, rows) = fit(size, space, cell_pixels);
         let (width, height) = (f64::from(size.0), f64::from(size.1));
 
         // 画布正好铺满这些格子，图片居中，四周透明。

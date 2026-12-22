@@ -27,6 +27,16 @@ fn pictures_keep_their_shape_and_stay_inside_the_space() {
 }
 
 #[test]
+fn wide_windows_do_not_ask_for_more_columns_than_the_terminal_can_number() {
+    let (size, space) = ((3440, 1440), (400, 200));
+    assert_eq!(Picture::cells(size, space, Some((8, 16))), (297, 63));
+    let drawn = Picture::fit(&solid(3440, 1440), space, Some((8, 16)));
+    assert_eq!((drawn.cols, drawn.rows), (297, 63));
+    let (cols, _) = Picture::cells(size, space, None);
+    assert_eq!(cols, 400, "colour blocks have no limit");
+}
+
+#[test]
 fn without_images_each_cell_shows_two_pixels() {
     let mut source = RgbaImage::new(2, 4);
     source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));

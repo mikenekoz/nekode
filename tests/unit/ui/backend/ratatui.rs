@@ -93,7 +93,12 @@ fn control_characters_never_reach_the_terminal() {
     term.draw(|backend, area| {
         backend.draw(
             area,
-            &[text(0, 0, "a\x1b]2;x\x07b"), text(0, 1, "c\u{9b}d\r\n")],
+            &[
+                text(0, 0, "a\x1b]2;x\x07b"),
+                text(0, 1, "c\u{9b}d\r\n"),
+                // 单独的回车也占一格，后面的字才和光标对得上。
+                text(0, 2, "10%\r20%"),
+            ],
         );
     })
     .unwrap();
@@ -104,6 +109,8 @@ fn control_characters_never_reach_the_terminal() {
     assert!(!contains(&frame, "\u{9b}".as_bytes()));
     assert!(contains(&frame, "a\u{241b}]2;x\u{2407}b".as_bytes()));
     assert!(contains(&frame, "c\u{fffd}d".as_bytes()));
+    assert!(contains(&frame, "10%\u{240d}20%".as_bytes()));
+    assert!(!contains(&frame, "d\u{240d}".as_bytes()));
 }
 
 #[test]

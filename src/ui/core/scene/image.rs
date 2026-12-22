@@ -2,6 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// 图片最多占几列几行：终端的协议只能给这么多行列编号。
+pub const MAX_CELLS: u16 = 297;
+
 /// 占 `cols` × `rows` 个格子的图片。内容不变，要换内容就换一张。
 #[derive(Debug)]
 pub struct Image {
