@@ -172,6 +172,10 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::ctrl(KeyCode::Char('y')), Command::Redo);
     bindings.insert(Key::ctrl_shift(KeyCode::Char('z')), Command::Redo);
     bindings.insert(Key::ctrl(KeyCode::Char('c')), Command::Copy);
+    bindings.insert(
+        Key::ctrl_shift(KeyCode::Char('c')),
+        Command::CopyWithLocation,
+    );
     bindings.insert(Key::ctrl(KeyCode::Char('x')), Command::Cut);
     bindings.insert(Key::ctrl(KeyCode::Char('v')), Command::Paste);
     bindings.insert(Key::ctrl(KeyCode::Char('a')), Command::SelectAll);

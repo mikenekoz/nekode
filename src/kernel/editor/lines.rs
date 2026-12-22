@@ -6,7 +6,7 @@
 use super::edit::cursors_at;
 use super::state::EditorTabState;
 use crate::core::Command;
-use crate::kernel::language::IndentUnit;
+use crate::kernel::language::{IndentUnit, LanguageId};
 use crate::models::{Cursor, Pos, Selection, TextBuffer, TextChange};
 use std::ops::{Range, RangeInclusive};
 
@@ -200,6 +200,28 @@ impl EditorTabState {
 
     fn text_of(&self, range: Range<usize>) -> String {
         self.buffer.rope().slice(range).to_string()
+    }
+
+    /// 光标和选区所在的整行，每一段前面写明 `文件:行号`，贴到别处也知道是哪里的代码。
+    /// 一段一项，`(位置, 全文)`。
+    pub(in crate::kernel) fn lines_with_location(&self, file: &str) -> Vec<(String, String)> {
+        let language = self.language().map(LanguageId::code_fence);
+        let language = language.unwrap_or_default();
+        let blocks = self.blocks().into_iter().map(|block| {
+            let (first, last) = (block.start() + 1, block.end() + 1);
+            let place = match first == last {
+                true => format!("{file}:{first}"),
+                false => format!("{file}:{first}-{last}"),
+            };
+            let lines: Vec<_> = block.map(|row| self.buffer.line(row)).collect();
+            let code = lines.join("\n");
+            // 代码里自己有围栏时，外面的要更长才不会提前结束。
+            let inner = code.split(|ch| ch != '`').map(str::len).max();
+            let fence = "`".repeat(inner.unwrap_or(0).max(2) + 1);
+            let text = format!("{place}\n{fence}{language}\n{code}\n{fence}\n");
+            (place, text)
+        });
+        blocks.collect()
     }
 
     /// 光标和选区覆盖的行，相邻的并成一段，从上到下排列。

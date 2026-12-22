@@ -190,6 +190,8 @@ pub struct AfterSave {
 #[derive(Debug, Clone)]
 pub struct Notice {
     pub text: String,
+    /// 没办成的事用醒目的颜色。
+    pub is_error: bool,
     pub shown_at: Instant,
 }
 

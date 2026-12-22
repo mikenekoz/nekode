@@ -36,7 +36,10 @@ impl Workbench {
         let mut left = match &self.store.state().ui.notice {
             Some(notice) => vec![Segment {
                 text: notice.text.clone(),
-                color: theme.error_fg,
+                color: match notice.is_error {
+                    true => theme.error_fg,
+                    false => theme.palette_fg,
+                },
                 rank: 0,
             }],
             None => self.status_left(tab),

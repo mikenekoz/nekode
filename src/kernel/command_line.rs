@@ -21,6 +21,7 @@ static COMMANDS: &[(&str, &str, Command)] = &[
     ("Edit: Find", "", Command::Find),
     ("Edit: Replace", "", Command::Replace),
     ("Edit: Toggle Comment", "", Command::ToggleComment),
+    ("Edit: Copy with Location", "", Command::CopyWithLocation),
     ("Edit: Move Line Up", "", Command::MoveLineUp),
     ("Edit: Move Line Down", "", Command::MoveLineDown),
     ("Edit: Duplicate Line Up", "", Command::DuplicateLineUp),

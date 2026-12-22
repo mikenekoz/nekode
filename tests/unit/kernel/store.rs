@@ -438,6 +438,27 @@ fn explorer_context_menu_confirm_copy_relative_path_sets_clipboard_text() {
 }
 
 #[test]
+fn copying_with_location_names_the_file_within_the_workspace() {
+    let mut store = new_store();
+    let nothing_open = store.dispatch(Action::RunCommand(Command::CopyWithLocation));
+    assert!(nothing_open.effects.is_empty() && store.state.ui.notice.is_none());
+
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: store.state.workspace_root.join("src/a.rs"),
+        content: "fn a() {}\n".to_string(),
+    }));
+    let result = store.dispatch(Action::RunCommand(Command::CopyWithLocation));
+    assert!(matches!(
+        result.effects.as_slice(),
+        [Effect::SetClipboardText(text)] if text == "src/a.rs:1\n```rust\nfn a() {}\n```\n"
+    ));
+    let notice = store.state.ui.notice.as_ref().unwrap();
+    assert_eq!(notice.text, "Copied src/a.rs:1");
+    assert!(!notice.is_error);
+}
+
+#[test]
 fn editor_area_context_menu_open_sets_items() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;

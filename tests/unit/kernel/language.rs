@@ -78,6 +78,19 @@ fn code_fences_accept_names_and_aliases() {
 }
 
 #[test]
+fn code_fence_names_are_understood_when_read_back() {
+    use LanguageId::*;
+    let all = [
+        Rust, Go, Python, JavaScript, TypeScript, Jsx, Tsx, C, Cpp, Java, Json, Yaml, Html, Xml,
+        Css, Toml, Sql, Bash, Markdown,
+    ];
+    for language in all {
+        let name = language.code_fence();
+        assert_eq!(LanguageId::from_code_fence(&name), Some(language), "{name}");
+    }
+}
+
+#[test]
 fn only_languages_with_a_server_have_project_markers() {
     use LanguageId::*;
     let with_server = [

@@ -121,6 +121,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | --- | --- |
 | `Ctrl + a` | Select all |
 | `Ctrl + c` / `x` / `v` | Copy / Cut / Paste |
+| `Ctrl + Shift + c` | Copy with location: the selected lines in full, headed by their file and line numbers; without a selection, the current line |
 | `Ctrl + z` | Undo |
 | `Ctrl + y` / `Ctrl + Shift + z` | Redo |
 | `Ctrl + k` | Delete to end of line |
@@ -257,7 +258,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
   * Resting the mouse on a symbol shows the LSP hover.
-  * Right-click menu: Cut, Copy, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
+  * Right-click menu: Cut, Copy, Copy with Location, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
 
 ## Core Features
@@ -289,6 +290,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
 * **Indentation follows the file**: The Tab key, auto-indent on newline, bracket expansion, completion snippets, and formatting use whatever the file already uses: tabs, or 2, 4, or more spaces per level. In files indented with spaces, `Tab` fills up to the next level and `Backspace` goes back one level at a time. A file with no indentation yet uses two tabs for C/C++/CUDA, two spaces for YAML (which does not allow tabs), and one tab for everything else.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
+* **Copy with location**: `Ctrl + Shift + C` copies `src/main.rs:12-30` followed by those lines, so an AI assistant or a colleague knows exactly which code you mean. With several cursors, each piece carries its own location. Some terminals, mostly on Linux, keep this key for themselves; use the right-click menu there, or press `F1` and choose `Edit: Copy with Location`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
 * **Terminal capability detection**: At startup nekode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `NEKODE_DISABLE_TERM_PROBE=1` to skip this, `NEKODE_DISABLE_IMAGES=1` to turn off only pixel graphics, or `NEKODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
 * **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.

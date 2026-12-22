@@ -250,9 +250,15 @@ impl Store {
         self.completion_ranker.clear_dirty();
     }
 
+    /// 在状态栏说明某件事为什么没办成。
     fn show_notice(&mut self, text: String) -> DispatchResult {
+        self.set_notice(text, true)
+    }
+
+    fn set_notice(&mut self, text: String, is_error: bool) -> DispatchResult {
         self.state.ui.notice = Some(Notice {
             text,
+            is_error,
             shown_at: Instant::now(),
         });
         DispatchResult::changed(true)
@@ -574,6 +580,7 @@ impl Store {
                 self.save_tabs(self.unsaved_tabs(|_| true), false, quit)
             }
             Command::OpenFile => self.find_file(),
+            Command::CopyWithLocation => self.copy_with_location(),
             Command::JumpBack => self.step_jump(true),
             Command::JumpForward => self.step_jump(false),
             Command::GoToLine { line, column } => {

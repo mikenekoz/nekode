@@ -250,6 +250,11 @@ impl super::Store {
                 has_active_tab,
             ),
             action_entry(
+                "Copy with Location",
+                ContextMenuAction::RunCommand(Command::CopyWithLocation),
+                has_active_tab,
+            ),
+            action_entry(
                 "Paste",
                 ContextMenuAction::RunCommand(Command::Paste),
                 has_active_tab,

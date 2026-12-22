@@ -87,3 +87,46 @@ fn editing_whole_lines() {
         assert!(!run(&mut tab, Undo), "one undo step: {before:?}");
     }
 }
+
+#[test]
+fn copied_code_says_where_it_is_from() {
+    let copied = |path: &str, marked: &str| {
+        let pieces = open(path, marked).lines_with_location(path).into_iter();
+        let (places, texts): (Vec<_>, Vec<_>) = pieces.unzip();
+        (places.join(" "), texts.join("\n"))
+    };
+    let cases = [
+        // 没有选区就是光标那一行，保留缩进。
+        (
+            "a.rs",
+            "a\n\tb^b\nc",
+            "a.rs:2",
+            "a.rs:2\n```rust\n\tbb\n```\n",
+        ),
+        // 选了半行也补成整行；停在行首的那一行不算。换行符统一成 \n。
+        (
+            "a.cpp",
+            "a\r\nb~b\r\ncc\r\n^d",
+            "a.cpp:2-3",
+            "a.cpp:2-3\n```c++\nbb\ncc\n```\n",
+        ),
+        // 每段各写各的位置，相邻的并成一段。
+        (
+            "a.txt",
+            "a^\nb^\nc\nd^",
+            "a.txt:1-2 a.txt:4",
+            "a.txt:1-2\n```\na\nb\n```\n\na.txt:4\n```\nd\n```\n",
+        ),
+        // 代码里自己有围栏，外面的就更长。
+        (
+            "a.md",
+            "~```rust\nx\n```^",
+            "a.md:1-3",
+            "a.md:1-3\n````markdown\n```rust\nx\n```\n````\n",
+        ),
+    ];
+    for (path, marked, places, text) in cases {
+        let expected = (places.to_string(), text.to_string());
+        assert_eq!(copied(path, marked), expected, "{path}: {marked:?}");
+    }
+}

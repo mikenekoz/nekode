@@ -2,6 +2,7 @@ use crate::core::Command;
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::lsp_registry::is_lsp_source_path;
 use crate::kernel::services::ports::LspCompletionTriggerContext;
+use crate::kernel::Effect;
 
 use super::intel::completion::refresh_completion_items;
 use super::intel::signature_help::{is_in_call, triggers_signature_help};
@@ -23,6 +24,23 @@ impl super::Store {
                 result
             }
         }
+    }
+
+    /// 复制代码时带上文件和行号，贴给别人或 AI 就知道是哪一段。
+    pub(super) fn copy_with_location(&mut self) -> DispatchResult {
+        let Some(tab) = self.state.active_tab() else {
+            return DispatchResult::changed(false);
+        };
+        let file = tab.path.as_deref();
+        let file = file.map_or_else(|| tab.title.clone(), |path| self.state.relative_label(path));
+        let (places, texts): (Vec<_>, Vec<_>) = tab.lines_with_location(&file).into_iter().unzip();
+        let notice = match places.as_slice() {
+            [place] => format!("Copied {place}"),
+            places => format!("Copied {} places in {file}", places.len()),
+        };
+        let mut result = self.set_notice(notice, false);
+        result.effects = vec![Effect::SetClipboardText(texts.join("\n"))];
+        result
     }
 
     // 下面两个函数在每次按键时运行。语法树只在 `CodeContext::at_cursor` 里查一次；

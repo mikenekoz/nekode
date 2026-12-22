@@ -102,6 +102,7 @@ pub enum Command {
     Undo,
     Redo,
     Copy,
+    CopyWithLocation,
     Cut,
     Paste,
 
@@ -267,6 +268,7 @@ impl Command {
             "undo" => Command::Undo,
             "redo" => Command::Redo,
             "copy" => Command::Copy,
+            "copyWithLocation" => Command::CopyWithLocation,
             "cut" => Command::Cut,
             "paste" => Command::Paste,
             "find" => Command::Find,

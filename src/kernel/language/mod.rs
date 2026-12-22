@@ -134,6 +134,11 @@ impl LanguageId {
         }
     }
 
+    /// 写在代码围栏后面的名字。
+    pub fn code_fence(self) -> String {
+        self.display_name().to_ascii_lowercase()
+    }
+
     pub fn server_kind(self) -> Option<LspServerKind> {
         match self {
             Self::Rust => Some(LspServerKind::RustAnalyzer),
