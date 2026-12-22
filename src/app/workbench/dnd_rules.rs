@@ -6,9 +6,9 @@ use crate::ui::core::tree::{Node, NodeKind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DropIntent {
     /// 把标签页挪到指针所在的位置。
-    MoveTab { to_pane: usize },
+    MoveTab,
     /// 在编辑区打开文件。
-    OpenFile { pane: usize },
+    OpenFile,
     /// 把文件移到 `node_id` 里面；`node_id` 是文件时，移到它所在的目录。
     MoveFile { node_id: u64 },
 }
@@ -17,12 +17,8 @@ pub(super) struct WorkbenchDragDropRules;
 
 pub(super) fn drop_intent(payload: DragPayload, target: NodeKind) -> Option<DropIntent> {
     match (payload, target) {
-        (DragPayload::Tab { .. }, NodeKind::TabBar { pane }) => {
-            Some(DropIntent::MoveTab { to_pane: pane })
-        }
-        (DragPayload::ExplorerNode { .. }, NodeKind::EditorArea { pane }) => {
-            Some(DropIntent::OpenFile { pane })
-        }
+        (DragPayload::Tab { .. }, NodeKind::TabBar) => Some(DropIntent::MoveTab),
+        (DragPayload::ExplorerNode { .. }, NodeKind::EditorArea) => Some(DropIntent::OpenFile),
         (
             DragPayload::ExplorerNode { .. },
             NodeKind::ExplorerRow { node_id } | NodeKind::ExplorerFolderDrop { node_id },

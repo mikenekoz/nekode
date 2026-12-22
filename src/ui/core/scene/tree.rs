@@ -35,11 +35,11 @@ impl BitOrAssign for Sense {
 pub enum NodeKind {
     Unknown,
     Splitter,
-    Tab { pane: usize, tab_id: u64 },
-    TabBar { pane: usize },
+    Tab { tab_id: u64 },
+    TabBar,
     ExplorerRow { node_id: u64 },
     ExplorerFolderDrop { node_id: u64 },
-    EditorArea { pane: usize },
+    EditorArea,
     MenuItem { index: usize },
 }
 

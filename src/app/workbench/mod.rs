@@ -314,20 +314,7 @@ impl Workbench {
             }
             AppMessage::FileLoaded { path, content } => {
                 self.mascot.hold(false);
-                let pane = self
-                    .store
-                    .state()
-                    .ui
-                    .pending_editor_nav
-                    .as_ref()
-                    .filter(|p| p.path.as_path() == path.as_path())
-                    .map(|p| p.pane)
-                    .unwrap_or_else(|| self.active_editor_pane());
-                self.dispatch_editor(EditorAction::OpenFile {
-                    pane,
-                    path,
-                    content,
-                });
+                self.dispatch_editor(EditorAction::OpenFile { path, content });
                 self.run_command(Command::FocusEditor);
                 self.apply_pending_revert();
             }
@@ -335,7 +322,6 @@ impl Workbench {
                 self.mascot.hold(false);
                 let label = self.store.state().relative_label(&path);
                 self.dispatch_editor(EditorAction::OpenFile {
-                    pane: self.active_editor_pane(),
                     path,
                     content: String::new(),
                 });
@@ -351,7 +337,6 @@ impl Workbench {
                 storage,
             } => self.show_session(storage, tabs, active),
             AppMessage::FileSaved {
-                pane,
                 path,
                 success,
                 revision,
@@ -370,7 +355,6 @@ impl Workbench {
                 }
 
                 self.dispatch_editor(EditorAction::Saved {
-                    pane,
                     path,
                     success,
                     revision,
@@ -463,12 +447,8 @@ impl Workbench {
     }
 
     #[cfg(feature = "perf")]
-    pub fn bench_open_file(&mut self, pane: usize, path: PathBuf, content: String) {
-        self.dispatch_editor(EditorAction::OpenFile {
-            pane,
-            path,
-            content,
-        });
+    pub fn bench_open_file(&mut self, path: PathBuf, content: String) {
+        self.dispatch_editor(EditorAction::OpenFile { path, content });
     }
 
     /// 按终端的实际色彩能力与背景色重新派生配色；`new` 只能根据环境变量猜。
@@ -544,10 +524,6 @@ impl Workbench {
         self.kernel_services.get::<LspService>().is_some()
     }
 
-    fn active_editor_pane(&self) -> usize {
-        self.store.state().ui.editor_layout.active_pane
-    }
-
     /// 活动标签页是 Markdown 时，保证解析结果是最新的。
     fn refresh_active_markdown(&mut self) {
         let Some(tab) = self.store.state().active_tab().filter(|t| t.is_markdown()) else {
@@ -576,8 +552,8 @@ impl Workbench {
             return;
         }
 
-        let panes = &self.store.state().editor.panes;
-        let open: FxHashSet<TabId> = panes.iter().flat_map(|p| &p.tabs).map(|t| t.id).collect();
+        let tabs = &self.store.state().editor.pane.tabs;
+        let open: FxHashSet<TabId> = tabs.iter().map(|tab| tab.id).collect();
         self.render_cache
             .markdown_docs
             .retain(|tab_id, _| open.contains(tab_id));

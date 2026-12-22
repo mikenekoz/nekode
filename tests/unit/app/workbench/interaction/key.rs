@@ -31,7 +31,6 @@ fn open(name: &str, text: &str) -> Screen {
     let path = workbench.store.state().workspace_root.join(name);
     std::fs::write(&path, text).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: text.to_string(),
     });
@@ -237,7 +236,6 @@ fn a_new_tab_starts_in_normal_mode() {
     screen.press("ib");
     let path = screen.dir.path().join("b.txt");
     screen.workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "b\n".to_string(),
     });

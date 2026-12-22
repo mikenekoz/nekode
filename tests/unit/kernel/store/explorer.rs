@@ -11,7 +11,6 @@ fn store_with(files: &[(&str, &str)]) -> Store {
     let mut store = Store::new(AppState::new(root, tree, EditorConfig::default()));
     for (name, content) in files {
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path: Path::new("/ws").join(name),
             content: content.to_string(),
         }));
@@ -24,7 +23,7 @@ fn rename(store: &mut Store, from: &str, to: &str) -> Vec<(String, String)> {
         from: Path::new("/ws").join(from),
         to: Path::new("/ws").join(to),
     });
-    let tabs = store.state().editor.panes[0].tabs.iter();
+    let tabs = store.state().editor.pane.tabs.iter();
     let tabs = tabs.map(|tab| (tab.title.clone(), tab.buffer.text()));
     tabs.collect()
 }
@@ -72,7 +71,6 @@ fn listed(names: &[&str]) -> Store {
 
 fn open(store: &mut Store, name: &str) {
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: Path::new("/ws").join(name),
         content: String::new(),
     }));

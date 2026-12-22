@@ -17,14 +17,13 @@ fn editing(file: &str, content: &str) -> Store {
     let mut store = Store::new(AppState::new(root, tree, EditorConfig::default()));
     store.state.ui.focus = FocusTarget::Editor;
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: content.replace('|', ""),
     }));
     let before = &content[..content.find('|').expect("content marks the cursor")];
     let row = before.matches('\n').count();
     let col = before.rsplit('\n').next().unwrap().chars().count();
-    let pane = store.state.editor.pane_mut(0).unwrap();
+    let pane = &mut store.state.editor.pane;
     pane.active_tab_mut().unwrap().buffer.set_cursor(row, col);
     store
 }
@@ -131,7 +130,6 @@ fn the_popup_follows_what_is_typed() {
 
     // 别的事不影响它。
     let resize = EditorAction::SetViewportSize {
-        pane: 0,
         width: 80,
         height: 20,
     };
@@ -240,7 +238,6 @@ fn what_happens_to_other_files_leaves_the_popup_open() {
     let reloaded = |path: &std::path::Path| EditorAction::FileReloaded {
         content: "foo.\n".to_string(),
         request: ReloadRequest {
-            pane: 0,
             path: path.to_path_buf(),
             cause: ReloadCause::ExternalSync,
             request_id: 0,

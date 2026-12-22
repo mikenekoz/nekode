@@ -171,26 +171,25 @@ impl Store {
         changed
     }
 
-    fn open_file(&mut self, pane: usize, path: PathBuf, content: String) -> DispatchResult {
+    fn open_file(&mut self, path: PathBuf, content: String) -> DispatchResult {
         let mut result: DispatchResult = self
             .state
             .editor
             .dispatch_action(EditorAction::OpenFile {
-                pane,
                 path: path.clone(),
                 content,
             })
             .into();
 
         let waiting = &mut self.state.ui.pending_editor_nav;
-        if let Some(nav) = waiting.take_if(|nav| nav.pane == pane && nav.path == path) {
-            let (changed, effects) = self.goto(pane, &path, nav.target);
+        if let Some(nav) = waiting.take_if(|nav| nav.path == path) {
+            let (changed, effects) = self.goto(&path, nav.target);
             result.state_changed |= changed;
             result.effects.extend(effects);
         }
 
         self.show_known_problems(&path);
-        self.schedule_lsp_requests_for_opened_file(pane, &path, &mut result.effects);
+        self.schedule_lsp_requests_for_opened_file(&path, &mut result.effects);
         result
     }
 
@@ -275,12 +274,10 @@ impl Store {
         let is_expired = |shown_at: Instant| shown_at.elapsed() >= NOTICE_DURATION;
         let notice = &mut self.state.ui.notice;
         let mut changed = notice.take_if(|n| is_expired(n.shown_at)).is_some();
-        for pane in &mut self.state.editor.panes {
-            for tab in &mut pane.tabs {
-                if matches!(tab.disk_state, DiskState::ReloadedFromDisk { at } if is_expired(at)) {
-                    tab.disk_state = DiskState::InSync;
-                    changed = true;
-                }
+        for tab in &mut self.state.editor.pane.tabs {
+            if matches!(tab.disk_state, DiskState::ReloadedFromDisk { at } if is_expired(at)) {
+                tab.disk_state = DiskState::InSync;
+                changed = true;
             }
         }
         changed
@@ -472,10 +469,9 @@ impl Store {
                 let line = &mut self.state.ui.command_line;
                 DispatchResult::changed(line.set_folder(typed, entries))
             }
-            Action::CloseTab { pane, index } => {
-                let pane_state = self.state.editor.pane(pane);
-                let tab = pane_state.and_then(|pane| pane.tabs.get(index));
-                self.close_tabs(pane, tab.map(|tab| tab.id).into_iter().collect())
+            Action::CloseTab { index } => {
+                let tab = self.state.editor.pane.tabs.get(index);
+                self.close_tabs(tab.map(|tab| tab.id).into_iter().collect())
             }
             Action::ShowConfirmDialog(dialog) => {
                 self.state.ui.confirm_dialog = Some(dialog);
@@ -499,11 +495,7 @@ impl Store {
         };
 
         let mut result = match action {
-            EditorAction::OpenFile {
-                pane,
-                path,
-                content,
-            } => self.open_file(pane, path, content),
+            EditorAction::OpenFile { path, content } => self.open_file(path, content),
             other => self.state.editor.dispatch_action(other).into(),
         };
         result.state_changed |= completion_closed;
@@ -527,12 +519,7 @@ impl Store {
             return DispatchResult::changed(true);
         }
 
-        let pane = self.state.ui.editor_layout.active_pane;
-        let search_bar_visible = self
-            .state
-            .editor
-            .pane(pane)
-            .is_some_and(|pane| pane.search_bar.visible);
+        let search_bar_visible = self.state.editor.pane.search_bar.visible;
         if self.state.editor.config.vim_mode && !search_bar_visible {
             return self.escape_vim();
         }
@@ -543,7 +530,7 @@ impl Store {
             Some(tab) if tab.changes().is_some_and(|c| c.has_open()) => Command::CloseChanges,
             _ => return DispatchResult::changed(false),
         };
-        self.state.editor.apply_command(pane, command).into()
+        self.state.editor.apply_command(command).into()
     }
 
     fn dispatch_command(&mut self, command: Command) -> DispatchResult {
@@ -552,9 +539,8 @@ impl Store {
             Command::Quit => self.leave(PendingAction::Quit),
             Command::HardReload => self.leave(PendingAction::Restart),
             Command::CloseTab => {
-                let pane = self.state.ui.editor_layout.active_pane;
                 let tab = self.state.active_tab().map(|tab| tab.id);
-                self.close_tabs(pane, tab.into_iter().collect())
+                self.close_tabs(tab.into_iter().collect())
             }
             Command::Save => {
                 let tab = self.state.active_tab().map(|tab| tab.id);
@@ -675,12 +661,8 @@ impl Store {
 
     /// 在 `/` 后面按了回车。
     fn confirms_search(&self, command: &Command) -> bool {
-        let pane = self
-            .state
-            .editor
-            .pane(self.state.ui.editor_layout.active_pane);
         matches!(command, Command::FindNext | Command::FindPrev)
-            && pane.is_some_and(|pane| pane.search_bar.is_prompting())
+            && self.state.editor.pane.search_bar.is_prompting()
     }
 }
 

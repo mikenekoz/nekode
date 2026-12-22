@@ -177,7 +177,7 @@ impl Workbench {
 
     fn cursor_on_screen(&self) -> Option<(u16, u16)> {
         let editor = &self.store.state().editor;
-        let pane = editor.pane(self.active_editor_pane())?;
+        let pane = &editor.pane;
         let area = self.frame_layout.editor_area?;
         let layout = compute_editor_pane_layout(area, pane, &editor.config);
         cursor_position_editor(&layout, pane, &editor.config)

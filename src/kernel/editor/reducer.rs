@@ -16,60 +16,45 @@ impl EditorState {
     pub fn dispatch_action(&mut self, action: EditorAction) -> (bool, Vec<Effect>) {
         self.before_vim();
         let (changed, mut effects) = match action {
-            EditorAction::OpenFile {
-                pane,
-                path,
-                content,
-            } => self.open_file(pane, path, content),
-            EditorAction::GotoByteOffset { pane, byte_offset } => {
-                self.goto_byte_offset(pane, byte_offset)
+            EditorAction::OpenFile { path, content } => self.open_file(path, content),
+            EditorAction::GotoByteOffset { byte_offset } => self.goto_byte_offset(byte_offset),
+            EditorAction::RestoreView { cursor, top } => {
+                self.with_active_tab(|tab, _| tab.restore_view(cursor, top))
             }
-            EditorAction::RestoreView { pane, cursor, top } => {
-                self.with_active_tab(pane, |tab, _| tab.restore_view(cursor, top))
+            EditorAction::SetActiveTab { index } => self.set_active_tab(index),
+            EditorAction::SetViewportSize { width, height } => {
+                self.set_viewport_size(width, height)
             }
-            EditorAction::SetActiveTab { pane, index } => self.set_active_tab(pane, index),
-            EditorAction::SetViewportSize {
-                pane,
-                width,
-                height,
-            } => self.set_viewport_size(pane, width, height),
-            EditorAction::InsertText { pane, text } => self.insert_text(pane, &text),
-            EditorAction::PutText { pane, text, put } => self.put_text(pane, &text, put),
+            EditorAction::InsertText { text } => self.insert_text(&text),
+            EditorAction::PutText { text, put } => self.put_text(&text, put),
             EditorAction::SetCommittedText { tab_id, text } => self
                 .with_tab(tab_id, |tab, tab_size| {
                     tab.set_committed_text(text, tab_size)
                 }),
-            EditorAction::ToggleChange { pane, line } => {
-                self.with_active_tab(pane, |tab, tab_size| tab.toggle_change(line, tab_size))
+            EditorAction::ToggleChange { line } => {
+                self.with_active_tab(|tab, tab_size| tab.toggle_change(line, tab_size))
             }
-            EditorAction::RevertChange { pane, line } => {
-                self.with_active_tab(pane, |tab, tab_size| tab.revert_change(line, tab_size))
+            EditorAction::RevertChange { line } => {
+                self.with_active_tab(|tab, tab_size| tab.revert_change(line, tab_size))
             }
             EditorAction::ReplaceRanges { tab_id, edits } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.replace_ranges(edits, tab_size))
             }
-            EditorAction::OnRow { pane, row, command } => self.run_on_row(pane, row, command),
+            EditorAction::OnRow { row, command } => self.run_on_row(row, command),
             EditorAction::PutRows {
-                pane,
                 row,
                 register,
                 before,
-            } => self.put_rows(pane, row, register, before),
-            EditorAction::Preview { pane, edits } => {
-                self.with_active_tab(pane, |tab, _| tab.show_preview(edits))
+            } => self.put_rows(row, register, before),
+            EditorAction::Preview { edits } => {
+                self.with_active_tab(|tab, _| tab.show_preview(edits))
             }
-            EditorAction::SetSearch { pane, query } => {
-                if let Some(pane) = self.panes.get_mut(pane) {
-                    pane.search_bar.search_next(query);
-                }
+            EditorAction::SetSearch { query } => {
+                self.pane.search_bar.search_next(query);
                 (false, Vec::new())
             }
-            EditorAction::StopHighlighting { pane } => {
-                let pane = self.panes.get_mut(pane);
-                (
-                    pane.is_some_and(|p| p.search_bar.stop_highlighting()),
-                    Vec::new(),
-                )
+            EditorAction::StopHighlighting => {
+                (self.pane.search_bar.stop_highlighting(), Vec::new())
             }
             EditorAction::EndWithNewline { tab_id } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.end_with_newline(tab_size))
@@ -83,40 +68,31 @@ impl EditorState {
                 tab.insert_snippet(range, &snippet, others, tab_size)
             }),
             EditorAction::PlaceCursor {
-                pane,
                 row,
                 col,
                 granularity,
-            } => self.place_cursor(pane, row, col, granularity),
-            EditorAction::AddCursorAt { pane, row, col } => self.add_cursor_at(pane, row, col),
-            EditorAction::ExtendSelection { pane, row, col } => {
-                self.extend_selection(pane, row, col)
-            }
-            EditorAction::EndSelectionGesture { pane } => self.end_selection_gesture(pane),
-            EditorAction::Scroll { pane, delta_lines } => self.scroll(pane, delta_lines),
-            EditorAction::ScrollTo { pane, line } => self.scroll_view(pane, |tab| {
+            } => self.place_cursor(row, col, granularity),
+            EditorAction::AddCursorAt { row, col } => self.add_cursor_at(row, col),
+            EditorAction::ExtendSelection { row, col } => self.extend_selection(row, col),
+            EditorAction::EndSelectionGesture => self.end_selection_gesture(),
+            EditorAction::Scroll { delta_lines } => self.scroll(delta_lines),
+            EditorAction::ScrollTo { line } => self.scroll_view(|tab| {
                 ScreenRow::text(line.min(tab.buffer.len_lines().saturating_sub(1)))
             }),
-            EditorAction::SetExtraRows { pane, rows } => {
-                self.with_active_tab(pane, |tab, tab_size| tab.set_extra_rows(rows, tab_size))
+            EditorAction::SetExtraRows { rows } => {
+                self.with_active_tab(|tab, tab_size| tab.set_extra_rows(rows, tab_size))
             }
-            EditorAction::ScrollHorizontal {
-                pane,
-                delta_columns,
-            } => self.scroll_horizontal(pane, delta_columns),
-            EditorAction::SearchBarInput { pane, text } => self.search_bar_input(pane, &text),
+            EditorAction::ScrollHorizontal { delta_columns } => {
+                self.scroll_horizontal(delta_columns)
+            }
+            EditorAction::SearchBarInput { text } => self.search_bar_input(&text),
             EditorAction::Saved {
-                pane,
                 path,
                 success,
                 revision,
-            } => self.saved(pane, path, success, revision),
-            EditorAction::CloseTabs { pane, tab_ids } => self.close_tabs(pane, &tab_ids),
-            EditorAction::MoveTab {
-                pane,
-                tab_id,
-                to_index,
-            } => self.move_tab(pane, tab_id, to_index),
+            } => self.saved(path, success, revision),
+            EditorAction::CloseTabs { tab_ids } => self.close_tabs(&tab_ids),
+            EditorAction::MoveTab { tab_id, to_index } => self.move_tab(tab_id, to_index),
             EditorAction::FileReloaded { content, request } => self.file_reloaded(request, content),
             EditorAction::SyntaxParsed { tab_id, parsed } => self.syntax_parsed(tab_id, parsed),
             EditorAction::FileExternallyModified { path } => self.file_externally_modified(path),
@@ -128,27 +104,25 @@ impl EditorState {
         };
 
         self.after_vim();
-        effects.extend(self.next_parse_jobs());
+        effects.extend(self.next_parse_job());
         (changed | self.refresh_searches(), effects)
     }
 
-    pub fn apply_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
+    pub fn apply_command(&mut self, command: Command) -> (bool, Vec<Effect>) {
         self.before_vim();
         let (changed, mut effects) = match command {
-            Command::NextTab => self.next_tab(pane),
-            Command::PrevTab => self.prev_tab(pane),
-            Command::ScrollUp => self.scroll(pane, -1),
-            Command::ScrollDown => self.scroll(pane, 1),
-            Command::Find => self.toggle_search_bar(pane),
-            Command::Replace => self.show_search_bar(pane, SearchBarMode::Replace),
-            Command::FindNext | Command::FindPrev if self.is_prompting(pane) => {
-                self.confirm_search(pane)
-            }
-            Command::FindNext => self.step_match(pane, true),
-            Command::FindPrev => self.step_match(pane, false),
-            Command::EditorSearchBarClose => self.close_search_bar(pane),
-            Command::EditorSearchBarReplaceCurrent => self.replace_current(pane),
-            Command::EditorSearchBarReplaceAll => self.replace_all(pane),
+            Command::NextTab => self.next_tab(),
+            Command::PrevTab => self.prev_tab(),
+            Command::ScrollUp => self.scroll(-1),
+            Command::ScrollDown => self.scroll(1),
+            Command::Find => self.toggle_search_bar(),
+            Command::Replace => self.show_search_bar(SearchBarMode::Replace),
+            Command::FindNext | Command::FindPrev if self.is_prompting() => self.confirm_search(),
+            Command::FindNext => self.step_match(true),
+            Command::FindPrev => self.step_match(false),
+            Command::EditorSearchBarClose => self.close_search_bar(),
+            Command::EditorSearchBarReplaceCurrent => self.replace_current(),
+            Command::EditorSearchBarReplaceAll => self.replace_all(),
             Command::EditorSearchBarSwitchField
             | Command::EditorSearchBarToggleCaseSensitive
             | Command::EditorSearchBarToggleRegex
@@ -158,116 +132,111 @@ impl EditorState {
             | Command::EditorSearchBarCursorHome
             | Command::EditorSearchBarCursorEnd
             | Command::EditorSearchBarBackspace
-            | Command::EditorSearchBarDeleteForward => self.search_bar_command(pane, command),
-            Command::Vim(command) => self.run_vim(pane, command),
-            Command::Edit(edit) if edit.register.is_some() => self.run_edit(pane, edit),
+            | Command::EditorSearchBarDeleteForward => self.search_bar_command(command),
+            Command::Vim(command) => self.run_vim(command),
+            Command::Edit(edit) if edit.register.is_some() => self.run_edit(edit),
             Command::Move(motion, count) if !motion.is_plain() => {
-                self.move_to_located(pane, motion, count, Command::Move)
+                self.move_to_located(motion, count, Command::Move)
             }
             Command::Select(motion, count) if !motion.is_plain() => {
-                self.move_to_located(pane, motion, count, Command::Select)
+                self.move_to_located(motion, count, Command::Select)
             }
             Command::Copy | Command::Cut => {
                 let cuts = command == Command::Cut;
-                let done = self.forward_to_active_tab(pane, command);
+                let done = self.forward_to_active_tab(command);
                 self.record_copied(&done.1, cuts);
                 done
             }
-            cmd => self.forward_to_active_tab(pane, cmd),
+            cmd => self.forward_to_active_tab(cmd),
         };
 
         self.after_vim();
-        effects.extend(self.next_parse_jobs());
+        effects.extend(self.next_parse_job());
         (changed | self.refresh_searches(), effects)
     }
 
-    fn is_prompting(&self, pane: usize) -> bool {
-        let pane = self.pane(pane);
-        pane.is_some_and(|pane| pane.search_bar.is_prompting())
+    fn is_prompting(&self) -> bool {
+        self.pane.search_bar.is_prompting()
     }
 
-    fn confirm_search(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        self.with_search(pane, EditorPaneState::confirm_search)
+    fn confirm_search(&mut self) -> (bool, Vec<Effect>) {
+        self.with_search(EditorPaneState::confirm_search)
     }
 
     fn move_to_located(
         &mut self,
-        pane: usize,
+
         motion: Motion,
         count: usize,
         command: fn(Motion, usize) -> Command,
     ) -> (bool, Vec<Effect>) {
-        match self.located(pane, motion, count) {
-            Some(motion) => self.forward_to_active_tab(pane, command(motion, count)),
+        match self.located(motion, count) {
+            Some(motion) => self.forward_to_active_tab(command(motion, count)),
             None => (false, Vec::new()),
         }
     }
 
-    pub(super) fn located_edit(&mut self, pane: usize, edit: Edit) -> Option<Edit> {
+    pub(super) fn located_edit(&mut self, edit: Edit) -> Option<Edit> {
         let Target::Motion(motion) = edit.target else {
             return Some(edit);
         };
-        let target = Target::Motion(self.located(pane, motion, edit.count)?);
+        let target = Target::Motion(self.located(motion, edit.count)?);
         Some(Edit { target, ..edit })
     }
 
     /// 搜索栏开着时才处理。
     fn with_search(
         &mut self,
-        pane: usize,
+
         run: impl FnOnce(&mut EditorPaneState, u8) -> bool,
     ) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
-        let pane = self.panes.get_mut(pane);
-        let pane = pane.filter(|pane| pane.search_bar.visible);
-        (pane.is_some_and(|pane| run(pane, tab_size)), Vec::new())
+        let changed = self.pane.search_bar.visible && run(&mut self.pane, tab_size);
+        (changed, Vec::new())
     }
 
-    fn close_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        self.with_search(pane, |pane, _| {
+    fn close_search_bar(&mut self) -> (bool, Vec<Effect>) {
+        self.with_search(|pane, _| {
             pane.cancel_search();
             pane.search_bar.hide();
             true
         })
     }
 
-    fn show_search_bar(&mut self, pane: usize, mode: SearchBarMode) -> (bool, Vec<Effect>) {
-        let Some(pane) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        pane.show_search_bar(mode);
+    fn show_search_bar(&mut self, mode: SearchBarMode) -> (bool, Vec<Effect>) {
+        self.pane.show_search_bar(mode);
         (true, Vec::new())
     }
 
-    fn toggle_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        match self.pane(pane) {
-            Some(state) if state.search_bar.visible => self.close_search_bar(pane),
-            _ => self.show_search_bar(pane, SearchBarMode::Search),
+    fn toggle_search_bar(&mut self) -> (bool, Vec<Effect>) {
+        match self.pane.search_bar.visible {
+            true => self.close_search_bar(),
+            false => self.show_search_bar(SearchBarMode::Search),
         }
     }
 
-    fn step_match(&mut self, pane: usize, forward: bool) -> (bool, Vec<Effect>) {
-        self.with_search(pane, |pane, tab_size| pane.step_match(forward, tab_size))
+    fn step_match(&mut self, forward: bool) -> (bool, Vec<Effect>) {
+        self.with_search(|pane, tab_size| pane.step_match(forward, tab_size))
     }
 
-    fn search_bar_input(&mut self, pane: usize, text: &str) -> (bool, Vec<Effect>) {
-        self.edit_search_bar(pane, |bar| {
+    fn search_bar_input(&mut self, text: &str) -> (bool, Vec<Effect>) {
+        self.edit_search_bar(|bar| {
             bar.insert(text);
             true
         })
     }
 
-    fn search_bar_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
-        self.edit_search_bar(pane, |bar| bar.apply_command(command))
+    fn search_bar_command(&mut self, command: Command) -> (bool, Vec<Effect>) {
+        self.edit_search_bar(|bar| bar.apply_command(command))
     }
 
     /// 搜索条件变了就跳到光标之后的第一处，边输入边看得到结果。
     fn edit_search_bar(
         &mut self,
-        pane: usize,
+
         edit: impl FnOnce(&mut SearchBarState) -> bool,
     ) -> (bool, Vec<Effect>) {
-        self.with_search(pane, |pane, tab_size| {
+        self.with_search(|pane, tab_size| {
             let changed = edit(&mut pane.search_bar);
             pane.return_to_prompt();
             if pane.refresh_search() {
@@ -277,50 +246,41 @@ impl EditorState {
         })
     }
 
-    fn replace_current(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        self.with_search(pane, EditorPaneState::replace_current)
+    fn replace_current(&mut self) -> (bool, Vec<Effect>) {
+        self.with_search(EditorPaneState::replace_current)
     }
 
-    fn replace_all(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        self.with_search(pane, EditorPaneState::replace_all)
+    fn replace_all(&mut self) -> (bool, Vec<Effect>) {
+        self.with_search(EditorPaneState::replace_all)
     }
 
     fn refresh_searches(&mut self) -> bool {
-        let refresh = |changed, pane: &mut EditorPaneState| pane.refresh_search() | changed;
-        self.panes.iter_mut().fold(false, refresh)
+        self.pane.refresh_search()
     }
 
-    fn open_file(
-        &mut self,
-        pane: usize,
-        path: std::path::PathBuf,
-        content: String,
-    ) -> (bool, Vec<Effect>) {
+    fn open_file(&mut self, path: std::path::PathBuf, content: String) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
         let default_height = self.config.default_viewport_height;
         let config = self.config.clone();
         let already_open = self
-            .panes
+            .pane
+            .tabs
             .iter()
-            .flat_map(|pane| pane.tabs.iter())
             .any(|tab| tab.path.as_ref() == Some(&path));
 
         let tab_id = self.alloc_tab_id();
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-
-        let (vw, vh) = pane_state
+        let (vw, vh) = self
+            .pane
             .active_tab()
             .map(|t| (t.viewport.width, t.viewport.height))
             .unwrap_or((80, default_height));
 
-        let changed = pane_state.open_file(tab_id, path, &content, &config);
+        let changed = self.pane.open_file(tab_id, path, &content, &config);
         if changed && !already_open {
             self.open_paths_version = self.open_paths_version.saturating_add(1);
         }
 
-        if let Some(active) = pane_state.active_tab_mut() {
+        if let Some(active) = self.pane.active_tab_mut() {
             active.viewport.width = vw;
             active.viewport.height = vh;
             active.keep_cursor_in_view(tab_size);
@@ -329,34 +289,21 @@ impl EditorState {
         (changed, Vec::new())
     }
 
-    fn goto_byte_offset(&mut self, pane: usize, byte_offset: usize) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| {
+    fn goto_byte_offset(&mut self, byte_offset: usize) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, tab_size| {
             tab.goto_byte_offset(byte_offset, tab_size);
             true
         })
     }
 
-    fn set_active_tab(&mut self, pane: usize, index: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-
-        (pane_state.set_active(index), Vec::new())
+    fn set_active_tab(&mut self, index: usize) -> (bool, Vec<Effect>) {
+        (self.pane.set_active(index), Vec::new())
     }
 
-    fn set_viewport_size(
-        &mut self,
-        pane: usize,
-        width: usize,
-        height: usize,
-    ) -> (bool, Vec<Effect>) {
+    fn set_viewport_size(&mut self, width: usize, height: usize) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-
-        let mut changed = pane_state.set_viewport_size(width, height);
-        for tab in &mut pane_state.tabs {
+        let mut changed = self.pane.set_viewport_size(width, height);
+        for tab in &mut self.pane.tabs {
             let before = (tab.viewport.top(), tab.viewport.horiz_offset);
             tab.keep_cursor_in_view(tab_size);
             changed |= (tab.viewport.top(), tab.viewport.horiz_offset) != before;
@@ -365,40 +312,28 @@ impl EditorState {
         (changed, Vec::new())
     }
 
-    fn next_tab(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        (pane_state.next_tab(), Vec::new())
+    fn next_tab(&mut self) -> (bool, Vec<Effect>) {
+        (self.pane.next_tab(), Vec::new())
     }
 
-    fn prev_tab(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        (pane_state.prev_tab(), Vec::new())
+    fn prev_tab(&mut self) -> (bool, Vec<Effect>) {
+        (self.pane.prev_tab(), Vec::new())
     }
 
-    fn close_tabs(&mut self, pane: usize, tab_ids: &[TabId]) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.close_tabs(tab_ids) {
+    fn close_tabs(&mut self, tab_ids: &[TabId]) -> (bool, Vec<Effect>) {
+        if !self.pane.close_tabs(tab_ids) {
             return (false, Vec::new());
         }
         self.open_paths_version = self.open_paths_version.saturating_add(1);
         (true, Vec::new())
     }
 
-    fn move_tab(&mut self, pane: usize, tab_id: TabId, to_index: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(from_index) = pane_state.tabs.iter().position(|tab| tab.id == tab_id) else {
+    fn move_tab(&mut self, tab_id: TabId, to_index: usize) -> (bool, Vec<Effect>) {
+        let Some(from_index) = self.pane.tabs.iter().position(|tab| tab.id == tab_id) else {
             return (false, Vec::new());
         };
 
-        let mut to_index = to_index.min(pane_state.tabs.len());
+        let mut to_index = to_index.min(self.pane.tabs.len());
         if to_index > from_index {
             to_index -= 1;
         }
@@ -406,10 +341,11 @@ impl EditorState {
             return (false, Vec::new());
         }
 
-        let active_id = pane_state.tabs[pane_state.active].id;
-        let tab = pane_state.tabs.remove(from_index);
-        pane_state.tabs.insert(to_index, tab);
-        pane_state.active = pane_state
+        let active_id = self.pane.tabs[self.pane.active].id;
+        let tab = self.pane.tabs.remove(from_index);
+        self.pane.tabs.insert(to_index, tab);
+        self.pane.active = self
+            .pane
             .tabs
             .iter()
             .position(|tab| tab.id == active_id)
@@ -417,18 +353,15 @@ impl EditorState {
         (true, Vec::new())
     }
 
-    fn forward_to_active_tab(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
+    fn forward_to_active_tab(&mut self, command: Command) -> (bool, Vec<Effect>) {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return (false, Vec::new());
         };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        tab.apply_command(command, pane, &self.config)
+        tab.apply_command(command, &self.config)
     }
 
-    fn insert_text(&mut self, pane: usize, text: &str) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| {
+    fn insert_text(&mut self, text: &str) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, tab_size| {
             let pastes_after = tab.vim.on_char && !tab.has_any_selection();
             if pastes_after {
                 tab.step_past_chars();
@@ -447,47 +380,43 @@ impl EditorState {
         run: impl FnOnce(&mut EditorTabState, u8) -> bool,
     ) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
-        let mut tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let mut tabs = self.pane.tabs.iter_mut();
         let tab = tabs.find(|tab| tab.id == tab_id);
         (tab.is_some_and(|tab| run(tab, tab_size)), Vec::new())
     }
 
     fn place_cursor(
         &mut self,
-        pane: usize,
+
         row: usize,
         col: usize,
         granularity: Granularity,
     ) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| {
-            tab.place_cursor(row, col, granularity, tab_size)
-        })
+        self.with_active_tab(|tab, tab_size| tab.place_cursor(row, col, granularity, tab_size))
     }
 
-    fn add_cursor_at(&mut self, pane: usize, row: usize, col: usize) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| tab.add_cursor_at(row, col, tab_size))
+    fn add_cursor_at(&mut self, row: usize, col: usize) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, tab_size| tab.add_cursor_at(row, col, tab_size))
     }
 
-    fn extend_selection(&mut self, pane: usize, row: usize, col: usize) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| {
-            tab.extend_selection(row, col, tab_size)
-        })
+    fn extend_selection(&mut self, row: usize, col: usize) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, tab_size| tab.extend_selection(row, col, tab_size))
     }
 
-    fn end_selection_gesture(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, _| tab.end_selection_gesture())
+    fn end_selection_gesture(&mut self) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, _| tab.end_selection_gesture())
     }
 
-    fn scroll(&mut self, pane: usize, delta_lines: isize) -> (bool, Vec<Effect>) {
-        self.scroll_view(pane, |tab| tab.row_at(tab.viewport.top(), delta_lines))
+    fn scroll(&mut self, delta_lines: isize) -> (bool, Vec<Effect>) {
+        self.scroll_view(|tab| tab.row_at(tab.viewport.top(), delta_lines))
     }
 
     fn scroll_view(
         &mut self,
-        pane: usize,
+
         to: impl FnOnce(&EditorTabState) -> ScreenRow,
     ) -> (bool, Vec<Effect>) {
-        let Some(tab) = self.panes.get_mut(pane).and_then(|p| p.active_tab_mut()) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return (false, Vec::new());
         };
         let top = to(tab);
@@ -501,16 +430,16 @@ impl EditorState {
 
     fn with_active_tab(
         &mut self,
-        pane: usize,
+
         run: impl FnOnce(&mut EditorTabState, u8) -> bool,
     ) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
-        let tab = self.panes.get_mut(pane).and_then(|p| p.active_tab_mut());
+        let tab = self.pane.active_tab_mut();
         (tab.is_some_and(|tab| run(tab, tab_size)), Vec::new())
     }
 
-    fn scroll_horizontal(&mut self, pane: usize, delta_columns: isize) -> (bool, Vec<Effect>) {
-        self.with_active_tab(pane, |tab, tab_size| {
+    fn scroll_horizontal(&mut self, delta_columns: isize) -> (bool, Vec<Effect>) {
+        self.with_active_tab(|tab, tab_size| {
             if delta_columns == 0 {
                 return false;
             }
@@ -534,7 +463,7 @@ impl EditorState {
 
     fn saved(
         &mut self,
-        pane: usize,
+
         path: std::path::PathBuf,
         success: bool,
         revision: Revision,
@@ -542,10 +471,8 @@ impl EditorState {
         if !success {
             return (false, Vec::new());
         }
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state
+        let Some(tab) = self
+            .pane
             .tabs
             .iter_mut()
             .find(|t| t.path.as_ref() == Some(&path))
@@ -558,10 +485,8 @@ impl EditorState {
 
     fn file_reloaded(&mut self, request: ReloadRequest, content: String) -> (bool, Vec<Effect>) {
         let config = self.config.clone();
-        let Some(pane_state) = self.panes.get_mut(request.pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state
+        let Some(tab) = self
+            .pane
             .tabs
             .iter_mut()
             .find(|t| t.path.as_ref() == Some(&request.path))
@@ -579,7 +504,7 @@ impl EditorState {
 
     /// 磁盘上的已经不是手里这份了，存盘之前要问。
     fn reload_failed(&mut self, request: ReloadRequest, is_missing: bool) -> (bool, Vec<Effect>) {
-        let tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let tabs = self.pane.tabs.iter_mut();
         let mut tabs = tabs.filter(|tab| tab.path.as_ref() == Some(&request.path));
         let Some(tab) = tabs.find(|tab| tab.is_latest_reload(&request)) else {
             return (false, Vec::new());
@@ -592,63 +517,53 @@ impl EditorState {
     }
 
     fn syntax_parsed(&mut self, tab_id: TabId, parsed: ParsedSyntax) -> (bool, Vec<Effect>) {
-        let mut tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let mut tabs = self.pane.tabs.iter_mut();
         let tab = tabs.find(|tab| tab.id == tab_id);
         (tab.is_some_and(|tab| tab.accept_parsed(parsed)), Vec::new())
     }
 
     /// 正在看的标签页如果语法树落后了，交给后台去解析。
-    fn next_parse_jobs(&mut self) -> impl Iterator<Item = Effect> + '_ {
-        let tabs = self
-            .panes
-            .iter_mut()
-            .filter_map(|pane| pane.active_tab_mut());
-        tabs.filter_map(|tab| {
-            let job = tab.next_parse_job()?;
-            Some(Effect::ParseSyntax {
-                tab_id: tab.id,
-                job,
-            })
+    fn next_parse_job(&mut self) -> Option<Effect> {
+        let tab = self.pane.active_tab_mut()?;
+        let job = tab.next_parse_job()?;
+        Some(Effect::ParseSyntax {
+            tab_id: tab.id,
+            job,
         })
     }
 
     fn file_externally_modified(&mut self, path: std::path::PathBuf) -> (bool, Vec<Effect>) {
         let mut changed = false;
         let mut effects = Vec::new();
-        for (pane, pane_state) in self.panes.iter_mut().enumerate() {
-            for tab in &mut pane_state.tabs {
-                let Some(tab_path) = tab.path.as_ref() else {
-                    continue;
-                };
-                if !paths_equivalent(tab_path.as_path(), path.as_path()) {
-                    continue;
-                }
-                if !tab.dirty {
-                    if let Some(request) = tab.issue_reload_request(pane, ReloadCause::ExternalSync)
-                    {
-                        effects.push(Effect::ReloadFile(request));
-                    }
-                } else {
-                    tab.disk_state = DiskState::ConflictExternalModified;
-                }
-                changed = true;
+        for tab in &mut self.pane.tabs {
+            let Some(tab_path) = tab.path.as_ref() else {
+                continue;
+            };
+            if !paths_equivalent(tab_path.as_path(), path.as_path()) {
+                continue;
             }
+            if !tab.dirty {
+                if let Some(request) = tab.issue_reload_request(ReloadCause::ExternalSync) {
+                    effects.push(Effect::ReloadFile(request));
+                }
+            } else {
+                tab.disk_state = DiskState::ConflictExternalModified;
+            }
+            changed = true;
         }
         (changed, effects)
     }
 
     fn file_externally_deleted(&mut self, path: std::path::PathBuf) -> (bool, Vec<Effect>) {
         let mut changed = false;
-        for pane_state in &mut self.panes {
-            for tab in &mut pane_state.tabs {
-                if tab
-                    .path
-                    .as_ref()
-                    .is_some_and(|tab_path| paths_equivalent(tab_path.as_path(), path.as_path()))
-                {
-                    tab.disk_state = DiskState::MissingOnDisk;
-                    changed = true;
-                }
+        for tab in &mut self.pane.tabs {
+            if tab
+                .path
+                .as_ref()
+                .is_some_and(|tab_path| paths_equivalent(tab_path.as_path(), path.as_path()))
+            {
+                tab.disk_state = DiskState::MissingOnDisk;
+                changed = true;
             }
         }
         (changed, Vec::new())

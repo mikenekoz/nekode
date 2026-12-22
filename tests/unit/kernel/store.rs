@@ -140,12 +140,12 @@ fn escape_focuses_editor_when_in_other_panel() {
 fn escape_closes_editor_search_bar() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
-    store.state.editor.pane_mut(0).unwrap().search_bar.visible = true;
+    store.state.editor.pane.search_bar.visible = true;
 
     let result = store.dispatch(Action::RunCommand(Command::Escape));
 
     assert!(result.state_changed);
-    assert!(!store.state.editor.pane(0).unwrap().search_bar.visible);
+    assert!(!store.state.editor.pane.search_bar.visible);
 }
 
 #[test]
@@ -154,17 +154,10 @@ fn escape_clears_editor_selection() {
     store.state.ui.focus = FocusTarget::Editor;
     let path = store.state.workspace_root.join("test.txt");
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "hello".to_string(),
     }));
-    let tab = store
-        .state
-        .editor
-        .pane_mut(0)
-        .unwrap()
-        .active_tab_mut()
-        .unwrap();
+    let tab = store.state.editor.pane.active_tab_mut().unwrap();
     tab.buffer
         .set_selection(Some(Selection::between((0, 0), (0, 2))));
 
@@ -175,8 +168,7 @@ fn escape_clears_editor_selection() {
     assert!(store
         .state
         .editor
-        .pane(0)
-        .unwrap()
+        .pane
         .active_tab()
         .unwrap()
         .buffer
@@ -446,7 +438,6 @@ fn copying_with_location_names_the_file_within_the_workspace() {
     assert!(nothing_open.effects.is_empty() && store.state.ui.notice.is_none());
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: store.state.workspace_root.join("src/a.rs"),
         content: "fn a() {}\n".to_string(),
     }));
@@ -466,7 +457,7 @@ fn editor_area_context_menu_open_sets_items() {
     store.state.ui.focus = FocusTarget::Editor;
 
     let result = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::EditorArea { pane: 0 },
+        request: ContextMenuRequest::EditorArea,
         x: 10,
         y: 5,
     });
@@ -487,7 +478,7 @@ fn editor_area_context_menu_open_sets_items() {
     assert!(labels.contains(&"Go to Definition"));
     assert_eq!(
         store.state.ui.context_menu.request,
-        Some(ContextMenuRequest::EditorArea { pane: 0 })
+        Some(ContextMenuRequest::EditorArea)
     );
 }
 
@@ -498,15 +489,14 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
 
     let path = store.state.workspace_root.join("tab.txt");
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "hello".to_string(),
     }));
-    assert!(!store.state.editor.pane(0).unwrap().tabs[0].dirty);
+    assert!(!store.state.editor.pane.tabs[0].dirty);
 
-    let tab = store.state.editor.pane(0).unwrap().tabs[0].id;
+    let tab = store.state.editor.pane.tabs[0].id;
     let _ = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::Tab { pane: 0, tab },
+        request: ContextMenuRequest::Tab { tab },
         x: 10,
         y: 5,
     });
@@ -525,7 +515,7 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
     assert!(result.effects.is_empty());
     assert!(result.state_changed);
     assert!(!store.state.ui.context_menu.visible);
-    assert_eq!(store.state.editor.pane(0).unwrap().tabs.len(), 0);
+    assert_eq!(store.state.editor.pane.tabs.len(), 0);
 }
 
 #[test]
@@ -534,29 +524,31 @@ fn the_tab_menu_acts_on_its_tab_after_another_one_closes() {
     for name in ["a.txt", "b.txt", "c.txt"] {
         let path = store.state.workspace_root.join(name);
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path,
             content: String::new(),
         }));
     }
-    let ids: Vec<TabId> = store.state.editor.panes[0]
+    let ids: Vec<TabId> = store
+        .state
+        .editor
+        .pane
         .tabs
         .iter()
         .map(|tab| tab.id)
         .collect();
     let _ = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::Tab {
-            pane: 0,
-            tab: ids[1],
-        },
+        request: ContextMenuRequest::Tab { tab: ids[1] },
         x: 10,
         y: 5,
     });
     // 菜单开着时，前面一个刚存完，关掉了。
-    let _ = store.close_tabs(0, vec![ids[0]]);
+    let _ = store.close_tabs(vec![ids[0]]);
     assert_eq!(store.state.ui.context_menu.items[0].label, "Close");
     let _ = store.dispatch(Action::ContextMenuConfirm);
-    let left: Vec<TabId> = store.state.editor.panes[0]
+    let left: Vec<TabId> = store
+        .state
+        .editor
+        .pane
         .tabs
         .iter()
         .map(|tab| tab.id)
@@ -596,13 +588,11 @@ fn open_file_applies_pending_editor_nav_byte_offset_and_clears_it() {
     let content = "a😀b".to_string();
     let byte_offset_after_emoji = "a😀".len();
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-        pane: 0,
         path: path.clone(),
         target: EditorTarget::ByteOffset(byte_offset_after_emoji),
     });
 
     let result = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content,
     }));
@@ -614,8 +604,7 @@ fn open_file_applies_pending_editor_nav_byte_offset_and_clears_it() {
         store
             .state
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .active_tab()
             .unwrap()
             .buffer
@@ -629,13 +618,11 @@ fn open_file_applies_pending_editor_nav_line_column_utf16_and_clears_it() {
     let mut store = new_store();
     let path = store.state.workspace_root.join("test.txt");
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-        pane: 0,
         path: path.clone(),
         target: EditorTarget::Lsp { line: 0, column: 3 },
     });
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "a😀b".to_string(),
     }));
@@ -645,8 +632,7 @@ fn open_file_applies_pending_editor_nav_line_column_utf16_and_clears_it() {
         store
             .state
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .active_tab()
             .unwrap()
             .buffer
@@ -660,13 +646,11 @@ fn open_file_does_not_consume_pending_nav_for_other_path() {
     let mut store = new_store();
     let pending_path = store.state.workspace_root.join("pending.txt");
     store.state.ui.pending_editor_nav = Some(PendingEditorNavigation {
-        pane: 0,
         path: pending_path,
         target: EditorTarget::ByteOffset(1),
     });
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: store.state.workspace_root.join("actual.txt"),
         content: "hello".to_string(),
     }));
@@ -676,8 +660,7 @@ fn open_file_does_not_consume_pending_nav_for_other_path() {
         store
             .state
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .active_tab()
             .unwrap()
             .buffer
@@ -711,12 +694,10 @@ fn set_active_tab_syncs_explorer_selected_row_to_active_file() {
     let b_path = root.join("b.java");
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: a_path.clone(),
         content: "class A {}".to_string(),
     }));
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: b_path.clone(),
         content: "class B {}".to_string(),
     }));
@@ -744,15 +725,12 @@ fn set_active_tab_syncs_explorer_selected_row_to_active_file() {
     let a_index = store
         .state
         .editor
-        .pane(0)
-        .and_then(|pane| {
-            pane.tabs
-                .iter()
-                .position(|tab| tab.path.as_ref() == Some(&a_path))
-        })
+        .pane
+        .tabs
+        .iter()
+        .position(|tab| tab.path.as_ref() == Some(&a_path))
         .expect("a tab index");
     let _ = store.dispatch(Action::Editor(EditorAction::SetActiveTab {
-        pane: 0,
         index: a_index,
     }));
 
@@ -773,7 +751,6 @@ fn lsp_workspace_edit_applies_to_open_tab() {
     let content = "hello\nworld\n".to_string();
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content,
     }));
@@ -802,15 +779,7 @@ fn lsp_workspace_edit_applies_to_open_tab() {
     let _ = store.dispatch(Action::LspApplyWorkspaceEdit { edit });
 
     assert_eq!(
-        store
-            .state
-            .editor
-            .pane(0)
-            .unwrap()
-            .active_tab()
-            .unwrap()
-            .buffer
-            .text(),
+        store.state.editor.pane.active_tab().unwrap().buffer.text(),
         "hello\nrust\n"
     );
 }
@@ -888,7 +857,6 @@ fn fuzz_workspace_edit_application_does_not_break_cursor_invariants() {
     let mut store = new_store();
     let path = store.state.workspace_root.join("main.rs");
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "line0\nline1\nline2\n".to_string(),
     }));
@@ -942,7 +910,7 @@ fn fuzz_workspace_edit_application_does_not_break_cursor_invariants() {
             },
         });
 
-        let tab = store.state.editor.pane(0).unwrap().active_tab().unwrap();
+        let tab = store.state.editor.pane.active_tab().unwrap();
         assert_cursor_invariants(tab);
     }
 }
@@ -953,7 +921,6 @@ fn reload_from_disk_emits_reload_request_from_active_tab() {
     let path = store.state.workspace_root.join("reload_target.rs");
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "fn main() {}\n".to_string(),
     }));
@@ -964,7 +931,6 @@ fn reload_from_disk_emits_reload_request_from_active_tab() {
         [Effect::ReloadFile(request)] => request,
         other => panic!("expected one ReloadFile effect, got {other:?}"),
     };
-    assert_eq!(request.pane, 0);
     assert_eq!(request.path, path);
     assert_eq!(
         request.cause,
@@ -1105,7 +1071,6 @@ fn reopened_file_gets_its_inlay_hints_and_folds_again() {
     };
     for _ in 0..2 {
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path: path.clone(),
             content: "fn a() {\n    b();\n}\n".to_string(),
         }));
@@ -1133,7 +1098,7 @@ fn reopened_file_gets_its_inlay_hints_and_folds_again() {
             }],
         });
         assert!(hints.state_changed && folds.state_changed);
-        let _ = store.dispatch(Action::CloseTab { pane: 0, index: 0 });
+        let _ = store.dispatch(Action::CloseTab { index: 0 });
     }
 }
 
@@ -1143,7 +1108,6 @@ fn a_renamed_tab_is_not_marked_as_deleted() {
     let root = store.state.workspace_root.clone();
     let (from, to) = (root.join("a.rs"), root.join("b.rs"));
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: from.clone(),
         content: "a\n".to_string(),
     }));
@@ -1182,7 +1146,6 @@ fn edits_worked_out_for_an_older_text_are_not_applied() {
     let mut store = new_store();
     let path = store.state.workspace_root.join("a.rs");
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "ab".to_string(),
     }));
@@ -1244,7 +1207,6 @@ fn a_file_renamed_by_the_server_keeps_its_path_until_that_is_done() {
     let (from, to) = (root.join("foo.rs"), root.join("bar.rs"));
     for path in [&to, &from] {
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path: path.clone(),
             content: "foo".to_string(),
         }));
@@ -1264,7 +1226,7 @@ fn a_file_renamed_by_the_server_keeps_its_path_until_that_is_done() {
         &result.effects[..],
         [Effect::ApplyFileEdits { .. }]
     ));
-    let tabs = store.state.editor.panes[0].tabs.iter();
+    let tabs = store.state.editor.pane.tabs.iter();
     let tabs = tabs.map(|tab| (tab.path.as_ref().unwrap(), tab.buffer.text()));
     // 磁盘上可能改不了名：那里已经有别的文件。
     let expected = [(&to, "foo".to_string()), (&from, "Xoo".to_string())];

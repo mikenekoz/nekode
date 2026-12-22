@@ -17,7 +17,6 @@ fn store() -> Store {
 
 fn open(store: &mut Store, name: &str) {
     store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: store.state.workspace_root.join(name),
         content: CODE.to_string(),
     }));

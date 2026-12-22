@@ -82,19 +82,18 @@ impl Workbench {
 
     pub(in super::super) fn editor_pane_layout(&self) -> Option<EditorPaneLayout> {
         let editor = &self.store.state().editor;
-        let pane = editor.pane(self.active_editor_pane())?;
         let area = self.frame_layout.editor_area?;
-        Some(compute_editor_pane_layout(area, pane, &editor.config))
+        let (pane, config) = (&editor.pane, &editor.config);
+        Some(compute_editor_pane_layout(area, pane, config))
     }
 
-    /// 界面节点 `id` 是哪个标签页，返回面板与序号。
-    fn tab_of_node(&self, id: Id) -> Option<(usize, usize)> {
-        let NodeKind::Tab { pane, tab_id } = self.ui_tree.node(id)?.kind else {
+    /// 界面节点 `id` 是第几个标签页。
+    fn tab_of_node(&self, id: Id) -> Option<usize> {
+        let NodeKind::Tab { tab_id } = self.ui_tree.node(id)?.kind else {
             return None;
         };
-        let mut tabs = self.store.state().editor.pane(pane)?.tabs.iter();
-        let index = tabs.position(|tab| tab.id == TabId::new(tab_id))?;
-        Some((pane, index))
+        let mut tabs = self.store.state().editor.pane.tabs.iter();
+        tabs.position(|tab| tab.id == TabId::new(tab_id))
     }
 
     fn screen_lines(&self) -> Option<ScreenLines> {
@@ -126,20 +125,16 @@ impl Workbench {
     }
 
     fn close_tab(&mut self, index: usize) {
-        let pane = self.active_editor_pane();
-        self.dispatch_kernel(KernelAction::CloseTab { pane, index });
+        self.dispatch_kernel(KernelAction::CloseTab { index });
     }
 
     fn press_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
         self.interaction.editor_scrollbar_drag = None;
         self.interaction.minimap_drag = None;
         let (x, y) = (event.column, event.row);
-        let pane = self.store.state().editor.pane(self.active_editor_pane());
-        let Some(pane) = pane else {
-            return false;
-        };
+        let search_bar = &self.store.state().editor.pane.search_bar;
 
-        if let Some(hit) = hit_test_search_bar(layout, &pane.search_bar, x, y) {
+        if let Some(hit) = hit_test_search_bar(layout, search_bar, x, y) {
             self.run_command(match hit {
                 SearchBarHitResult::PrevMatch => Command::FindPrev,
                 SearchBarHitResult::NextMatch => Command::FindNext,
@@ -203,19 +198,16 @@ impl Workbench {
         let Some(row) = screen.rows.get(row).copied() else {
             return false;
         };
-        let pane = self.active_editor_pane();
         let line = row.line;
         let content = layout.content_area;
         let content = Rect::new(content.x, y, content.w, 1);
         let action = match tab.old_row(row) {
             Some(OldRow::Header(_)) if in_text => match change_button_at(content, x) {
-                Some(ChangeButton::Revert) => EditorAction::RevertChange { pane, line },
-                Some(ChangeButton::Close) => EditorAction::ToggleChange { pane, line },
+                Some(ChangeButton::Revert) => EditorAction::RevertChange { line },
+                Some(ChangeButton::Close) => EditorAction::ToggleChange { line },
                 None => return true,
             },
-            _ if in_gutter && tab.hunk_at(line).is_some() => {
-                EditorAction::ToggleChange { pane, line }
-            }
+            _ if in_gutter && tab.hunk_at(line).is_some() => EditorAction::ToggleChange { line },
             _ => return false,
         };
         self.dispatch_editor(action);
@@ -242,7 +234,6 @@ impl Workbench {
     }
 
     fn press_in_text(&mut self, (row, col): (usize, usize), event: &MouseEvent) {
-        let pane = self.active_editor_pane();
         let config = &self.store.state().editor.config;
         let granularity = self.interaction.editor_mouse.click(
             event.column,
@@ -258,12 +249,11 @@ impl Workbench {
             .filter(|_| granularity == Granularity::Char)
             .and_then(|(tab, doc)| markdown_task_toggle_edit(tab, doc, row, col));
         let action = if event.modifiers.contains(KeyModifiers::ALT) {
-            EditorAction::AddCursorAt { pane, row, col }
+            EditorAction::AddCursorAt { row, col }
         } else if let Some(toggle) = task_marker {
             toggle
         } else {
             self.dispatch_editor(EditorAction::PlaceCursor {
-                pane,
                 row,
                 col,
                 granularity,
@@ -314,8 +304,7 @@ impl Workbench {
                 let tab = self.active_editor_tab();
                 col = tab.map_or(col, |tab| tab.buffer.line_grapheme_len(row));
             }
-            let pane = self.active_editor_pane();
-            self.dispatch_editor(EditorAction::ExtendSelection { pane, row, col });
+            self.dispatch_editor(EditorAction::ExtendSelection { row, col });
         }
         true
     }
@@ -330,8 +319,8 @@ impl Workbench {
         for event in &ui_out.events {
             match *event {
                 UiEvent::Click { id, .. } => {
-                    if let Some((pane, index)) = self.tab_of_node(id) {
-                        self.dispatch_editor(EditorAction::SetActiveTab { pane, index });
+                    if let Some(index) = self.tab_of_node(id) {
+                        self.dispatch_editor(EditorAction::SetActiveTab { index });
                         on_tab = true;
                     }
                 }
@@ -346,8 +335,7 @@ impl Workbench {
         }
         if !on_tab {
             self.interaction.editor_mouse.stop_drag();
-            let pane = self.active_editor_pane();
-            self.dispatch_editor(EditorAction::EndSelectionGesture { pane });
+            self.dispatch_editor(EditorAction::EndSelectionGesture);
         }
     }
 
@@ -357,16 +345,12 @@ impl Workbench {
         };
         let target = self.ui_tree.node(target);
         let intent = target.and_then(|node| drop_intent(payload, node.kind));
-        let Some(DropIntent::MoveTab { to_pane: pane }) = intent else {
+        let Some(DropIntent::MoveTab) = intent else {
             return;
         };
         if let Some((to_index, _)) = self.tab_row.insertion(pos) {
             let tab_id = TabId::new(tab_id);
-            self.dispatch_editor(EditorAction::MoveTab {
-                pane,
-                tab_id,
-                to_index,
-            });
+            self.dispatch_editor(EditorAction::MoveTab { tab_id, to_index });
             self.run_command(Command::FocusEditor);
         }
     }
@@ -380,14 +364,13 @@ impl Workbench {
             return false;
         };
         let request = match kind {
-            NodeKind::Tab { pane, tab_id } => ContextMenuRequest::Tab {
-                pane,
+            NodeKind::Tab { tab_id } => ContextMenuRequest::Tab {
                 tab: TabId::new(tab_id),
             },
-            NodeKind::TabBar { pane } => ContextMenuRequest::TabBar { pane },
-            NodeKind::EditorArea { pane } => {
+            NodeKind::TabBar => ContextMenuRequest::TabBar,
+            NodeKind::EditorArea => {
                 self.select_word_for_menu(layout, pos);
-                ContextMenuRequest::EditorArea { pane }
+                ContextMenuRequest::EditorArea
             }
             _ => return false,
         };
@@ -408,9 +391,7 @@ impl Workbench {
         };
         let selection = self.active_editor_tab().and_then(|t| t.buffer.selection());
         if !selection.is_some_and(|sel| !sel.is_empty() && sel.contains((row, col))) {
-            let pane = self.active_editor_pane();
             self.dispatch_editor(EditorAction::PlaceCursor {
-                pane,
                 row,
                 col,
                 granularity: Granularity::Word,
@@ -419,11 +400,9 @@ impl Workbench {
     }
 
     fn hover_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) {
-        let pane = self.active_editor_pane();
         self.ui.hover_popup.target = hit_test_editor_mouse(layout, event.column, event.row)
             .and_then(|(x, y)| self.source_pos(x, y))
             .map(|(row, col)| IdleHoverTarget {
-                pane,
                 row,
                 col,
                 anchor: (event.column, event.row),
@@ -458,20 +437,17 @@ impl Workbench {
             self.scroll_smoothly(ScrollTarget::Editor, lines)
         } else {
             self.dispatch_editor(EditorAction::ScrollHorizontal {
-                pane: self.active_editor_pane(),
                 delta_columns: columns,
             })
         }
     }
 
     pub(super) fn scroll_editor_to(&mut self, line: usize) -> bool {
-        let pane = self.active_editor_pane();
-        self.scroll_editor(EditorAction::ScrollTo { pane, line })
+        self.scroll_editor(EditorAction::ScrollTo { line })
     }
 
     pub(super) fn scroll_editor_by(&mut self, delta_lines: isize) -> bool {
-        let pane = self.active_editor_pane();
-        self.scroll_editor(EditorAction::Scroll { pane, delta_lines })
+        self.scroll_editor(EditorAction::Scroll { delta_lines })
     }
 
     fn scroll_editor(&mut self, action: EditorAction) -> bool {

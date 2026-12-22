@@ -20,16 +20,11 @@ pub(super) fn resolve_renamed_path(
     path
 }
 
-pub(super) fn open_tabs_for_path(editor: &EditorState, path: &PathBuf) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for (pane, pane_state) in editor.panes.iter().enumerate() {
-        for (tab_index, tab) in pane_state.tabs.iter().enumerate() {
-            if tab.path.as_ref() == Some(path) {
-                out.push((pane, tab_index));
-            }
-        }
-    }
-    out
+pub(super) fn open_tabs_for_path(editor: &EditorState, path: &PathBuf) -> Vec<usize> {
+    let tabs = editor.pane.tabs.iter().enumerate();
+    tabs.filter(|(_, tab)| tab.path.as_ref() == Some(path))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// 值不同才写入，返回是否写了。

@@ -17,12 +17,10 @@ fn open(text: &str, row: usize) -> Store {
     let mut store = Store::new(AppState::new(root, tree, config));
     for action in [
         EditorAction::OpenFile {
-            pane: 0,
             path: PathBuf::from(FILE),
             content: text.to_string(),
         },
         EditorAction::SetViewportSize {
-            pane: 0,
             width: 80,
             height: 10,
         },
@@ -34,7 +32,7 @@ fn open(text: &str, row: usize) -> Store {
 }
 
 fn place(store: &mut Store, row: usize, col: usize) {
-    let pane = &mut store.state.editor.panes[0];
+    let pane = &mut store.state.editor.pane;
     pane.active_tab_mut().unwrap().buffer.set_cursor(row, col);
 }
 
@@ -370,7 +368,7 @@ fn questions_stop_when_another_program_changes_the_file() {
     let mut store = open("foo\nfoo\nfoo\n", 0);
     ex(&mut store, "%s/foo/bar/c");
     let config = EditorConfig::default();
-    let pane = &mut store.state.editor.panes[0];
+    let pane = &mut store.state.editor.pane;
     let tab = pane.active_tab_mut().unwrap();
     tab.reload_from_content("a\n", &config);
     let _ = store.answer_substitute(SubstituteAnswer::All);
@@ -388,7 +386,6 @@ fn putting_the_clipboard_adds_whole_lines() {
     };
     let text_from_outside = "foo".to_string();
     store.editor(EditorAction::PutText {
-        pane: 0,
         text: text_from_outside,
         put,
     });

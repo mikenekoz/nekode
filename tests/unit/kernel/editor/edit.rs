@@ -155,16 +155,16 @@ fn copying_and_cutting_take_every_selection_in_order() {
         other => panic!("unexpected {other:?}"),
     };
 
-    let (changed, effects) = tab.apply_command(Command::Copy, 0, &config);
+    let (changed, effects) = tab.apply_command(Command::Copy, &config);
     assert_eq!((changed, copied(effects).as_str()), (false, "foo\nbaz"));
-    let (changed, effects) = tab.apply_command(Command::Cut, 0, &config);
+    let (changed, effects) = tab.apply_command(Command::Cut, &config);
     assert_eq!((changed, copied(effects).as_str()), (true, "foo\nbaz"));
     assert_eq!(show(&tab), "^ bar ^");
     run(&mut tab, Command::Undo);
     assert_eq!(tab.buffer.text(), "foo bar baz");
 
     let mut tab = open("a.txt", "^foo");
-    let (changed, effects) = tab.apply_command(Command::Cut, 0, &config);
+    let (changed, effects) = tab.apply_command(Command::Cut, &config);
     assert!(!changed && effects.is_empty(), "nothing is selected");
 }
 

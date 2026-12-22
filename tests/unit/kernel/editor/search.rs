@@ -12,31 +12,29 @@ fn editor_with(text: &str) -> EditorState {
 
 fn open(editor: &mut EditorState, name: &str, text: &str) {
     editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from(name),
         content: text.to_string(),
     });
 }
 
 fn run(editor: &mut EditorState, command: Command) {
-    editor.apply_command(0, command);
+    editor.apply_command(command);
 }
 
 fn input(editor: &mut EditorState, text: &str) {
     editor.dispatch_action(EditorAction::SearchBarInput {
-        pane: 0,
         text: text.to_string(),
     });
 }
 
 fn bar(editor: &EditorState) -> &SearchBarState {
-    &editor.pane(0).unwrap().search_bar
+    &editor.pane.search_bar
 }
 
 /// 当前匹配的序号、匹配总数、光标位置。
 fn place(editor: &EditorState) -> (Option<usize>, usize, (usize, usize)) {
     let bar = bar(editor);
-    let tab = editor.pane(0).unwrap().active_tab().unwrap();
+    let tab = editor.pane.active_tab().unwrap();
     (
         bar.current_match_index,
         bar.matches.len(),
@@ -45,7 +43,7 @@ fn place(editor: &EditorState) -> (Option<usize>, usize, (usize, usize)) {
 }
 
 fn text(editor: &EditorState) -> String {
-    let tab = editor.pane(0).unwrap().active_tab().unwrap();
+    let tab = editor.pane.active_tab().unwrap();
     tab.buffer.text()
 }
 
@@ -72,7 +70,6 @@ fn stepping_wraps_around_and_follows_the_cursor() {
 
     // 用鼠标把光标放到第一处后面，下一处就是第二处，上一处就是第一处。
     let click = EditorAction::PlaceCursor {
-        pane: 0,
         row: 0,
         col: 1,
         granularity: crate::models::Granularity::Char,
@@ -91,7 +88,6 @@ fn results_follow_the_text_and_the_active_tab() {
     run(&mut editor, Command::Find);
     input(&mut editor, "x");
     editor.dispatch_action(EditorAction::InsertText {
-        pane: 0,
         text: "xx".to_string(),
     });
     assert_eq!(bar(&editor).matches.len(), 4);
@@ -121,7 +117,6 @@ fn closing_forgets_the_results_but_not_the_query() {
 fn opening_with_a_selection_searches_for_it() {
     let mut editor = editor_with("one two\ntwo\n");
     editor.dispatch_action(EditorAction::PlaceCursor {
-        pane: 0,
         row: 0,
         col: 5,
         granularity: crate::models::Granularity::Word,

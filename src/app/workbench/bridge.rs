@@ -167,7 +167,6 @@ impl Workbench {
                 }
             }
             KernelEffect::WriteFile {
-                pane,
                 path,
                 rope,
                 revision,
@@ -178,7 +177,7 @@ impl Workbench {
                     seen = watcher.seen_version(&path).filter(|_| !overwrite);
                     watcher.begin_write(&path);
                 }
-                self.runtime.write_file(pane, path, revision, rope, seen);
+                self.runtime.write_file(path, revision, rope, seen);
             }
             KernelEffect::ApplyFileEdits {
                 position_encoding,
@@ -210,7 +209,7 @@ impl Workbench {
             KernelEffect::CancelGlobalSearch => self.global_search = None,
 
             KernelEffect::SetClipboardText(text) => self.set_clipboard_text(&text),
-            KernelEffect::RequestClipboardText { pane, put } => {
+            KernelEffect::RequestClipboardText { put } => {
                 let text = self
                     .kernel_services
                     .get_mut::<ClipboardService>()
@@ -218,8 +217,8 @@ impl Workbench {
                 match text {
                     Some(Ok(text)) if !text.is_empty() => {
                         self.dispatch_editor(match put {
-                            Some(put) => EditorAction::PutText { pane, text, put },
-                            None => EditorAction::InsertText { pane, text },
+                            Some(put) => EditorAction::PutText { text, put },
+                            None => EditorAction::InsertText { text },
                         });
                     }
                     Some(Ok(_)) => {}
@@ -298,9 +297,9 @@ impl Workbench {
         }
         watcher.sync_open_files(
             editor
-                .panes
+                .pane
+                .tabs
                 .iter()
-                .flat_map(|pane| &pane.tabs)
                 .filter_map(|tab| tab.path.as_deref()),
         );
         self.lsp_sync.file_watcher_open_paths_version = editor.open_paths_version;

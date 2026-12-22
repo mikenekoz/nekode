@@ -48,10 +48,9 @@ impl Workbench {
             if self.store.state().ui.completion.visible {
                 self.dispatch_kernel(KernelAction::CompletionClose);
             }
-            let pane = self.active_editor_pane();
             // 不少终端在粘贴内容里用 `\r` 表示换行。
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            self.dispatch_editor(EditorAction::InsertText { pane, text });
+            self.dispatch_editor(EditorAction::InsertText { text });
             self.schedule_lsp_refresh(&Command::Paste, true);
             return EventResult::Consumed;
         }

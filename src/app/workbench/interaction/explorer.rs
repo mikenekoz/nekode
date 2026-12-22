@@ -83,7 +83,7 @@ impl Workbench {
         };
         let target = self.ui_tree.node(target);
         match target.and_then(|node| drop_intent(payload, node.kind)) {
-            Some(DropIntent::OpenFile { .. }) if !from_is_dir => {
+            Some(DropIntent::OpenFile) if !from_is_dir => {
                 self.run_command(Command::FocusEditor);
                 self.dispatch_kernel(KernelAction::OpenPath(from));
             }

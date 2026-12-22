@@ -66,7 +66,6 @@ pub enum Effect {
         job: ParseJob,
     },
     WriteFile {
-        pane: usize,
         path: PathBuf,
         rope: Rope,
         /// `rope` 是哪个状态的内容，写完之后据此判断还有没有未保存的修改。
@@ -77,7 +76,6 @@ pub enum Effect {
     SetClipboardText(String),
     /// 读剪贴板。写了 `put` 就按 vim 的规矩贴上，否则当作打字。
     RequestClipboardText {
-        pane: usize,
         put: Option<VimCommand>,
     },
     LspHoverRequest {

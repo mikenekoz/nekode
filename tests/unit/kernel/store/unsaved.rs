@@ -19,7 +19,6 @@ fn store_with_unsaved(names: &[&str]) -> Store {
     let mut store = Store::new(state);
     for name in names {
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path: path(name),
             content: String::new(),
         }));
@@ -51,17 +50,10 @@ fn written(effects: &[Effect]) -> Vec<PathBuf> {
 fn finish_writing(store: &mut Store, effects: Vec<Effect>, success: bool) -> Vec<Effect> {
     let mut next = Vec::new();
     for effect in effects {
-        let Effect::WriteFile {
-            pane,
-            path,
-            revision,
-            ..
-        } = effect
-        else {
+        let Effect::WriteFile { path, revision, .. } = effect else {
             continue;
         };
         let saved = EditorAction::Saved {
-            pane,
             path,
             success,
             revision,
@@ -72,7 +64,7 @@ fn finish_writing(store: &mut Store, effects: Vec<Effect>, success: bool) -> Vec
 }
 
 fn open_tabs(store: &Store) -> usize {
-    store.state().editor.pane(0).unwrap().tabs.len()
+    store.state().editor.pane.tabs.len()
 }
 
 fn asks(store: &Store) -> bool {
@@ -137,7 +129,7 @@ fn closing_asks_only_when_there_is_something_to_lose() {
     run(&mut store, Command::CloseTab);
     assert_eq!((asks(&store), open_tabs(&store)), (false, 1));
 
-    let _ = store.dispatch(Action::CloseTab { pane: 0, index: 0 });
+    let _ = store.dispatch(Action::CloseTab { index: 0 });
     assert_eq!((asks(&store), open_tabs(&store)), (true, 1));
     choose(&mut store, "Don't save");
     assert_eq!(open_tabs(&store), 0);
@@ -209,7 +201,6 @@ fn quitting_after_a_save_minds_everything_typed_meanwhile() {
 fn store_with(content: &str) -> Store {
     let mut store = store_with_unsaved(&[]);
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path("a"),
         content: content.to_string(),
     }));

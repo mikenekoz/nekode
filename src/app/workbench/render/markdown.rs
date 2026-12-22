@@ -162,8 +162,7 @@ impl Workbench {
         let rows: ExtraRows = rows.filter(|(_, extra)| *extra > 0).collect();
         let tab = self.store.state().active_tab();
         if tab.is_some_and(|tab| tab.extra_rows != rows) {
-            let pane = self.active_editor_pane();
-            self.dispatch_editor(EditorAction::SetExtraRows { pane, rows });
+            self.dispatch_editor(EditorAction::SetExtraRows { rows });
         }
     }
 

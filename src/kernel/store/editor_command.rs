@@ -10,14 +10,13 @@ use super::DispatchResult;
 
 impl super::Store {
     pub(super) fn reduce_editor_command(&mut self, command: Command) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
         match command {
-            Command::InsertChar(ch) => self.insert_char(pane, ch),
+            Command::InsertChar(ch) => self.insert_char(ch),
             cmd @ (Command::DELETE_BACKWARD
             | Command::DELETE_FORWARD
-            | Command::DELETE_SELECTION) => self.delete(pane, cmd),
+            | Command::DELETE_SELECTION) => self.delete(cmd),
             cmd => {
-                let mut result: DispatchResult = self.state.editor.apply_command(pane, cmd).into();
+                let mut result: DispatchResult = self.state.editor.apply_command(cmd).into();
                 result.state_changed |= self.reconcile_signature_help_visibility();
                 result
             }
@@ -44,13 +43,13 @@ impl super::Store {
     // 下面两个函数在每次按键时运行。语法树只在 `CodeContext::at_cursor` 里查一次；
     // 服务器能力要沿目录查找工程根，也只查一次。
 
-    fn insert_char(&mut self, pane: usize, ch: char) -> DispatchResult {
+    fn insert_char(&mut self, ch: char) -> DispatchResult {
         let mut result: DispatchResult = self
             .state
             .editor
-            .apply_command(pane, Command::InsertChar(ch))
+            .apply_command(Command::InsertChar(ch))
             .into();
-        let Some(tab) = self.state.editor.pane(pane).and_then(|p| p.active_tab()) else {
+        let Some(tab) = self.state.editor.pane.active_tab() else {
             return result;
         };
         let at = CodeContext::at_cursor(tab);
@@ -103,9 +102,9 @@ impl super::Store {
         result
     }
 
-    fn delete(&mut self, pane: usize, command: Command) -> DispatchResult {
-        let mut result: DispatchResult = self.state.editor.apply_command(pane, command).into();
-        let Some(tab) = self.state.editor.pane(pane).and_then(|p| p.active_tab()) else {
+    fn delete(&mut self, command: Command) -> DispatchResult {
+        let mut result: DispatchResult = self.state.editor.apply_command(command).into();
+        let Some(tab) = self.state.editor.pane.active_tab() else {
             return result;
         };
         let signature_help = &mut self.state.ui.signature_help;

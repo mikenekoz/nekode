@@ -20,8 +20,7 @@ impl Workbench {
         changed |= self.poll_definition_jump_highlight();
         changed |= self.poll_outline();
         self.track_recent_file();
-        let panes = &self.store.state().editor.panes;
-        self.git.follow(panes.iter().flat_map(|pane| &pane.tabs));
+        self.git.follow(self.store.state().editor.pane.tabs.iter());
         self.poll_completion_rank_save();
         self.poll_review();
         self.find_old_code();
@@ -126,7 +125,7 @@ impl Workbench {
             return;
         };
         let state = self.store.state();
-        let tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let tabs = state.editor.pane.tabs.iter();
         let open = tabs.filter_map(|tab| {
             Some(OpenText {
                 path: tab.path.clone()?,

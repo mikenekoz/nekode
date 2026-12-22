@@ -70,7 +70,6 @@ fn deleting_the_whole_query_clears_the_search() {
 fn searching_with_a_selection_looks_for_it() {
     let mut store = store();
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("/ws/a.txt"),
         content: "one two\nthree".to_string(),
     }));
@@ -85,7 +84,6 @@ fn searching_with_a_selection_looks_for_it() {
     // 选了多行就不拿来搜索。
     store = self::store();
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("/ws/a.txt"),
         content: "one two\nthree".to_string(),
     }));
@@ -97,7 +95,6 @@ fn searching_with_a_selection_looks_for_it() {
 fn a_list_closes_as_soon_as_something_else_has_the_focus() {
     let mut store = store();
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("/ws/a.rs"),
         content: "one\ntwo".to_string(),
     }));
@@ -192,7 +189,6 @@ fn a_search_result_is_found_again_after_edits() {
         run(&mut store, Command::SearchResultsOpenSelected);
         // 文件读好了才知道在哪里。
         let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-            pane: 0,
             path: PathBuf::from("/ws/a.txt"),
             content: now.to_string(),
         }));

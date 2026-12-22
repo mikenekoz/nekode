@@ -70,7 +70,7 @@ fn main() -> std::io::Result<()> {
         } else {
             small.clone()
         };
-        workbench.bench_open_file(0, path, content);
+        workbench.bench_open_file(path, content);
     }
 
     workbench.bench_run_command(Command::FocusEditor);

@@ -47,7 +47,6 @@ pub enum AppMessage {
         storage: PathBuf,
     },
     FileSaved {
-        pane: usize,
         path: PathBuf,
         success: bool,
         /// 写进磁盘的是哪个状态。

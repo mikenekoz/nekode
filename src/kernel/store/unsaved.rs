@@ -9,7 +9,7 @@ use super::DispatchResult;
 
 impl super::Store {
     fn tabs(&self) -> impl Iterator<Item = &EditorTabState> {
-        self.state.editor.panes.iter().flat_map(|pane| &pane.tabs)
+        self.state.editor.pane.tabs.iter()
     }
 
     pub(super) fn unsaved_tabs(&self, among: impl Fn(TabId) -> bool) -> Vec<TabId> {
@@ -22,9 +22,9 @@ impl super::Store {
         tab.map_or("", |tab| tab.title.as_str())
     }
 
-    pub(super) fn close_tabs(&mut self, pane: usize, tab_ids: Vec<TabId>) -> DispatchResult {
+    pub(super) fn close_tabs(&mut self, tab_ids: Vec<TabId>) -> DispatchResult {
         let unsaved = self.unsaved_tabs(|id| tab_ids.contains(&id));
-        self.ask_to_save(unsaved, PendingAction::CloseTabs { pane, tab_ids })
+        self.ask_to_save(unsaved, PendingAction::CloseTabs { tab_ids })
     }
 
     /// 退出或重启。
@@ -122,18 +122,16 @@ impl super::Store {
 
     fn write_tabs(&mut self, tab_ids: &[TabId], overwrite: &[TabId]) -> Vec<Effect> {
         let mut effects = Vec::new();
-        for (pane, state) in self.state.editor.panes.iter().enumerate() {
-            for tab in state.tabs.iter().filter(|tab| tab_ids.contains(&tab.id)) {
-                if let Some(path) = tab.path.clone() {
-                    self.state.ui.after_save.writing.push(path.clone());
-                    effects.push(Effect::WriteFile {
-                        pane,
-                        path,
-                        rope: tab.buffer.rope().clone(),
-                        revision: tab.history.revision(),
-                        overwrite: overwrite.contains(&tab.id),
-                    });
-                }
+        let tabs = self.state.editor.pane.tabs.iter();
+        for tab in tabs.filter(|tab| tab_ids.contains(&tab.id)) {
+            if let Some(path) = tab.path.clone() {
+                self.state.ui.after_save.writing.push(path.clone());
+                effects.push(Effect::WriteFile {
+                    path,
+                    rope: tab.buffer.rope().clone(),
+                    revision: tab.history.revision(),
+                    overwrite: overwrite.contains(&tab.id),
+                });
             }
         }
         effects
@@ -204,11 +202,10 @@ impl super::Store {
     }
 
     pub(super) fn reload_tab(&mut self, id: TabId) -> DispatchResult {
-        let panes = self.state.editor.panes.iter_mut().enumerate();
-        let request = panes
-            .flat_map(|(pane, state)| state.tabs.iter_mut().map(move |tab| (pane, tab)))
-            .find(|(_, tab)| tab.id == id)
-            .and_then(|(pane, tab)| tab.issue_reload_request(pane, ReloadCause::ManualCommand));
+        let mut tabs = self.state.editor.pane.tabs.iter_mut();
+        let request = tabs
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.issue_reload_request(ReloadCause::ManualCommand));
         request.map(Effect::ReloadFile).into()
     }
 }

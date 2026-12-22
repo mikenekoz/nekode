@@ -504,7 +504,6 @@ fn files_opened_from_a_string_work_without_a_repository() {
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     let path = workbench.store.state().workspace_root.join("a.py");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "x = 1\n".to_string(),
     });

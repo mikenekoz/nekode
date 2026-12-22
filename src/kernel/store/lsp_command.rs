@@ -23,7 +23,6 @@ type Feature = fn(&LspServerCapabilities) -> bool;
 
 /// 光标处的一次 LSP 请求要带的信息。
 pub(super) struct LspTarget {
-    pub pane: usize,
     pub path: PathBuf,
     pub version: u64,
     pub position: LspPosition,
@@ -32,7 +31,6 @@ pub(super) struct LspTarget {
 impl LspTarget {
     pub(super) fn popup_request(&self) -> PopupRequest {
         PopupRequest {
-            pane: self.pane,
             path: self.path.clone(),
             version: self.version,
         }
@@ -65,7 +63,6 @@ impl super::Store {
             .map(|capabilities| capabilities.position_encoding)
             .unwrap_or_default();
         Some(LspTarget {
-            pane: self.state.ui.editor_layout.active_pane,
             path: path.to_path_buf(),
             version: tab.edit_version,
             position: tab_position(tab, tab.buffer.cursor(), encoding),

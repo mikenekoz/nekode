@@ -127,14 +127,14 @@ impl TabVim {
 
 impl EditorState {
     /// 现在是哪个模式；没开 vim 时没有。
-    pub fn vim_mode(&self, pane: usize) -> Option<VimMode> {
+    pub fn vim_mode(&self) -> Option<VimMode> {
         if !self.config.vim_mode {
             return None;
         }
         if self.vim.insert.is_some() {
             return Some(VimMode::Insert);
         }
-        let tab = self.pane(pane).and_then(|pane| pane.active_tab());
+        let tab = self.pane.active_tab();
         let selection = tab.and_then(|tab| tab.buffer.selection());
         Some(match selection {
             Some(s) if s.granularity() == Granularity::Row => VimMode::Visual(VisualKind::Line),
@@ -146,21 +146,21 @@ impl EditorState {
     }
 
     /// 这次编辑会碰到哪几行。
-    pub fn rows_touched(&self, pane: usize, edit: &Edit) -> Option<RangeInclusive<usize>> {
-        self.pane(pane)?.active_tab()?.rows_touched(edit)
+    pub fn rows_touched(&self, edit: &Edit) -> Option<RangeInclusive<usize>> {
+        self.pane.active_tab()?.rows_touched(edit)
     }
 
     /// 每次操作之前。
     pub(super) fn before_vim(&mut self) {
         let tab_size = self.config.vim_mode.then_some(self.config.tab_size);
-        for tab in self.panes.iter_mut().filter_map(|p| p.active_tab_mut()) {
+        if let Some(tab) = self.pane.active_tab_mut() {
             tab.vim.tab_size = tab_size;
         }
         if tab_size.is_none() {
             return;
         }
         let on_char = self.vim.insert.is_none();
-        for tab in self.panes.iter_mut().filter_map(|p| p.active_tab_mut()) {
+        if let Some(tab) = self.pane.active_tab_mut() {
             tab.vim.on_char = on_char;
             tab.vim.failed = false;
             tab.vim.typed_over = false;
@@ -185,43 +185,38 @@ impl EditorState {
         }
         let vim = self.config.vim_mode;
         let on_char = vim && self.vim.insert.is_none();
-        for pane in &mut self.panes {
-            pane.search_bar.lingers &= vim;
-            if let Some(tab) = pane.active_tab_mut() {
-                self.vim.failed |= tab.vim.failed;
-                tab.vim.on_char = on_char;
-                if on_char {
-                    tab.put_carets_on_chars();
-                }
+        self.pane.search_bar.lingers &= vim;
+        if let Some(tab) = self.pane.active_tab_mut() {
+            self.vim.failed |= tab.vim.failed;
+            tab.vim.on_char = on_char;
+            if on_char {
+                tab.put_carets_on_chars();
             }
         }
     }
 
-    pub(super) fn run_vim(&mut self, pane: usize, command: VimCommand) -> (bool, Vec<Effect>) {
+    pub(super) fn run_vim(&mut self, command: VimCommand) -> (bool, Vec<Effect>) {
         let changed = match command {
-            VimCommand::Insert { at, count } => self.start_insert(pane, at, count),
-            VimCommand::Escape => return (self.leave_vim_mode(pane), Vec::new()),
+            VimCommand::Insert { at, count } => self.start_insert(at, count),
+            VimCommand::Escape => return (self.leave_vim_mode(), Vec::new()),
             VimCommand::Put {
                 register: '+' | '*',
                 ..
             } => {
                 let put = Some(command);
-                return (false, vec![Effect::RequestClipboardText { pane, put }]);
+                return (false, vec![Effect::RequestClipboardText { put }]);
             }
             VimCommand::Put { register, .. } => {
                 let clip = self.vim.registers.get(register).cloned();
-                clip.is_some_and(|clip| self.put(pane, command, &clip))
+                clip.is_some_and(|clip| self.put(command, &clip))
             }
-            VimCommand::Repeat { count } => return self.repeat(pane, count),
-            VimCommand::Undo { count } => self.travel(pane, count, false),
-            VimCommand::Redo { count } => self.travel(pane, count, true),
-            VimCommand::StartSearch { forward } => {
-                let pane = self.panes.get_mut(pane);
-                pane.is_some_and(|pane| pane.start_search(forward))
-            }
+            VimCommand::Repeat { count } => return self.repeat(count),
+            VimCommand::Undo { count } => self.travel(count, false),
+            VimCommand::Redo { count } => self.travel(count, true),
+            VimCommand::StartSearch { forward } => self.pane.start_search(forward),
             command => {
                 let tab_size = self.config.tab_size;
-                let Some(tab) = self.active_tab_mut(pane) else {
+                let Some(tab) = self.pane.active_tab_mut() else {
                     return (false, Vec::new());
                 };
                 tab.history.begin_group();
@@ -255,18 +250,13 @@ impl EditorState {
     }
 
     /// 贴上从系统剪贴板里读到的内容。
-    pub(super) fn put_text(
-        &mut self,
-        pane: usize,
-        text: &str,
-        put: VimCommand,
-    ) -> (bool, Vec<Effect>) {
+    pub(super) fn put_text(&mut self, text: &str, put: VimCommand) -> (bool, Vec<Effect>) {
         let clip = Clip::from_text(text);
         self.vim.registers.set('+', clip.clone());
-        (self.put(pane, put, &clip), Vec::new())
+        (self.put(put, &clip), Vec::new())
     }
 
-    fn put(&mut self, pane: usize, command: VimCommand, clip: &Clip) -> bool {
+    fn put(&mut self, command: VimCommand, clip: &Clip) -> bool {
         let VimCommand::Put {
             before,
             count,
@@ -282,7 +272,7 @@ impl EditorState {
             false => clip.clone(),
         };
         let tab_size = self.config.tab_size;
-        let tab = self.active_tab_mut(pane);
+        let tab = self.pane.active_tab_mut();
         let len = clip.text().chars().count();
         let Some(tab) = tab.filter(|_| len > 0) else {
             return false;
@@ -302,13 +292,13 @@ impl EditorState {
         true
     }
 
-    pub(super) fn run_edit(&mut self, pane: usize, wanted: Edit) -> (bool, Vec<Effect>) {
+    pub(super) fn run_edit(&mut self, wanted: Edit) -> (bool, Vec<Effect>) {
         let nothing = (false, Vec::new());
         let config = self.config.clone();
-        let Some(edit) = self.located_edit(pane, wanted) else {
+        let Some(edit) = self.located_edit(wanted) else {
             return nothing;
         };
-        let Some(tab) = self.active_tab_mut(pane) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return nothing;
         };
         // `.` 重复 `dn` 时要重新找下一处，不是再去同一个地方。
@@ -352,7 +342,7 @@ impl EditorState {
         (true, effects)
     }
 
-    fn repeat(&mut self, pane: usize, count: Option<usize>) -> (bool, Vec<Effect>) {
+    fn repeat(&mut self, count: Option<usize>) -> (bool, Vec<Effect>) {
         let Some(last) = self.vim.last_change.take() else {
             return (false, Vec::new());
         };
@@ -362,8 +352,8 @@ impl EditorState {
             (command, _) => command,
         };
         let done = match command.clone() {
-            Command::Edit(edit) => self.run_edit(pane, edit),
-            Command::Vim(command) => self.run_vim(pane, command),
+            Command::Edit(edit) => self.run_edit(edit),
+            Command::Vim(command) => self.run_vim(command),
             _ => (false, Vec::new()),
         };
         if let Some(session) = &self.vim.insert {
@@ -383,14 +373,9 @@ impl EditorState {
     }
 
     /// `:10d` 这样的：先到那一行，再执行。复制不挪动光标。
-    pub(super) fn run_on_row(
-        &mut self,
-        pane: usize,
-        row: usize,
-        command: Command,
-    ) -> (bool, Vec<Effect>) {
+    pub(super) fn run_on_row(&mut self, row: usize, command: Command) -> (bool, Vec<Effect>) {
         let last_change = self.vim.last_change.take();
-        let Some(tab) = self.active_tab_mut(pane) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return (false, Vec::new());
         };
         let before = (tab.cursors(), tab.viewport.top());
@@ -407,11 +392,11 @@ impl EditorState {
             _ => None,
         };
         let done = match command {
-            Command::Edit(edit) => self.run_edit(pane, edit),
-            Command::Vim(command) => self.run_vim(pane, command),
+            Command::Edit(edit) => self.run_edit(edit),
+            Command::Vim(command) => self.run_vim(command),
             _ => (false, Vec::new()),
         };
-        if let Some(tab) = self.active_tab_mut(pane) {
+        if let Some(tab) = self.pane.active_tab_mut() {
             if stays {
                 tab.set_cursors(before.0);
                 tab.viewport.scroll_to(before.1);
@@ -432,7 +417,7 @@ impl EditorState {
     /// `:put`：不管原来是不是整行，都贴成整行。
     pub(super) fn put_rows(
         &mut self,
-        pane: usize,
+
         row: usize,
         register: char,
         before: bool,
@@ -444,15 +429,15 @@ impl EditorState {
             after: false,
             by_row: true,
         };
-        if let Some(tab) = self.active_tab_mut(pane) {
+        if let Some(tab) = self.pane.active_tab_mut() {
             tab.set_cursors(vec![Cursor::at((row, 0))]);
         }
-        self.run_vim(pane, put)
+        self.run_vim(put)
     }
 
-    fn travel(&mut self, pane: usize, count: usize, redo: bool) -> bool {
+    fn travel(&mut self, count: usize, redo: bool) -> bool {
         let tab_size = self.config.tab_size;
-        let Some(tab) = self.active_tab_mut(pane) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return false;
         };
         let mut moved = false;
@@ -470,9 +455,9 @@ impl EditorState {
         moved
     }
 
-    fn start_insert(&mut self, pane: usize, at: InsertAt, count: usize) -> bool {
+    fn start_insert(&mut self, at: InsertAt, count: usize) -> bool {
         let config = self.config.clone();
-        let Some(tab) = self.active_tab_mut(pane) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return false;
         };
         tab.history.begin_group();
@@ -485,12 +470,8 @@ impl EditorState {
         true
     }
 
-    fn active_tab_mut(&mut self, pane: usize) -> Option<&mut EditorTabState> {
-        self.panes.get_mut(pane)?.active_tab_mut()
-    }
-
     fn tab_mut(&mut self, id: TabId) -> Option<&mut EditorTabState> {
-        let mut tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let mut tabs = self.pane.tabs.iter_mut();
         tabs.find(|tab| tab.id == id)
     }
 
@@ -499,8 +480,8 @@ impl EditorState {
         let Some(mut session) = self.vim.insert.take() else {
             return;
         };
-        let active = self.panes.iter_mut().filter_map(|p| p.active_tab_mut());
-        let Some(tab) = active.into_iter().find(|tab| tab.id == session.tab) else {
+        let active = self.pane.active_tab_mut();
+        let Some(tab) = active.filter(|tab| tab.id == session.tab) else {
             self.vim.insert = Some(session);
             self.leave_insert(false);
             return;
@@ -572,11 +553,11 @@ impl EditorState {
     }
 
     /// `Esc`：插入模式和可视模式回到普通模式，普通模式收起多出来的光标。
-    fn leave_vim_mode(&mut self, pane: usize) -> bool {
+    fn leave_vim_mode(&mut self) -> bool {
         if self.vim.insert.is_some() {
             return self.leave_insert(true);
         }
-        let Some(tab) = self.active_tab_mut(pane) else {
+        let Some(tab) = self.pane.active_tab_mut() else {
             return false;
         };
         if tab.buffer.selection().is_some() || tab.has_any_selection() {
@@ -590,12 +571,12 @@ impl EditorState {
     }
 
     /// 要看搜索结果的移动，先查出去哪里；没有结果时没有。
-    pub(super) fn located(&mut self, pane: usize, motion: Motion, count: usize) -> Option<Motion> {
+    pub(super) fn located(&mut self, motion: Motion, count: usize) -> Option<Motion> {
         if !matches!(motion, Motion::Search { .. } | Motion::WordAtCaret { .. }) {
             return Some(motion);
         }
-        let found = self.panes.get_mut(pane)?.search_motion(motion, count);
-        if let (None, Some(tab)) = (found, self.active_tab_mut(pane)) {
+        let found = self.pane.search_motion(motion, count);
+        if let (None, Some(tab)) = (found, self.pane.active_tab_mut()) {
             tab.vim.failed = true;
         }
         found

@@ -10,8 +10,7 @@ use std::ops::RangeInclusive;
 
 impl super::Store {
     pub(super) fn vim_mode(&self) -> Option<VimMode> {
-        let pane = self.state.ui.editor_layout.active_pane;
-        self.state.editor.vim_mode(pane)
+        self.state.editor.vim_mode()
     }
 
     pub(super) fn reduce_vim(&mut self, command: VimCommand) -> DispatchResult {
@@ -54,15 +53,14 @@ impl super::Store {
     pub(super) fn move_far(&mut self, command: Command) -> DispatchResult {
         let here = self.here();
         let mut result = self.reduce_editor_command(command.clone());
-        let pane = self.state.ui.editor_layout.active_pane;
         let searches = match command {
             Command::Move(motion, _) | Command::Select(motion, _) => {
                 matches!(motion, Motion::Search { .. } | Motion::WordAtCaret { .. })
             }
             _ => true,
         };
-        let bar = self.state.editor.pane(pane).map(|pane| &pane.search_bar);
-        if let Some(bar) = bar.filter(|bar| searches && bar.matches.is_empty()) {
+        let bar = &self.state.editor.pane.search_bar;
+        if searches && bar.matches.is_empty() {
             let message = match (&bar.last_error, bar.query.pattern.as_str()) {
                 (Some(error), _) => error.clone(),
                 (None, "") => "Nothing was searched for yet".to_string(),
@@ -78,8 +76,7 @@ impl super::Store {
 
     /// `=`：交给语言服务器排版碰到的几行。
     pub(super) fn format_touched(&mut self, edit: Edit) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
-        let Some(rows) = self.state.editor.rows_touched(pane, &edit) else {
+        let Some(rows) = self.state.editor.rows_touched(&edit) else {
             return DispatchResult::changed(false);
         };
         let mut result = self.format_rows(rows);
@@ -115,11 +112,10 @@ impl super::Store {
 
     /// `Esc` 在 vim 模式里：先退回普通模式，没有可退的了，再不标出搜索结果。
     pub(super) fn escape_vim(&mut self) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
         let left = self
             .state
             .editor
-            .apply_command(pane, Command::Vim(VimCommand::Escape));
+            .apply_command(Command::Vim(VimCommand::Escape));
         if left.0 {
             return left.into();
         }
@@ -132,10 +128,10 @@ impl super::Store {
             return self
                 .state
                 .editor
-                .apply_command(pane, Command::CloseChanges)
+                .apply_command(Command::CloseChanges)
                 .into();
         }
-        let action = EditorAction::StopHighlighting { pane };
+        let action = EditorAction::StopHighlighting;
         self.state.editor.dispatch_action(action).into()
     }
 }

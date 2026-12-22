@@ -659,9 +659,9 @@ impl Workbench {
         let editor = &self.store.state().editor;
         let tab_size = editor.config.tab_size;
         let open_tab = editor
-            .panes
+            .pane
+            .tabs
             .iter()
-            .flat_map(|pane| &pane.tabs)
             .find(|tab| tab.path.as_deref() == Some(target.path.as_path()));
         let (first, lines) = self.preview.lines_around(
             &target.path,

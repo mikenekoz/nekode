@@ -50,11 +50,6 @@ pub enum OverlayKind {
     Notes,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct EditorLayoutState {
-    pub active_pane: usize,
-}
-
 #[derive(Debug, Clone)]
 pub enum InputDialogKind {
     NewFile {
@@ -159,7 +154,6 @@ impl FoundPlace {
 
 #[derive(Debug, Clone)]
 pub struct PendingEditorNavigation {
-    pub pane: usize,
     pub path: PathBuf,
     pub target: EditorTarget,
 }
@@ -169,7 +163,6 @@ pub struct PendingEditorNavigation {
 pub enum PendingAction {
     /// 关掉标签页，没保存的修改一并丢掉。
     CloseTabs {
-        pane: usize,
         tab_ids: Vec<TabId>,
     },
     /// 保存标签页，全部写完后接着做 `then`。
@@ -237,15 +230,14 @@ pub struct Notice {
 /// 弹窗是替哪个文件向语言服务器要的；结果回来时据此判断是否还适用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PopupRequest {
-    pub pane: usize,
     pub path: PathBuf,
     pub version: u64,
 }
 
 impl PopupRequest {
-    /// 那个文件，前提是它还在原来的窗格里显示着。
+    /// 那个文件，前提是它还显示着。
     pub fn tab<'a>(&self, editor: &'a EditorState) -> Option<&'a EditorTabState> {
-        let tab = editor.pane(self.pane)?.active_tab()?;
+        let tab = editor.pane.active_tab()?;
         (tab.path.as_ref() == Some(&self.path)).then_some(tab)
     }
 }
@@ -376,9 +368,9 @@ impl SignatureHelpPopupState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextMenuRequest {
     Explorer { tree_row: Option<usize> },
-    Tab { pane: usize, tab: TabId },
-    TabBar { pane: usize },
-    EditorArea { pane: usize },
+    Tab { tab: TabId },
+    TabBar,
+    EditorArea,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,7 +471,6 @@ pub struct UiState {
     pub sidebar_width: Option<u16>,
     pub overlay: OverlayState,
     pub focus: FocusTarget,
-    pub editor_layout: EditorLayoutState,
     pub command_line: CommandLineState,
     /// 命令行里执行过的，从旧到新。
     pub command_history: Vec<String>,
@@ -507,7 +498,6 @@ impl Default for UiState {
             sidebar_width: None,
             overlay: OverlayState::default(),
             focus: FocusTarget::Editor,
-            editor_layout: EditorLayoutState::default(),
             command_line: CommandLineState::default(),
             command_history: Vec::new(),
             last_ex_line: None,
@@ -579,14 +569,12 @@ impl AppState {
 
     /// 当前标签页；没打开文件时没有。
     pub fn active_tab(&self) -> Option<&EditorTabState> {
-        self.editor
-            .pane(self.ui.editor_layout.active_pane)?
-            .active_tab()
+        self.editor.pane.active_tab()
     }
 
     /// 把 `from` 改名成 `to`，会顶掉哪个还没保存的标签页。
     pub fn unsaved_in_the_way(&self, from: &Path, to: &Path) -> Option<&Path> {
-        let tabs = || self.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let tabs = || self.editor.pane.tabs.iter();
         let moved = |tab: &EditorTabState| renamed_path(tab.path.as_deref()?, from, to);
         let taken: Vec<PathBuf> = tabs().filter_map(moved).collect();
         let mut unsaved = tabs().filter(|tab| tab.dirty && moved(tab).is_none());

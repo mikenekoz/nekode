@@ -34,8 +34,8 @@ impl super::Store {
 
     pub(super) fn run_pending(&mut self, pending: PendingAction) -> DispatchResult {
         let effect = match pending {
-            PendingAction::CloseTabs { pane, tab_ids } => {
-                return self.dispatch(Action::Editor(EditorAction::CloseTabs { pane, tab_ids }));
+            PendingAction::CloseTabs { tab_ids } => {
+                return self.dispatch(Action::Editor(EditorAction::CloseTabs { tab_ids }));
             }
             PendingAction::SaveTabs {
                 tab_ids,

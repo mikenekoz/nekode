@@ -11,38 +11,30 @@ use std::path::PathBuf;
 fn editor_with_an_edit() -> (EditorState, Revision) {
     let mut editor = EditorState::new(EditorConfig::default());
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("test.txt"),
         content: "hello".to_string(),
     });
-    let _ = editor.apply_command(0, Command::InsertChar('x'));
-    let tab = editor.pane(0).unwrap().active_tab().unwrap();
+    let _ = editor.apply_command(Command::InsertChar('x'));
+    let tab = editor.pane.active_tab().unwrap();
     let revision = tab.history.revision();
     (editor, revision)
 }
 
 fn is_dirty_after_saving(editor: &mut EditorState, revision: Revision) -> bool {
     let _ = editor.dispatch_action(EditorAction::Saved {
-        pane: 0,
         path: PathBuf::from("test.txt"),
         success: true,
         revision,
     });
-    editor.pane(0).unwrap().active_tab().unwrap().dirty
+    editor.pane.active_tab().unwrap().dirty
 }
 
 #[test]
 fn edits_made_while_saving_stay_unsaved() {
     let (mut editor, written) = editor_with_an_edit();
-    let _ = editor.apply_command(0, Command::InsertChar('y'));
+    let _ = editor.apply_command(Command::InsertChar('y'));
     assert!(is_dirty_after_saving(&mut editor, written));
-    let latest = editor
-        .pane(0)
-        .unwrap()
-        .active_tab()
-        .unwrap()
-        .history
-        .revision();
+    let latest = editor.pane.active_tab().unwrap().history.revision();
     assert!(!is_dirty_after_saving(&mut editor, latest));
 }
 
@@ -50,8 +42,8 @@ fn edits_made_while_saving_stay_unsaved() {
 #[test]
 fn returning_to_the_written_content_while_saving_counts_as_saved() {
     let (mut editor, written) = editor_with_an_edit();
-    let _ = editor.apply_command(0, Command::Undo);
-    let _ = editor.apply_command(0, Command::Redo);
+    let _ = editor.apply_command(Command::Undo);
+    let _ = editor.apply_command(Command::Redo);
     assert!(!is_dirty_after_saving(&mut editor, written));
 }
 
@@ -62,25 +54,18 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
     let path = PathBuf::from("test.txt");
 
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "base".to_string(),
     });
 
-    let (changed, _) = editor.apply_command(0, Command::InsertChar('x'));
+    let (changed, _) = editor.apply_command(Command::InsertChar('x'));
     assert!(changed);
 
-    let before = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists")
-        .buffer
-        .text();
+    let before = editor.pane.active_tab().expect("tab exists").buffer.text();
 
     let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
         content: "disk-external".to_string(),
         request: ReloadRequest {
-            pane: 0,
             path: path.clone(),
             cause: ReloadCause::ExternalSync,
             request_id: 1,
@@ -89,10 +74,7 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
     assert!(changed);
     assert!(effects.is_empty());
 
-    let tab_after_external = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
+    let tab_after_external = editor.pane.active_tab().expect("tab exists");
     assert!(tab_after_external.dirty);
     assert_eq!(tab_after_external.buffer.text(), before);
     // 磁盘上的已经不一样了，存盘之前要问。
@@ -102,7 +84,6 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
     let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
         content: "disk-manual".to_string(),
         request: ReloadRequest {
-            pane: 0,
             path,
             cause: ReloadCause::ManualCommand,
             request_id: 2,
@@ -111,10 +92,7 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
     assert!(changed);
     assert!(effects.is_empty());
 
-    let tab_after_manual = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
+    let tab_after_manual = editor.pane.active_tab().expect("tab exists");
     assert!(!tab_after_manual.dirty);
     assert_eq!(tab_after_manual.buffer.text(), "disk-manual");
 }
@@ -128,7 +106,6 @@ fn a_file_that_cannot_be_reloaded_is_marked() {
     ] {
         let mut editor = EditorState::new(EditorConfig::default());
         let _ = editor.dispatch_action(EditorAction::OpenFile {
-            pane: 0,
             path: path.clone(),
             content: "base".to_string(),
         });
@@ -141,7 +118,7 @@ fn a_file_that_cannot_be_reloaded_is_marked() {
             request: request.clone(),
             is_missing,
         });
-        let tab = editor.pane(0).and_then(|pane| pane.active_tab()).unwrap();
+        let tab = editor.pane.active_tab().unwrap();
         assert_eq!(tab.disk_state, expected);
         assert_eq!(tab.buffer.text(), "base");
     }
@@ -152,7 +129,6 @@ fn only_a_newer_reload_is_applied() {
     let mut editor = EditorState::new(EditorConfig::default());
     let path = PathBuf::from("test.txt");
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "base".to_string(),
     });
@@ -160,14 +136,13 @@ fn only_a_newer_reload_is_applied() {
         let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
             content: content.to_string(),
             request: ReloadRequest {
-                pane: 0,
                 path: path.clone(),
                 cause: ReloadCause::ExternalSync,
                 request_id,
             },
         });
         assert!(effects.is_empty());
-        let tab = editor.pane(0).and_then(|pane| pane.active_tab()).unwrap();
+        let tab = editor.pane.active_tab().unwrap();
         (changed, tab.buffer.text(), tab.edit_version)
     };
     let (changed, text, version) = reload(2, "newest");
@@ -183,18 +158,17 @@ fn external_change_reloads_a_clean_tab_but_marks_a_dirty_one_as_conflict() {
         let mut editor = EditorState::new(EditorConfig::default());
         let path = PathBuf::from("shared.txt");
         let _ = editor.dispatch_action(EditorAction::OpenFile {
-            pane: 0,
             path: path.clone(),
             content: "text".to_string(),
         });
         if dirty {
-            let _ = editor.apply_command(0, Command::InsertChar('x'));
+            let _ = editor.apply_command(Command::InsertChar('x'));
         }
 
         let (_, effects) =
             editor.dispatch_action(EditorAction::FileExternallyModified { path: path.clone() });
 
-        let disk_state = &editor.pane(0).unwrap().active_tab().unwrap().disk_state;
+        let disk_state = &editor.pane.active_tab().unwrap().disk_state;
         if dirty {
             assert!(effects.is_empty());
             assert!(matches!(disk_state, DiskState::ConflictExternalModified));
@@ -220,7 +194,6 @@ fn test_file_externally_modified_with_path_representation_mismatch_is_supported(
     let config = EditorConfig::default();
     let mut editor = EditorState::new(config);
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: symlink_path,
         content: "seed".to_string(),
     });
@@ -234,16 +207,12 @@ fn test_file_externally_modified_with_path_representation_mismatch_is_supported(
         changed,
         "canonical and symlink forms should be treated as same file"
     );
-    let request = match effects.as_slice() {
-        [Effect::ReloadFile(request)] => request,
-        other => panic!("expected one ReloadFile effect, got {other:?}"),
-    };
-    assert_eq!(request.pane, 0);
+    assert!(
+        matches!(effects.as_slice(), [Effect::ReloadFile(_)]),
+        "{effects:?}"
+    );
 
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("active tab");
+    let tab = editor.pane.active_tab().expect("active tab");
     assert!(matches!(tab.disk_state, DiskState::InSync));
 }
 
@@ -257,34 +226,28 @@ fn test_close_tabs_by_id_removes_requested_tabs() {
     let path_c = PathBuf::from("c.txt");
 
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: path_a,
         content: "a".to_string(),
     });
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: path_b,
         content: "b".to_string(),
     });
     let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: path_c,
         content: "c".to_string(),
     });
 
-    let pane = editor.pane(0).expect("pane exists");
+    let pane = &editor.pane;
     assert_eq!(pane.tabs.len(), 3);
     let close_ids = vec![pane.tabs[0].id, pane.tabs[2].id];
 
-    let (changed, effects) = editor.dispatch_action(EditorAction::CloseTabs {
-        pane: 0,
-        tab_ids: close_ids,
-    });
+    let (changed, effects) = editor.dispatch_action(EditorAction::CloseTabs { tab_ids: close_ids });
 
     assert!(changed);
     assert!(effects.is_empty());
 
-    let pane = editor.pane(0).expect("pane exists");
+    let pane = &editor.pane;
     assert_eq!(pane.tabs.len(), 1);
     assert_eq!(pane.tabs[0].title, "b.txt");
 }
@@ -296,28 +259,18 @@ fn test_scroll_horizontal_updates_offset_and_disables_follow_cursor() {
     let path = PathBuf::from("wide.txt");
     let content = format!("{}\n", "x".repeat(200));
 
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    let _ = editor.dispatch_action(EditorAction::OpenFile { path, content });
     let _ = editor.dispatch_action(EditorAction::SetViewportSize {
-        pane: 0,
         width: 20,
         height: 5,
     });
 
-    let (changed, effects) = editor.dispatch_action(EditorAction::ScrollHorizontal {
-        pane: 0,
-        delta_columns: 12,
-    });
+    let (changed, effects) =
+        editor.dispatch_action(EditorAction::ScrollHorizontal { delta_columns: 12 });
     assert!(changed);
     assert!(effects.is_empty());
 
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("active tab");
+    let tab = editor.pane.active_tab().expect("active tab");
     assert_eq!(tab.viewport.horiz_offset, 12);
     assert!(!tab.viewport.follow_cursor);
 }
@@ -329,35 +282,22 @@ fn test_scroll_horizontal_clamps_to_zero_and_visible_max_width() {
     let path = PathBuf::from("wide.txt");
     let content = format!("{}\n", "x".repeat(200));
 
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    let _ = editor.dispatch_action(EditorAction::OpenFile { path, content });
     let _ = editor.dispatch_action(EditorAction::SetViewportSize {
-        pane: 0,
         width: 20,
         height: 5,
     });
 
     let _ = editor.dispatch_action(EditorAction::ScrollHorizontal {
-        pane: 0,
         delta_columns: 10_000,
     });
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("active tab");
+    let tab = editor.pane.active_tab().expect("active tab");
     assert_eq!(tab.viewport.horiz_offset, 180);
 
     let _ = editor.dispatch_action(EditorAction::ScrollHorizontal {
-        pane: 0,
         delta_columns: -10_000,
     });
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("active tab");
+    let tab = editor.pane.active_tab().expect("active tab");
     assert_eq!(tab.viewport.horiz_offset, 0);
 }
 
@@ -368,28 +308,19 @@ fn test_scroll_vertical_allows_scrolling_beyond_last_visible_line() {
     let path = PathBuf::from("many.txt");
     let content = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
 
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    let _ = editor.dispatch_action(EditorAction::OpenFile { path, content });
     let _ = editor.dispatch_action(EditorAction::SetViewportSize {
-        pane: 0,
         width: 80,
         height: 30,
     });
 
     let (changed, effects) = editor.dispatch_action(EditorAction::Scroll {
-        pane: 0,
         delta_lines: 10_000,
     });
     assert!(changed);
     assert!(effects.is_empty());
 
-    let tab = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("active tab");
+    let tab = editor.pane.active_tab().expect("active tab");
     assert_eq!(
         tab.viewport.line_offset,
         tab.buffer.len_lines().saturating_sub(1)

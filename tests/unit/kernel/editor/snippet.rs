@@ -77,7 +77,7 @@ fn inserted(source: &str) -> EditorTabState {
 }
 
 fn press(tab: &mut EditorTabState, command: Command) {
-    tab.apply_command(command, 0, &EditorConfig::default());
+    tab.apply_command(command, &EditorConfig::default());
 }
 
 fn selected(tab: &EditorTabState) -> String {

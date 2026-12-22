@@ -87,7 +87,7 @@ fn mouse_with_modifiers(
 fn search_bar_button_pos(workbench: &Workbench, button: SearchBarHitResult) -> Option<(u16, u16)> {
     let state = workbench.store.state();
     let area = workbench.frame_layout.editor_area?;
-    let pane = state.editor.pane(0)?;
+    let pane = &state.editor.pane;
     let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
     let search = layout.search_area?;
     for col in search.x..search.right() {
@@ -110,12 +110,10 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
 
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: open_path.clone(),
         content: "fn open() {}\n".to_string(),
     });
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: close_path.clone(),
         content: "fn close() {}\n".to_string(),
     });
@@ -128,17 +126,14 @@ fn test_file_watcher_tracks_workspace_and_syncs_open_files() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| {
-            pane.tabs
-                .iter()
-                .find(|tab| tab.path.as_ref() == Some(&close_path))
-                .map(|tab| tab.id)
-        })
+        .pane
+        .tabs
+        .iter()
+        .find(|tab| tab.path.as_ref() == Some(&close_path))
+        .map(|tab| tab.id)
         .expect("close tab id");
 
     workbench.dispatch_editor(EditorAction::CloseTabs {
-        pane: 0,
         tab_ids: vec![close_tab_id],
     });
 
@@ -338,7 +333,6 @@ fn test_drag_tab_renders_ghost_label_near_cursor() {
 
     let path = dir.path().join("ghost_drag.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "fn main() {}\n".to_string(),
     });
@@ -349,20 +343,18 @@ fn test_drag_tab_renders_ghost_label_near_cursor() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|p| {
-            p.tabs
-                .iter()
-                .find(|t| t.path.as_ref() == Some(&path))
-                .map(|t| t.id)
-        })
+        .pane
+        .tabs
+        .iter()
+        .find(|t| t.path.as_ref() == Some(&path))
+        .map(|t| t.id)
         .expect("tab id");
 
     let tab_node = workbench
         .ui_tree
         .nodes()
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::Tab { pane: 0, tab_id: id } if id == tab_id.raw()))
+        .find(|n| matches!(n.kind, NodeKind::Tab { tab_id: id } if id == tab_id.raw()))
         .expect("tab node");
 
     let start_x = tab_node.rect.x.saturating_add(1);
@@ -738,7 +730,6 @@ fn test_explorer_highlights_active_open_file_when_another_row_is_selected() {
     let mut workbench = Workbench::new(&root, runtime).unwrap();
 
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: active_path.clone(),
         content: "fn active() {}\n".to_string(),
     });
@@ -815,8 +806,8 @@ fn test_open_file_and_save_runs_async_runtime() {
         w.store
             .state()
             .editor
-            .pane(0)
-            .and_then(|p| p.active_tab())
+            .pane
+            .active_tab()
             .and_then(|t| t.path.as_ref())
             .is_some_and(|p| p == &file_path)
     });
@@ -836,7 +827,7 @@ fn test_open_file_and_save_runs_async_runtime() {
     let _ = workbench.handle_input(&InputEvent::Key(save));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        let Some(tab) = w.store.state().editor.pane(0).and_then(|p| p.active_tab()) else {
+        let Some(tab) = w.store.state().editor.pane.active_tab() else {
             return false;
         };
         !tab.dirty
@@ -859,8 +850,8 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
         w.store
             .state()
             .editor
-            .pane(0)
-            .and_then(|p| p.active_tab())
+            .pane
+            .active_tab()
             .and_then(|t| t.path.as_ref())
             .is_some_and(|p| p == &file_path)
     });
@@ -894,8 +885,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
             .store
             .state()
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .search_bar
             .current_match_index,
         Some(0)
@@ -909,8 +899,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
             .store
             .state()
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .search_bar
             .current_match_index,
         Some(1)
@@ -924,8 +913,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
             .store
             .state()
             .editor
-            .pane(0)
-            .unwrap()
+            .pane
             .search_bar
             .current_match_index,
         Some(0)
@@ -937,16 +925,7 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
         row,
     ));
     assert_eq!(close_result, EventResult::Consumed);
-    assert!(
-        !workbench
-            .store
-            .state()
-            .editor
-            .pane(0)
-            .unwrap()
-            .search_bar
-            .visible
-    );
+    assert!(!workbench.store.state().editor.pane.search_bar.visible);
 }
 
 #[test]
@@ -1192,8 +1171,8 @@ fn a_failed_save_tells_the_user_and_keeps_the_tab_dirty() {
         w.store
             .state()
             .editor
-            .pane(0)
-            .and_then(|p| p.active_tab())
+            .pane
+            .active_tab()
             .and_then(|t| t.path.as_ref())
             .is_some_and(|p| p == &file_path)
     });
@@ -1222,8 +1201,8 @@ fn a_failed_save_tells_the_user_and_keeps_the_tab_dirty() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|p| p.active_tab())
+        .pane
+        .active_tab()
         .expect("tab exists");
     assert!(tab.dirty);
 }
@@ -1236,14 +1215,12 @@ fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
 
     let path = dir.path().join("race.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "base".to_string(),
     });
 
     workbench.handle_message(AppMessage::FileReloaded {
         request: ReloadRequest {
-            pane: 0,
             path: path.clone(),
             cause: ReloadCause::ExternalSync,
             request_id: 2,
@@ -1252,7 +1229,6 @@ fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
     });
     workbench.handle_message(AppMessage::FileReloaded {
         request: ReloadRequest {
-            pane: 0,
             path: path.clone(),
             cause: ReloadCause::ExternalSync,
             request_id: 1,
@@ -1264,12 +1240,10 @@ fn test_out_of_order_file_reloaded_messages_keep_latest_content() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| {
-            pane.tabs
-                .iter()
-                .find(|tab| tab.path.as_ref() == Some(&path))
-        })
+        .pane
+        .tabs
+        .iter()
+        .find(|tab| tab.path.as_ref() == Some(&path))
         .expect("tab exists");
 
     assert_eq!(
@@ -1295,7 +1269,7 @@ fn test_context_menu_visible_mouse_events_do_not_steal_focus() {
     let menu_y = editor_area.y.saturating_add(1);
 
     workbench.dispatch_kernel(KernelAction::ContextMenuOpen {
-        request: crate::kernel::state::ContextMenuRequest::EditorArea { pane: 0 },
+        request: crate::kernel::state::ContextMenuRequest::EditorArea,
         x: menu_x,
         y: menu_y,
     });
@@ -1333,7 +1307,6 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
     let path = dir.path().join("main.rs");
     let line = "let content = content + 1;\n";
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: line.to_string(),
     });
@@ -1343,7 +1316,7 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
     let (click_x, click_y) = {
         let state = workbench.store.state();
         let area = workbench.frame_layout.editor_area.expect("editor area");
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = crate::views::compute_editor_pane_layout(area, pane, &state.editor.config);
         let token_col = line.find("content").expect("content token") as u16;
         (
@@ -1371,8 +1344,8 @@ fn test_editor_right_click_selects_word_under_cursor_for_context_actions() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     let selection = tab
         .buffer
@@ -1394,7 +1367,6 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
     let path = dir.path().join("main.rs");
     let line = "fn to_ratatui_style(s: Style) -> RStyle {\n";
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: line.to_string(),
     });
@@ -1404,7 +1376,7 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
     let (drag_start_x, drag_end_x, right_click_x, click_y) = {
         let state = workbench.store.state();
         let area = workbench.frame_layout.editor_area.expect("editor area");
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = crate::views::compute_editor_pane_layout(area, pane, &state.editor.config);
 
         let start_col = line.find("to_ratatui_style").expect("start token") as u16;
@@ -1440,8 +1412,8 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
             .store
             .state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .expect("active tab");
         let selection = tab.buffer.selection().expect("selection after drag");
         assert!(
@@ -1467,8 +1439,8 @@ fn test_editor_right_click_inside_selection_keeps_existing_selection() {
             .store
             .state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .expect("active tab");
         tab.buffer
             .selection()
@@ -1491,18 +1463,14 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
     let content = (0..80)
         .map(|_| format!("{long_line}\n"))
         .collect::<String>();
-    workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    workbench.dispatch_editor(EditorAction::OpenFile { path, content });
 
     render_once(&mut workbench, 120, 40);
 
     let (start_x, start_y, overflow_drag_y, inside_drag_y, far_right_x) = {
         let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         (
             layout.content_area.x,
@@ -1528,8 +1496,8 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .map(|tab| tab.viewport.line_offset)
         .expect("active tab");
     assert!(
@@ -1552,8 +1520,8 @@ fn test_editor_drag_overflow_keeps_horizontal_follow_on_later_drag() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     assert!(
         tab.viewport.horiz_offset > 0,
@@ -1569,7 +1537,6 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
 
     let path = dir.path().join("todo.md");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "intro\n- [ ] finish refactor\n".to_string(),
     });
@@ -1579,7 +1546,7 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
     let (x, y) = {
         let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         (
             layout.content_area.x.saturating_add(2), // "[" in "• [ ] ..."
@@ -1594,8 +1561,8 @@ fn test_markdown_checkbox_click_toggles_task_marker() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .and_then(|tab| tab.buffer.line_slice(1))
         .expect("line 1");
     assert_eq!(
@@ -1612,18 +1579,14 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
 
     let path = dir.path().join("wide.rs");
     let content = format!("{}\n", "x".repeat(240));
-    workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    workbench.dispatch_editor(EditorAction::OpenFile { path, content });
 
     render_once(&mut workbench, 120, 40);
 
     let (x, y, line_before) = {
         let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         let line_before = pane.active_tab().expect("active tab").viewport.line_offset;
         (
@@ -1644,8 +1607,8 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     // 滚多远和 Tab 显示多宽无关。
     assert_eq!(tab.viewport.horiz_offset, 4);
@@ -1663,18 +1626,14 @@ fn test_editor_vertical_scrollbar_shows_only_on_right_edge_hover() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    workbench.dispatch_editor(EditorAction::OpenFile { path, content });
 
     render_once(&mut workbench, 120, 40);
 
     let (scrollbar, hover_y) = {
         let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         (
             layout.v_scrollbar_area.expect("vertical scrollbar area"),
@@ -1733,18 +1692,14 @@ fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
-        path,
-        content,
-    });
+    workbench.dispatch_editor(EditorAction::OpenFile { path, content });
 
     render_once(&mut workbench, 120, 40);
 
     let (thumb_x, down_y, drag_y) = {
         let area = workbench.frame_layout.editor_area.expect("editor area");
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).expect("pane");
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         let tab = pane.active_tab().expect("active tab");
         let metrics = vertical_scrollbar_metrics(
@@ -1781,8 +1736,8 @@ fn test_editor_vertical_scrollbar_drag_updates_line_offset_without_selection() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     assert!(tab.viewport.line_offset > 0);
     assert!(tab.buffer.selection().is_none());
@@ -1796,7 +1751,6 @@ fn test_lsp_definition_sets_transient_destination_highlight() {
 
     let path = dir.path().join("main.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "fn target() {}\nfn main() { target(); }\n".to_string(),
     });
@@ -1814,8 +1768,8 @@ fn test_lsp_definition_sets_transient_destination_highlight() {
         .store
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     let (row, _col) = tab.buffer.cursor();
 
@@ -1837,7 +1791,6 @@ fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
     let current_path = dir.path().join("current.rs");
     let target_path = dir.path().join("target.rs");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: current_path,
         content: "fn main() { helper(); }\n".to_string(),
     });
@@ -1857,7 +1810,6 @@ fn test_lsp_definition_highlight_is_deferred_until_target_file_opens() {
     assert_eq!(pending.row, 1);
 
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: target_path.clone(),
         content: "line0\nline1\n".to_string(),
     });
@@ -1891,7 +1843,6 @@ fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     let path = dir.path().join("align.txt");
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: content.to_string(),
     });
@@ -1903,7 +1854,7 @@ fn click_cursor_deltas(content: &str, clicks: u16) -> Vec<i32> {
     let (cax, cay) = {
         let area = workbench.frame_layout.editor_area.unwrap();
         let state = workbench.store.state();
-        let pane = state.editor.pane(0).unwrap();
+        let pane = &state.editor.pane;
         let layout = compute_editor_pane_layout(area, pane, &state.editor.config);
         (layout.content_area.x, layout.content_area.y)
     };
@@ -1970,7 +1921,6 @@ fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: content.to_string(),
     });
@@ -1978,7 +1928,7 @@ fn workbench_with_file(content: &str) -> (tempfile::TempDir, Workbench) {
 }
 
 fn active_text(workbench: &Workbench) -> String {
-    let pane = workbench.store.state().editor.pane(0).unwrap();
+    let pane = &workbench.store.state().editor.pane;
     pane.active_tab().unwrap().buffer.text()
 }
 
@@ -2153,7 +2103,6 @@ fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: dir.path().join("a.rs"),
         content: content.to_string(),
     });
@@ -2297,7 +2246,6 @@ fn opening_a_file_shows_problems_reported_earlier() {
         }],
     });
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: "two\n".to_string(),
     });
@@ -2311,7 +2259,6 @@ fn breadcrumbs_show_the_enclosing_symbols_and_jump_on_click() {
         "struct A;\nimpl A {\n    fn one() {}\n    fn two() {\n    }\n}\n",
     );
     workbench.dispatch_editor(EditorAction::GotoByteOffset {
-        pane: 0,
         byte_offset: "struct A;\nimpl A {\n    fn one() {}\n    fn two() {".len(),
     });
     let rows = screen(&mut workbench, 100, 20);
@@ -2331,7 +2278,6 @@ fn breadcrumbs_show_the_enclosing_symbols_and_jump_on_click() {
 fn workbench_with_tree() -> (ExplorerDrag, (u16, u16), (u16, u16)) {
     let mut app = ExplorerDrag::new(&[("src/a.txt", "a"), ("src/b.txt", "b")]);
     app.workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: app.root.join("src/a.txt"),
         content: "first\nsecond\n".to_string(),
     });
@@ -2526,16 +2472,12 @@ fn outline_and_breadcrumbs_follow_what_is_on_screen() {
     let (mut app, _, editor) = workbench_with_tree();
     let functions = (0..50).map(|i| format!("fn f{i}() {{\n    work();\n}}\n\n"));
     app.workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: app.root.join("many.rs"),
         content: functions.collect(),
     });
     let mut line_in_view = |lines: isize| {
-        let pane = 0;
-        app.workbench.dispatch_editor(EditorAction::Scroll {
-            pane,
-            delta_lines: lines,
-        });
+        app.workbench
+            .dispatch_editor(EditorAction::Scroll { delta_lines: lines });
         render_once(&mut app.workbench, 120, 40);
         let tab = app.workbench.active_editor_tab().unwrap();
         (tab.line_in_view(), tab.viewport.line_offset)
@@ -2559,10 +2501,7 @@ fn the_function_header_stays_on_top_and_jumps_on_click() {
     let (_dir, mut workbench) = workbench_with_rust_file(&format!("fn long() {{\n{body}}}\n"));
     render_once(&mut workbench, 100, 30);
     let lines = 20;
-    let scroll = |delta_lines| EditorAction::Scroll {
-        pane: 0,
-        delta_lines,
-    };
+    let scroll = |delta_lines| EditorAction::Scroll { delta_lines };
     workbench.dispatch_editor(scroll(lines));
     let rows = screen(&mut workbench, 100, 30);
     let (x, y) = find_on_screen(&rows, "fn long() {").expect("header is pinned");
@@ -2587,7 +2526,6 @@ fn pictures_take_rows_below_their_line_in_markdown() {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: dir.path().join("a.md"),
         content: "top\n![red](a.png)\nbelow\n![gone](b.png)\nend\n".to_string(),
     });
@@ -2631,7 +2569,6 @@ fn formulas_cover_their_source_until_the_cursor_gets_there() {
     let (runtime, _rx) = create_test_runtime();
     let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
     workbench.dispatch_editor(EditorAction::OpenFile {
-        pane: 0,
         path: dir.path().join("a.md"),
         content: "top\n$$\\frac{a+b}{c}$$\nso $x^2$\n$$\n\\frac{a}{b\n$$\n".to_string(),
     });
@@ -2658,7 +2595,6 @@ fn formulas_cover_their_source_until_the_cursor_gets_there() {
     let (x, y) = find_on_screen(&rows, "\\frac{a+b}").unwrap();
     click(&mut workbench, (x, y));
     workbench.dispatch_editor(EditorAction::InsertText {
-        pane: 0,
         text: "\\frac{".to_string(),
     });
     let rows = screen(&mut workbench, 100, 30);
@@ -2914,7 +2850,6 @@ fn with_files(dir: &Path, files: &[(&str, &str)]) -> (Workbench, mpsc::Receiver<
     let mut workbench = Workbench::new(dir, runtime).unwrap();
     for (name, content) in files {
         workbench.dispatch_editor(EditorAction::OpenFile {
-            pane: 0,
             path: dir.join(name),
             content: content.to_string(),
         });
@@ -2994,7 +2929,7 @@ fn tabs_can_be_reordered_while_the_sidebar_is_hidden() {
     send(MouseEventKind::Drag(left), first.x + 4);
     send(MouseEventKind::Drag(left), second.right() - 1);
     send(MouseEventKind::Up(left), second.right() - 1);
-    let titles = workbench.store.state().editor.panes[0].tabs.iter();
+    let titles = workbench.store.state().editor.pane.tabs.iter();
     let titles: Vec<_> = titles.map(|tab| tab.title.as_str()).collect();
     assert_eq!(titles, ["b.txt", "a.txt"]);
 }

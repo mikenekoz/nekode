@@ -40,11 +40,8 @@ impl DragDropRules for TestRules {
     fn can_drop(&self, payload: &DragPayload, target: &Node) -> bool {
         matches!(
             (payload, target.kind),
-            (DragPayload::Tab { .. }, NodeKind::TabBar { .. })
-                | (
-                    DragPayload::ExplorerNode { .. },
-                    NodeKind::EditorArea { .. }
-                )
+            (DragPayload::Tab { .. }, NodeKind::TabBar)
+                | (DragPayload::ExplorerNode { .. }, NodeKind::EditorArea)
                 | (
                     DragPayload::ExplorerNode { .. },
                     NodeKind::ExplorerRow { .. }
@@ -218,7 +215,7 @@ fn drag_drop_emits_drop_for_supported_targets() {
         layer: 0,
         z: 0,
         sense: Sense::DROP_TARGET,
-        kind: NodeKind::EditorArea { pane: 0 },
+        kind: NodeKind::EditorArea,
     };
 
     tree.push(file);
@@ -283,7 +280,7 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
         layer: 0,
         z: 0,
         sense: Sense::DROP_TARGET,
-        kind: NodeKind::EditorArea { pane: 0 },
+        kind: NodeKind::EditorArea,
     };
     let tabbar = Node {
         id: Id(3),
@@ -291,7 +288,7 @@ fn drag_drop_prefers_topmost_compatible_target_when_overlapping() {
         layer: 0,
         z: 0,
         sense: Sense::DROP_TARGET,
-        kind: NodeKind::TabBar { pane: 0 },
+        kind: NodeKind::TabBar,
     };
 
     tree.push(file);

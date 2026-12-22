@@ -42,13 +42,8 @@ impl Project {
 fn open(workbench: &mut Workbench, name: &str, cursor: (usize, usize), top: usize) {
     let path = workbench.store.state().workspace_root.join(name);
     let content = std::fs::read_to_string(&path).unwrap();
-    let pane = 0;
-    workbench.dispatch_editor(EditorAction::OpenFile {
-        pane,
-        path,
-        content,
-    });
-    workbench.dispatch_editor(EditorAction::RestoreView { pane, cursor, top });
+    workbench.dispatch_editor(EditorAction::OpenFile { path, content });
+    workbench.dispatch_editor(EditorAction::RestoreView { cursor, top });
 }
 
 /// 文件名、光标、最上面一行。
@@ -56,7 +51,7 @@ type Tab = (String, (usize, usize), usize);
 
 /// 所有标签页，以及正看着第几个。
 fn shown(workbench: &Workbench) -> (Vec<Tab>, usize) {
-    let pane = &workbench.store.state().editor.panes[0];
+    let pane = &workbench.store.state().editor.pane;
     let tabs = pane.tabs.iter().map(|tab| {
         let top = tab.viewport.line_offset;
         (tab.title.clone(), tab.buffer.cursor(), top)
@@ -73,7 +68,7 @@ fn tabs_come_back_where_they_were() {
     open(&mut workbench, "a.txt", (120, 3), 110);
     open(&mut workbench, "b.txt", (5, 1), 0);
     open(&mut workbench, "c.txt", (0, 1), 0);
-    workbench.dispatch_editor(EditorAction::SetActiveTab { pane: 0, index: 1 });
+    workbench.dispatch_editor(EditorAction::SetActiveTab { index: 1 });
     let before = shown(&workbench);
     workbench.save_for_next_time();
 

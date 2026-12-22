@@ -21,10 +21,8 @@ impl Workbench {
         let cell_pixels = backend.cell_pixels();
         let lines_per_row = MinimapTile::lines_per_row(cell_pixels.is_some());
         self.frame_layout.minimap = self.minimap_view(layout, lines_per_row);
-        let editor = &self.store.state().editor;
-        let tab = editor.pane(self.active_editor_pane());
-        let (Some(view), Some(tab)) = (self.frame_layout.minimap, tab.and_then(|p| p.active_tab()))
-        else {
+        let tab = self.store.state().editor.pane.active_tab();
+        let (Some(view), Some(tab)) = (self.frame_layout.minimap, tab) else {
             return;
         };
 
@@ -36,7 +34,7 @@ impl Workbench {
         painter.fill_rect(slider, Style::default().bg(theme.minimap_slider_bg()));
         backend.draw(view.area, painter.cmds());
 
-        let ink = self.minimap_ink(editor.config.tab_size);
+        let ink = self.minimap_ink(self.store.state().editor.config.tab_size);
         let marks = self.minimap_marks(tab);
         let lines_per_tile = MINIMAP_TILE_ROWS * lines_per_row;
         self.minimap.begin_frame(tab.id, tab.edit_version);

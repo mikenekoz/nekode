@@ -81,9 +81,7 @@ impl Workbench {
         let mut changed = false;
 
         if let Some((width, height)) = self.render_cache.editor_size.take_change() {
-            let pane = self.active_editor_pane();
             changed |= self.dispatch_editor(EditorAction::SetViewportSize {
-                pane,
                 width: width as usize,
                 height: height as usize,
             });

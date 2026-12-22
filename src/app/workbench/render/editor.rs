@@ -47,23 +47,20 @@ impl Workbench {
         }
         self.make_room_for_embedded(&layout, backend.cell_pixels());
 
-        let pane = self.active_editor_pane();
         let editor = &self.store.state().editor;
-        let Some(pane_state) = editor.pane(pane) else {
-            return;
-        };
-        push_editor_area_node(&mut self.ui_tree, pane, &layout);
-        self.tab_row.layout(layout.tab_area, pane_state);
-        push_editor_tab_nodes(&mut self.ui_tree, pane, &layout, pane_state, &self.tab_row);
+        let pane = &editor.pane;
+        push_editor_area_node(&mut self.ui_tree, &layout);
+        self.tab_row.layout(layout.tab_area, pane);
+        push_editor_tab_nodes(&mut self.ui_tree, &layout, pane, &self.tab_row);
 
         let mut painter = Painter::new();
         let hovered_tab = self.interaction.hovered_tab;
         self.tab_row
-            .paint(&mut painter, pane_state, &self.theme.core, hovered_tab);
+            .paint(&mut painter, pane, &self.theme.core, hovered_tab);
         paint_editor_pane(
             &mut painter,
             &layout,
-            pane_state,
+            pane,
             &editor.config,
             &self.theme.core,
             EditorPaneRenderOptions {
@@ -73,7 +70,7 @@ impl Workbench {
             },
             self.active_markdown(),
         );
-        let no_tabs = pane_state.tabs.is_empty();
+        let no_tabs = pane.tabs.is_empty();
         if let Some(row) = layout.breadcrumb_area {
             self.paint_breadcrumbs(&mut painter, row);
         }
@@ -86,35 +83,28 @@ impl Workbench {
     }
 }
 
-fn push_editor_area_node(
-    ui_tree: &mut crate::ui::core::tree::UiTree,
-    pane: usize,
-    layout: &EditorPaneLayout,
-) {
+fn push_editor_area_node(ui_tree: &mut crate::ui::core::tree::UiTree, layout: &EditorPaneLayout) {
     let area = layout.area;
     if area.is_empty() {
         return;
     }
 
-    let id = IdPath::root("workbench")
-        .push_str("editor_area")
-        .push_u64(pane as u64)
-        .finish();
+    let id = IdPath::root("workbench").push_str("editor_area").finish();
     ui_tree.push(Node {
         id,
         rect: area,
         layer: 0,
         z: 0,
         sense: Sense::DROP_TARGET | Sense::CONTEXT_MENU,
-        kind: NodeKind::EditorArea { pane },
+        kind: NodeKind::EditorArea,
     });
 }
 
 fn push_editor_tab_nodes(
     ui_tree: &mut crate::ui::core::tree::UiTree,
-    pane: usize,
+
     layout: &EditorPaneLayout,
-    pane_state: &EditorPaneState,
+    pane: &EditorPaneState,
     tab_row: &TabRow,
 ) {
     let area = layout.tab_area;
@@ -122,27 +112,23 @@ fn push_editor_tab_nodes(
         return;
     }
 
-    // Tab bar drop target (needed for cross-pane tab moves).
-    let tabbar_id = IdPath::root("workbench")
-        .push_str("tabbar")
-        .push_u64(pane as u64)
-        .finish();
+    // 标签页可以拖到这一行上。
+    let tabbar_id = IdPath::root("workbench").push_str("tabbar").finish();
     ui_tree.push(Node {
         id: tabbar_id,
         rect: area,
         layer: 0,
         z: 0,
         sense: Sense::DROP_TARGET | Sense::CONTEXT_MENU,
-        kind: NodeKind::TabBar { pane },
+        kind: NodeKind::TabBar,
     });
 
     for slot in tab_row.slots() {
-        let Some(tab) = pane_state.tabs.get(slot.index) else {
+        let Some(tab) = pane.tabs.get(slot.index) else {
             continue;
         };
         let node_id = IdPath::root("workbench")
             .push_str("tab")
-            .push_u64(pane as u64)
             .push_u64(tab.id.raw())
             .finish();
         ui_tree.push(Node {
@@ -152,7 +138,6 @@ fn push_editor_tab_nodes(
             z: 0,
             sense: Sense::CLICK | Sense::DRAG_SOURCE | Sense::CONTEXT_MENU,
             kind: NodeKind::Tab {
-                pane,
                 tab_id: tab.id.raw(),
             },
         });

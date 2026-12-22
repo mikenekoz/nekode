@@ -133,11 +133,11 @@ fn end_line_exclusive_from_range(range: &LspRange) -> usize {
 impl super::super::Store {
     pub(in crate::kernel::store) fn schedule_lsp_requests_for_opened_file(
         &self,
-        pane: usize,
+
         path: &Path,
         effects: &mut Vec<Effect>,
     ) {
-        let tab = self.state.editor.pane(pane).and_then(|p| p.active_tab());
+        let tab = self.state.editor.pane.active_tab();
         if let Some((tab, capabilities)) = tab.zip(self.state.lsp_capabilities(path)) {
             effects.extend(requests_on_show(tab, path, capabilities));
         }
@@ -179,8 +179,8 @@ impl super::super::Store {
             }
             targets.sort_unstable();
             targets.dedup();
-            let is_at = |version, &(pane, tab): &(usize, usize)| {
-                let tab = self.state.editor.panes[pane].tabs.get(tab);
+            let is_at = |version, tab: &usize| {
+                let tab = self.state.editor.pane.tabs.get(*tab);
                 tab.is_some_and(|tab| tab.edit_version == version)
             };
             let is_outdated = file_edit.version.is_some_and(|version| {
@@ -201,9 +201,8 @@ impl super::super::Store {
                 continue;
             }
 
-            for (pane, tab_index) in targets {
-                let pane = self.state.editor.pane(pane);
-                let Some(tab) = pane.and_then(|pane| pane.tabs.get(tab_index)) else {
+            for tab_index in targets {
+                let Some(tab) = self.state.editor.pane.tabs.get(tab_index) else {
                     continue;
                 };
                 let action = EditorAction::ReplaceRanges {
@@ -263,16 +262,8 @@ impl super::super::Store {
 
         // 等到知道服务器会什么再要，免得初始化期间排进一堆它不支持的请求（pyright 常见）。
         let mut effects = Vec::new();
-        for tab in self
-            .state
-            .editor
-            .panes
-            .iter()
-            .filter_map(|pane| pane.active_tab())
-        {
-            let Some(path) = tab.path.as_deref() else {
-                continue;
-            };
+        let shown = self.state.active_tab();
+        if let Some((tab, path)) = shown.and_then(|tab| Some((tab, tab.path.as_deref()?))) {
             if self.state.lsp_client_key(path).as_ref() == Some(&key) {
                 effects.extend(requests_on_show(tab, path, &capabilities));
             }
@@ -446,13 +437,10 @@ impl super::super::Store {
     /// 刚打开的文件可能早就有诊断（例如工程检查的结果），立刻标出来。
     pub(in crate::kernel::store) fn show_known_problems(&mut self, path: &Path) {
         // 已有标记的标签页不动：那些位置跟着编辑走，比列表里的新。
-        let unmarked = self
-            .state
-            .editor
-            .panes
-            .iter()
-            .flat_map(|pane| &pane.tabs)
-            .any(|tab| tab.path.as_deref() == Some(path) && tab.diagnostics().items().is_empty());
+        let unmarked =
+            self.state.editor.pane.tabs.iter().any(|tab| {
+                tab.path.as_deref() == Some(path) && tab.diagnostics().items().is_empty()
+            });
         if unmarked && !self.state.problems.for_path(path).is_empty() {
             self.mark_tabs_with_problems(path);
         }
@@ -462,9 +450,9 @@ impl super::super::Store {
         let is_open = self
             .state
             .editor
-            .panes
+            .pane
+            .tabs
             .iter()
-            .flat_map(|pane| &pane.tabs)
             .any(|tab| tab.path.as_deref() == Some(path));
         if !is_open {
             return false;
@@ -475,9 +463,9 @@ impl super::super::Store {
         for tab in self
             .state
             .editor
-            .panes
+            .pane
+            .tabs
             .iter_mut()
-            .flat_map(|pane| &mut pane.tabs)
             .filter(|tab| tab.path.as_deref() == Some(path))
         {
             let next = TabDiagnostics::from_problems(tab.buffer.rope(), problems, encoding);

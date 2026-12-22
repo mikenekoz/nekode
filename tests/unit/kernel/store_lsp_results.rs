@@ -15,7 +15,6 @@ fn store_with_rust_file() -> (Store, PathBuf) {
     let state = AppState::new(root, tree, EditorConfig::default());
     let mut store = Store::new(state);
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.clone(),
         content: "fn a() {\n    let x = 1;\n}\n".to_string(),
     }));
@@ -23,7 +22,7 @@ fn store_with_rust_file() -> (Store, PathBuf) {
 }
 
 fn tab(store: &Store) -> &crate::kernel::editor::EditorTabState {
-    store.state.editor.pane(0).unwrap().active_tab().unwrap()
+    store.state.editor.pane.active_tab().unwrap()
 }
 
 fn hints_action(store: &Store, path: &Path, hints: &[(u32, u32, &str)]) -> Action {
@@ -254,7 +253,6 @@ fn a_command_the_file_cannot_use_says_why() {
     assert_eq!(run(&mut store, Command::LspFormatSelection), (1, None));
 
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path: path.with_file_name("notes.txt"),
         content: String::new(),
     }));

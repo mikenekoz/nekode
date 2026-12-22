@@ -100,7 +100,7 @@ fn a_change_can_be_reverted_and_the_revert_undone() {
     assert_eq!(marks(&tab), ".......");
     assert!(!tab.revert_change(3, 4));
     for _ in 0..2 {
-        tab.apply_command(Command::Undo, 0, &EditorConfig::default());
+        tab.apply_command(Command::Undo, &EditorConfig::default());
     }
     assert_eq!(tab.buffer.text(), now);
     assert_eq!(marks(&tab), ".~.^..");

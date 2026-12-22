@@ -44,7 +44,7 @@ impl EditorTabState {
     pub fn apply_command(
         &mut self,
         command: Command,
-        pane: usize,
+
         config: &EditorConfig,
     ) -> (bool, Vec<Effect>) {
         let tab_size = config.tab_size;
@@ -73,12 +73,7 @@ impl EditorTabState {
                 let changed = command == Command::Cut && self.operate(&cut, tab_size);
                 return (changed, vec![Effect::SetClipboardText(text)]);
             }
-            Command::Paste => {
-                return (
-                    false,
-                    vec![Effect::RequestClipboardText { pane, put: None }],
-                )
-            }
+            Command::Paste => return (false, vec![Effect::RequestClipboardText { put: None }]),
 
             Command::EditorFoldToggle => self.fold_toggle_at_cursor(tab_size),
             Command::ToggleChange => self.toggle_change(self.buffer.cursor().0, tab_size),

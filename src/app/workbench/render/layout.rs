@@ -180,10 +180,10 @@ fn render_drag_preview(workbench: &Workbench, backend: &mut dyn Backend, area: R
             painter.style_rect(target.rect, highlight);
         }
         // 只染标签栏，不盖住正文。
-        (Some(DropIntent::OpenFile { .. }), _, Some(layout)) => {
+        (Some(DropIntent::OpenFile), _, Some(layout)) => {
             painter.style_rect(layout.tab_area, highlight);
         }
-        (Some(DropIntent::MoveTab { .. }), _, Some(layout)) => {
+        (Some(DropIntent::MoveTab), _, Some(layout)) => {
             if let Some((_, x)) = workbench.tab_row.insertion(pointer) {
                 let marker = UiStyle::default()
                     .bg(theme.focus_border)
@@ -200,7 +200,7 @@ fn drag_label(workbench: &Workbench, payload: DragPayload) -> Option<String> {
     let state = workbench.store.state();
     match payload {
         DragPayload::Tab { tab_id } => {
-            let mut tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+            let mut tabs = state.editor.pane.tabs.iter();
             let tab = tabs.find(|tab| tab.id == TabId::new(tab_id))?;
             Some(tab.title.clone())
         }
@@ -244,9 +244,8 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
     match workbench.store.state().ui.focus {
         FocusTarget::Explorer => None,
         FocusTarget::Editor => {
-            let pane = workbench.store.state().ui.editor_layout.active_pane;
             let area = workbench.frame_layout.editor_area?;
-            let pane_state = workbench.store.state().editor.pane(pane)?;
+            let pane_state = &workbench.store.state().editor.pane;
             let config = &workbench.store.state().editor.config;
             let layout = compute_editor_pane_layout(area, pane_state, config);
             cursor_position_editor(&layout, pane_state, config)

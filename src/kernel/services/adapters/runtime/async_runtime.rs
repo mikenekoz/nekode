@@ -29,7 +29,6 @@ pub struct AsyncRuntime {
 type Outbox = WakingSender<AppMessage>;
 
 struct FileWrite {
-    pane: usize,
     path: PathBuf,
     revision: Revision,
     rope: Rope,
@@ -49,7 +48,6 @@ fn write_files(writes: Receiver<FileWrite>, outbox: &Outbox) {
             send_failure(outbox, FileOp::Save, write.path.clone(), error);
         }
         outbox.send(AppMessage::FileSaved {
-            pane: write.pane,
             path: write.path,
             success,
             revision: write.revision,
@@ -210,14 +208,13 @@ impl AsyncRuntime {
     /// `seen` 是上次知道的磁盘上的样子，变了就不写；没有就直接盖掉。
     pub fn write_file(
         &self,
-        pane: usize,
+
         path: PathBuf,
         revision: Revision,
         rope: Rope,
         seen: Option<SeenVersion>,
     ) {
         let write = FileWrite {
-            pane,
             path,
             revision,
             rope,

@@ -132,7 +132,7 @@ impl Workbench {
             return;
         };
         let state = self.store.state();
-        let tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let tabs = state.editor.pane.tabs.iter();
         let tabs = tabs.filter_map(|tab| {
             let path = tab.path.as_deref();
             Some((path.filter(|path| is_lsp_source_path(path))?, tab))
@@ -247,12 +247,7 @@ impl Workbench {
         {
             return false;
         }
-        let Some(target) = self
-            .ui
-            .hover_popup
-            .target
-            .filter(|target| target.pane == ui.editor_layout.active_pane)
-        else {
+        let Some(target) = self.ui.hover_popup.target else {
             return false;
         };
         let Some(tab) = self.store.state().active_tab() else {

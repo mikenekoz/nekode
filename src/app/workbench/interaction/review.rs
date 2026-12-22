@@ -316,13 +316,13 @@ impl Workbench {
         else {
             return false;
         };
-        let Some((pane, index)) = self.store.state().editor.find_tab(path) else {
+        let Some(index) = self.store.state().editor.find_tab(path) else {
             return false;
         };
         let Some(Revert { expected, edit, .. }) = self.review.pending_revert.take() else {
             return false;
         };
-        self.dispatch_editor(EditorAction::SetActiveTab { pane, index });
+        self.dispatch_editor(EditorAction::SetActiveTab { index });
         self.review.refresh_soon();
         let Some(tab) = self.active_editor_tab() else {
             return true;
@@ -348,15 +348,11 @@ impl Workbench {
         let Some((tab_id, was_saved)) = self.review.reverted.pop() else {
             return;
         };
-        let editor = &self.store.state().editor;
-        let place = editor.panes.iter().enumerate().find_map(|(pane, state)| {
-            let index = state.tabs.iter().position(|tab| tab.id == tab_id)?;
-            Some((pane, index))
-        });
-        let Some((pane, index)) = place else {
+        let mut tabs = self.store.state().editor.pane.tabs.iter();
+        let Some(index) = tabs.position(|tab| tab.id == tab_id) else {
             return;
         };
-        self.dispatch_editor(EditorAction::SetActiveTab { pane, index });
+        self.dispatch_editor(EditorAction::SetActiveTab { index });
         self.run_command(Command::Undo);
         if was_saved {
             self.dispatch_kernel(KernelAction::SaveAsIs(tab_id));

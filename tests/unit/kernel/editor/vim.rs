@@ -20,13 +20,8 @@ impl Vim {
         });
         let path = PathBuf::from(path);
         let content = text.to_string();
-        editor.dispatch_action(EditorAction::OpenFile {
-            pane: 0,
-            path,
-            content,
-        });
+        editor.dispatch_action(EditorAction::OpenFile { path, content });
         editor.dispatch_action(EditorAction::SetViewportSize {
-            pane: 0,
             width: 90,
             height: 22,
         });
@@ -46,11 +41,11 @@ impl Vim {
     }
 
     fn tab(&self) -> &EditorTabState {
-        self.editor.pane(0).unwrap().active_tab().unwrap()
+        self.editor.pane.active_tab().unwrap()
     }
 
     fn tab_mut(&mut self) -> &mut EditorTabState {
-        self.editor.active_tab_mut(0).unwrap()
+        self.editor.pane.active_tab_mut().unwrap()
     }
 
     /// 依次按下 `keys`，写法和 vim 的映射一样。
@@ -63,12 +58,11 @@ impl Vim {
     }
 
     fn press_one(&mut self, key: &Key) {
-        if self.editor.pane(0).unwrap().search_bar.visible {
+        if self.editor.pane.search_bar.visible {
             let action = match key.code {
                 KeyCode::Enter => return self.run(Command::FindNext),
                 KeyCode::Esc => return self.run(Command::EditorSearchBarClose),
                 KeyCode::Char(ch) => EditorAction::SearchBarInput {
-                    pane: 0,
                     text: ch.to_string(),
                 },
                 _ => panic!("not used while searching: {key:?}"),
@@ -80,7 +74,7 @@ impl Vim {
             self.keys.cancel();
             return self.run(Command::Vim(VimCommand::Redo { count: 1 }));
         }
-        let mode = self.editor.vim_mode(0).unwrap();
+        let mode = self.editor.vim_mode().unwrap();
         if let Some(commands) = self.keys.press(key, mode) {
             commands.into_iter().for_each(|command| self.run(command));
             return;
@@ -99,12 +93,12 @@ impl Vim {
     }
 
     fn run(&mut self, command: Command) {
-        for effect in self.editor.apply_command(0, command).1 {
+        for effect in self.editor.apply_command(command).1 {
             match effect {
                 Effect::SetClipboardText(text) => self.clipboard = text,
                 Effect::RequestClipboardText { put: Some(put), .. } => {
                     let text = self.clipboard.clone();
-                    let action = EditorAction::PutText { pane: 0, text, put };
+                    let action = EditorAction::PutText { text, put };
                     self.editor.dispatch_action(action);
                 }
                 _ => {}
@@ -192,7 +186,7 @@ fn keys_do_what_they_do_in_neovim() {
             serde_json::from_str(case).unwrap();
         let mut vim = Vim::open("a.txt", &text, (row, col));
         vim.press(&keys);
-        if vim.editor.vim_mode(0) == Some(VimMode::Insert) {
+        if vim.editor.vim_mode() == Some(VimMode::Insert) {
             vim.press("<Esc>");
         }
         let (got, got_row, got_col) = vim.state();
@@ -343,7 +337,6 @@ fn a_search_prompt_belongs_to_its_tab() {
     let mut vim = Vim::open("a.txt", &"x\n".repeat(50), (40, 0));
     vim.press("/");
     vim.editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("b.txt"),
         content: "a\nx\n".to_string(),
     });
@@ -389,9 +382,8 @@ fn yanked_text_is_shared_with_other_programs() {
 fn text_stays_as_typed_when_vim_mode_is_off() {
     let mut editor = EditorState::new(EditorConfig::default());
     editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
         path: PathBuf::from("a.txt"),
         content: "abc\n".to_string(),
     });
-    assert_eq!(editor.vim_mode(0), None);
+    assert_eq!(editor.vim_mode(), None);
 }

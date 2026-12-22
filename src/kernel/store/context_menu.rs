@@ -196,13 +196,8 @@ impl super::Store {
         ]
     }
 
-    fn build_tab_context_menu_items(
-        &self,
-        pane: usize,
-        target: Option<TabId>,
-    ) -> Vec<ContextMenuEntry> {
-        let tabs = self.state.editor.pane(pane).map(|pane| &pane.tabs[..]);
-        let tabs = tabs.unwrap_or_default();
+    fn build_tab_context_menu_items(&self, target: Option<TabId>) -> Vec<ContextMenuEntry> {
+        let tabs = &self.state.editor.pane.tabs;
         let tab_count = tabs.len();
         let index = target.and_then(|target| tabs.iter().position(|tab| tab.id == target));
         let can_target_tab = index.is_some();
@@ -231,13 +226,8 @@ impl super::Store {
         ]
     }
 
-    fn build_editor_area_context_menu_items(&self, pane: usize) -> Vec<ContextMenuEntry> {
-        let has_active_tab = self
-            .state
-            .editor
-            .pane(pane)
-            .and_then(|pane_state| pane_state.active_tab())
-            .is_some();
+    fn build_editor_area_context_menu_items(&self) -> Vec<ContextMenuEntry> {
+        let has_active_tab = self.state.editor.pane.active_tab().is_some();
 
         vec![
             action_entry(
@@ -300,13 +290,13 @@ impl super::Store {
         action: TabMenuAction,
         request: Option<ContextMenuRequest>,
     ) -> DispatchResult {
-        let (pane, target) = match request {
-            Some(ContextMenuRequest::Tab { pane, tab }) => (pane, Some(tab)),
-            Some(ContextMenuRequest::TabBar { pane }) => (pane, None),
+        let target = match request {
+            Some(ContextMenuRequest::Tab { tab }) => Some(tab),
+            Some(ContextMenuRequest::TabBar) => None,
             _ => return DispatchResult::changed(false),
         };
-        let tabs = self.state.editor.pane(pane).map(|pane| &pane.tabs[..]);
-        let mut tab_ids: Vec<TabId> = tabs.unwrap_or_default().iter().map(|tab| tab.id).collect();
+        let tabs = &self.state.editor.pane.tabs;
+        let mut tab_ids: Vec<TabId> = tabs.iter().map(|tab| tab.id).collect();
         // 菜单开着的时候，这个标签页可能已经关掉了，别的也可能挪了位置。
         let index = target.and_then(|target| tab_ids.iter().position(|id| *id == target));
         match (action, index) {
@@ -320,7 +310,7 @@ impl super::Store {
                 tab_ids.drain(..=index);
             }
         }
-        self.close_tabs(pane, tab_ids)
+        self.close_tabs(tab_ids)
     }
 
     /// 菜单关上了，所以总要重画。
@@ -331,11 +321,9 @@ impl super::Store {
     }
 
     /// 点到了编辑区。返回是否有变化。
-    fn focus_pane(&mut self, pane: usize) -> bool {
-        let ui = &mut self.state.ui;
-        let was = std::mem::replace(&mut ui.focus, FocusTarget::Editor);
-        let was_active = std::mem::replace(&mut ui.editor_layout.active_pane, pane);
-        was != FocusTarget::Editor || was_active != pane
+    fn focus_editor(&mut self) -> bool {
+        let was = std::mem::replace(&mut self.state.ui.focus, FocusTarget::Editor);
+        was != FocusTarget::Editor
     }
 
     fn dispatch_explorer_menu_action(&mut self, action: ExplorerMenuAction) -> DispatchResult {
@@ -405,17 +393,17 @@ impl super::Store {
                         }
                         self.build_explorer_context_menu_items()
                     }
-                    ContextMenuRequest::Tab { pane, tab } => {
-                        state_changed |= self.focus_pane(pane);
-                        self.build_tab_context_menu_items(pane, Some(tab))
+                    ContextMenuRequest::Tab { tab } => {
+                        state_changed |= self.focus_editor();
+                        self.build_tab_context_menu_items(Some(tab))
                     }
-                    ContextMenuRequest::TabBar { pane } => {
-                        state_changed |= self.focus_pane(pane);
-                        self.build_tab_context_menu_items(pane, None)
+                    ContextMenuRequest::TabBar => {
+                        state_changed |= self.focus_editor();
+                        self.build_tab_context_menu_items(None)
                     }
-                    ContextMenuRequest::EditorArea { pane } => {
-                        state_changed |= self.focus_pane(pane);
-                        self.build_editor_area_context_menu_items(pane)
+                    ContextMenuRequest::EditorArea => {
+                        state_changed |= self.focus_editor();
+                        self.build_editor_area_context_menu_items()
                     }
                 };
                 state_changed |= self.open_context_menu(request, x, y, items);

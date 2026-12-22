@@ -51,7 +51,7 @@ pub(super) fn show(tab: &EditorTabState) -> String {
 }
 
 pub(super) fn run(tab: &mut EditorTabState, command: Command) -> bool {
-    tab.apply_command(command, 0, &EditorConfig::default()).0
+    tab.apply_command(command, &EditorConfig::default()).0
 }
 
 /// 逐个按键输入；`\n` 是回车，`\t` 是 Tab，`\u{8}` 是退格。

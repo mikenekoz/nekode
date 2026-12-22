@@ -43,7 +43,6 @@ impl ReloadCause {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReloadRequest {
-    pub pane: usize,
     pub path: PathBuf,
     pub cause: ReloadCause,
     pub request_id: u64,
@@ -261,15 +260,10 @@ impl EditorTabState {
         self.last_reload_request_id
     }
 
-    pub fn issue_reload_request(
-        &mut self,
-        pane: usize,
-        cause: ReloadCause,
-    ) -> Option<ReloadRequest> {
+    pub fn issue_reload_request(&mut self, cause: ReloadCause) -> Option<ReloadRequest> {
         let path = self.path.clone()?;
         let request_id = self.next_reload_request_id();
         Some(ReloadRequest {
-            pane,
             path,
             cause,
             request_id,
@@ -1070,7 +1064,7 @@ impl EditorPaneState {
 pub struct EditorState {
     pub config: EditorConfig,
     pub vim: VimState,
-    pub panes: Vec<EditorPaneState>,
+    pub pane: EditorPaneState,
     pub open_paths_version: u64,
     next_tab_id: u64,
 }
@@ -1080,7 +1074,7 @@ impl EditorState {
         Self {
             config,
             vim: VimState::default(),
-            panes: vec![EditorPaneState::new()],
+            pane: EditorPaneState::new(),
             open_paths_version: 0,
             next_tab_id: 1,
         }
@@ -1092,22 +1086,10 @@ impl EditorState {
         id
     }
 
-    /// 打开着这个文件的标签页在哪个面板、是第几个。
-    pub fn find_tab(&self, path: &Path) -> Option<(usize, usize)> {
-        let mut panes = self.panes.iter().enumerate();
-        panes.find_map(|(pane, state)| {
-            let mut tabs = state.tabs.iter();
-            let index = tabs.position(|tab| tab.path.as_deref() == Some(path))?;
-            Some((pane, index))
-        })
-    }
-
-    pub fn pane_mut(&mut self, pane: usize) -> Option<&mut EditorPaneState> {
-        self.panes.get_mut(pane)
-    }
-
-    pub fn pane(&self, pane: usize) -> Option<&EditorPaneState> {
-        self.panes.get(pane)
+    /// 打开着这个文件的标签页是第几个。
+    pub fn find_tab(&self, path: &Path) -> Option<usize> {
+        let mut tabs = self.pane.tabs.iter();
+        tabs.position(|tab| tab.path.as_deref() == Some(path))
     }
 
     /// 打开着这个文件、且内容仍是该版本的标签页。
@@ -1116,9 +1098,9 @@ impl EditorState {
         path: &'a std::path::Path,
         version: u64,
     ) -> impl Iterator<Item = &'a mut EditorTabState> {
-        self.panes
+        self.pane
+            .tabs
             .iter_mut()
-            .flat_map(|pane| &mut pane.tabs)
             .filter(move |tab| tab.edit_version == version && tab.path.as_deref() == Some(path))
     }
 }

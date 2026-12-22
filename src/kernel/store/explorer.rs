@@ -71,31 +71,27 @@ impl super::Store {
                 self.state.jumps.rename(&from, &to);
                 let renamed = |tab: &EditorTabState| renamed_path(tab.path.as_deref()?, &from, &to);
                 let mut effects = Vec::new();
-                for pane in 0..self.state.editor.panes.len() {
-                    let tabs = &self.state.editor.panes[pane].tabs;
-                    let taken: Vec<PathBuf> = tabs.iter().filter_map(renamed).collect();
-                    // 原来的文件被盖掉了，它的标签页也没用了；没保存过的留着。
-                    let is_replaced = |tab: &&EditorTabState| {
-                        let path = tab.path.as_ref();
-                        !tab.dirty
-                            && renamed(tab).is_none()
-                            && path.is_some_and(|path| taken.contains(path))
-                    };
-                    let replaced = tabs.iter().filter(is_replaced).map(|tab| tab.id);
-                    let tab_ids: Vec<TabId> = replaced.collect();
-                    if !tab_ids.is_empty() {
-                        let close = EditorAction::CloseTabs { pane, tab_ids };
-                        effects.extend(self.state.editor.dispatch_action(close).1);
-                    }
+                let tabs = &self.state.editor.pane.tabs;
+                let taken: Vec<PathBuf> = tabs.iter().filter_map(renamed).collect();
+                // 原来的文件被盖掉了，它的标签页也没用了；没保存过的留着。
+                let is_replaced = |tab: &&EditorTabState| {
+                    let path = tab.path.as_ref();
+                    !tab.dirty
+                        && renamed(tab).is_none()
+                        && path.is_some_and(|path| taken.contains(path))
+                };
+                let replaced = tabs.iter().filter(is_replaced).map(|tab| tab.id);
+                let tab_ids: Vec<TabId> = replaced.collect();
+                if !tab_ids.is_empty() {
+                    let close = EditorAction::CloseTabs { tab_ids };
+                    effects.extend(self.state.editor.dispatch_action(close).1);
                 }
 
                 let mut open_paths_changed = false;
-                for pane in &mut self.state.editor.panes {
-                    for tab in &mut pane.tabs {
-                        if let Some(path) = renamed(tab) {
-                            tab.set_path(path);
-                            open_paths_changed = true;
-                        }
+                for tab in &mut self.state.editor.pane.tabs {
+                    if let Some(path) = renamed(tab) {
+                        tab.set_path(path);
+                        open_paths_changed = true;
                     }
                 }
 

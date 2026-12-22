@@ -45,22 +45,19 @@ impl Workbench {
         if tabs.is_empty() {
             return;
         }
-        let pane = self.active_editor_pane();
         for (tab, content) in tabs {
             self.dispatch_editor(EditorAction::OpenFile {
-                pane,
                 path: tab.path,
                 content,
             });
             self.dispatch_editor(EditorAction::RestoreView {
-                pane,
                 cursor: tab.cursor,
                 top: tab.top,
             });
         }
-        let tabs = &self.store.state().editor.panes[pane].tabs;
+        let tabs = &self.store.state().editor.pane.tabs;
         if let Some(index) = tabs.iter().position(|tab| tab.path == active) {
-            self.dispatch_editor(EditorAction::SetActiveTab { pane, index });
+            self.dispatch_editor(EditorAction::SetActiveTab { index });
         }
         self.run_command(Command::FocusEditor);
     }
@@ -70,7 +67,7 @@ impl Workbench {
             return;
         };
         let state = self.store.state();
-        let tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let tabs = state.editor.pane.tabs.iter();
         let tabs = tabs.filter_map(|tab| {
             Some(SavedTab {
                 path: tab.path.clone()?,

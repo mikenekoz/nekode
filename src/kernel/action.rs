@@ -193,7 +193,6 @@ pub enum Action {
     },
     /// 关掉标签页；有没保存的修改时先问。
     CloseTab {
-        pane: usize,
         index: usize,
     },
     ShowConfirmDialog(ConfirmDialog),

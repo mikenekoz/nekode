@@ -212,9 +212,8 @@ impl Workbench {
 
     /// 焦点在正文里时 vim 处在什么模式；没有用 vim 时没有。
     pub(in super::super) fn vim_mode(&self) -> Option<VimMode> {
-        let pane = self.active_editor_pane();
         let in_text = self.keybinding_context() == KeybindingContext::Editor;
-        self.store.state().editor.vim_mode(pane).filter(|_| in_text)
+        self.store.state().editor.vim_mode().filter(|_| in_text)
     }
 
     /// 编辑区里的键归 vim 管时，要执行什么。
@@ -406,9 +405,8 @@ impl Workbench {
         let takes_input = matches!(overlay, Some(OverlayKind::Search | OverlayKind::Files));
         match context {
             KeybindingContext::EditorSearchBar => {
-                let pane = self.active_editor_pane();
                 let text = text.to_string();
-                self.dispatch_editor(EditorAction::SearchBarInput { pane, text });
+                self.dispatch_editor(EditorAction::SearchBarInput { text });
             }
             KeybindingContext::CommandLine => {
                 for ch in text.chars() {
@@ -431,8 +429,7 @@ impl Workbench {
             FocusTarget::CommandLine => KeybindingContext::CommandLine,
             FocusTarget::NoteBar => KeybindingContext::Global,
             FocusTarget::Editor => {
-                let pane = state.editor.pane(state.ui.editor_layout.active_pane);
-                if pane.is_some_and(|pane| pane.search_bar.visible) {
+                if state.editor.pane.search_bar.visible {
                     KeybindingContext::EditorSearchBar
                 } else {
                     KeybindingContext::Editor

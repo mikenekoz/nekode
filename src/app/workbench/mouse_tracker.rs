@@ -1,4 +1,4 @@
-//! Per-pane mouse state machine for click granularity detection.
+//! Mouse state machine for click granularity detection.
 //!
 //! Tracks double-click / triple-click using screen coordinates and timestamps,
 //! keeping this input-device concern out of the kernel.

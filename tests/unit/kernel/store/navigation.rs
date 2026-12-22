@@ -20,7 +20,6 @@ fn store_with(files: &[(&str, &str)]) -> Store {
 
 fn open(store: &mut Store, path: PathBuf, content: &str) {
     let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
         path,
         content: content.to_string(),
     }));
@@ -82,7 +81,7 @@ fn a_closed_file_is_loaded_again_before_going_back_to_it() {
         column: 0,
     };
     let _ = store.dispatch(to_b);
-    let _ = store.dispatch(Action::CloseTab { pane: 0, index: 1 });
+    let _ = store.dispatch(Action::CloseTab { index: 1 });
 
     let effects = run(&mut store, Command::JumpBack);
     assert!(matches!(effects.as_slice(), [Effect::LoadFile(loaded)] if *loaded == path("a")));
@@ -94,7 +93,6 @@ fn a_closed_file_is_loaded_again_before_going_back_to_it() {
 fn a_target_off_screen_ends_up_in_the_middle() {
     let mut store = store_with(&[("a", &"line\n".repeat(200))]);
     let size = EditorAction::SetViewportSize {
-        pane: 0,
         width: 80,
         height: 20,
     };

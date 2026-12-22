@@ -74,13 +74,11 @@ impl super::Store {
     }
 
     fn go_to(&mut self, path: PathBuf, target: Option<EditorTarget>) -> DispatchResult {
-        let pane = self.state.ui.editor_layout.active_pane;
         let focus_changed = self.state.ui.focus != FocusTarget::Editor;
         self.state.ui.focus = FocusTarget::Editor;
 
-        let Some((pane, index)) = self.state.editor.find_tab(&path) else {
+        let Some(index) = self.state.editor.find_tab(&path) else {
             self.state.ui.pending_editor_nav = target.map(|target| PendingEditorNavigation {
-                pane,
                 path: path.clone(),
                 target,
             });
@@ -93,10 +91,10 @@ impl super::Store {
         let mut result: DispatchResult = self
             .state
             .editor
-            .dispatch_action(EditorAction::SetActiveTab { pane, index })
+            .dispatch_action(EditorAction::SetActiveTab { index })
             .into();
         if let Some(target) = target {
-            let (changed, effects) = self.goto(pane, &path, target);
+            let (changed, effects) = self.goto(&path, target);
             result.state_changed |= changed;
             result.effects.extend(effects);
         }
@@ -105,14 +103,9 @@ impl super::Store {
     }
 
     /// 把当前标签页（就是 `path`）的光标移到目标处。
-    pub(super) fn goto(
-        &mut self,
-        pane: usize,
-        path: &Path,
-        target: EditorTarget,
-    ) -> (bool, Vec<Effect>) {
+    pub(super) fn goto(&mut self, path: &Path, target: EditorTarget) -> (bool, Vec<Effect>) {
         let encoding = self.state.lsp_position_encoding(path);
-        let Some(tab) = self.state.editor.pane(pane).and_then(|p| p.active_tab()) else {
+        let Some(tab) = self.state.editor.pane.active_tab() else {
             return (false, Vec::new());
         };
         let rope = tab.buffer.rope();
@@ -137,7 +130,7 @@ impl super::Store {
         };
         self.state
             .editor
-            .dispatch_action(EditorAction::GotoByteOffset { pane, byte_offset })
+            .dispatch_action(EditorAction::GotoByteOffset { byte_offset })
     }
 }
 

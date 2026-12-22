@@ -296,8 +296,8 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|p| p.active_tab())
+            .pane
+            .active_tab()
             .and_then(|t| t.path.as_ref())
             .and_then(|p| std::fs::canonicalize(p).ok())
             .is_some_and(|p| p == def_path_canon)
@@ -780,16 +780,16 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.text().contains("map.insert("))
     });
 
     let tab = workbench
         .state()
         .editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
+        .pane
+        .active_tab()
         .expect("active tab");
     let buffer_text = tab.buffer.text();
     let inserted_line = buffer_text
@@ -874,8 +874,8 @@ fn test_lsp_rename_applies_workspace_edit() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.text() == "new new\n")
     });
 }
@@ -921,8 +921,8 @@ fn test_lsp_references_populates_locations_and_opens_selected_item() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .and_then(|tab| tab.path.as_ref())
             .and_then(|p| std::fs::canonicalize(p).ok())
             .is_some_and(|p| p == b_path_canon)
@@ -960,8 +960,8 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.text().starts_with("// edit\n"))
     });
 
@@ -981,8 +981,8 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.text().starts_with("// cmd\n// edit\n"))
     });
 }
@@ -1022,8 +1022,8 @@ fn test_lsp_range_format_replaces_selection() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.text() == "hello RANGE\n")
     });
 }
@@ -1070,8 +1070,8 @@ fn test_lsp_document_symbols_populates_symbols_and_jumps_to_item() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .is_some_and(|tab| tab.buffer.cursor().0 == 1)
     });
 }
@@ -1129,8 +1129,8 @@ fn test_lsp_workspace_symbols_opens_selected_item() {
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
+            .pane
+            .active_tab()
             .and_then(|tab| tab.path.as_ref())
             .and_then(|p| std::fs::canonicalize(p).ok())
             .is_some_and(|p| p == b_path_canon)
@@ -1289,18 +1289,14 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
         let arg_start = expected_line.find("arg").unwrap_or(0);
         let arg_end = arg_start.saturating_add("arg".chars().count());
 
-        w.state()
-            .editor
-            .pane(0)
-            .and_then(|pane| pane.active_tab())
-            .is_some_and(|tab| {
-                tab.buffer.text() == "use auto_import;\nfn main() {}stubFn(arg)\n"
-                    && tab.buffer.cursor() == (1, arg_end)
-                    && tab
-                        .buffer
-                        .selection()
-                        .is_some_and(|sel| sel.range() == ((1, arg_start), (1, arg_end)))
-            })
+        w.state().editor.pane.active_tab().is_some_and(|tab| {
+            tab.buffer.text() == "use auto_import;\nfn main() {}stubFn(arg)\n"
+                && tab.buffer.cursor() == (1, arg_end)
+                && tab
+                    .buffer
+                    .selection()
+                    .is_some_and(|sel| sel.range() == ((1, arg_start), (1, arg_end)))
+        })
     });
 }
 
@@ -1349,7 +1345,7 @@ fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
     // 服务器依次应用收到的增量，得到的内容要和编辑器里一样。
     let trace = || std::fs::read_to_string(&trace_path).unwrap_or_default();
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let tab = w.state().editor.pane(0).and_then(|pane| pane.active_tab());
+        let tab = w.state().editor.pane.active_tab();
         let expected = "use auto_import;\nfn main() {}stubFn(xy)\n";
         tab.is_some_and(|tab| tab.buffer.text() == expected)
             && trace().contains(&format!("text {}", serde_json::json!(expected)))
@@ -1730,7 +1726,7 @@ fn test_inlay_hints_are_applied_for_single_line_file() {
     open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
+        let Some(tab) = w.state().editor.pane.active_tab() else {
             return false;
         };
         tab.inlay_hint_line(0)
@@ -1769,7 +1765,7 @@ fn test_inlay_hints_refresh_after_viewport_size_change() {
     }
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
+        let Some(tab) = w.state().editor.pane.active_tab() else {
             return false;
         };
         tab.inlay_hint_line(22)
@@ -1806,7 +1802,7 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
     }
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
+        let Some(tab) = w.state().editor.pane.active_tab() else {
             return false;
         };
         tab.inlay_hint_line(0)
@@ -1822,7 +1818,7 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
     let _ = workbench.handle_input(&InputEvent::Mouse(scroll));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
+        let Some(tab) = w.state().editor.pane.active_tab() else {
             return false;
         };
 

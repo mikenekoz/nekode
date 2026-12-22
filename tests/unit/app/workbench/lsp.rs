@@ -71,7 +71,7 @@ fn the_changes_bring_the_server_to_the_same_text() {
     ];
     for command in commands {
         let version = tab.edit_version;
-        tab.apply_command(command.clone(), 0, &config);
+        tab.apply_command(command.clone(), &config);
         if tab.edit_version == version {
             continue;
         }

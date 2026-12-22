@@ -29,7 +29,6 @@ pub(in crate::app::workbench) struct CompletionDocState {
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app::workbench) struct IdleHoverTarget {
-    pub(in crate::app::workbench) pane: usize,
     pub(in crate::app::workbench) row: usize,
     pub(in crate::app::workbench) col: usize,
     pub(in crate::app::workbench) anchor: (u16, u16),

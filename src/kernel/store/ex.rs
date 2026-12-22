@@ -128,10 +128,6 @@ impl super::Store {
         })
     }
 
-    fn pane(&self) -> usize {
-        self.state.ui.editor_layout.active_pane
-    }
-
     /// 要有打开的文件才能做的。
     fn run_ex_on(
         &mut self,
@@ -139,7 +135,6 @@ impl super::Store {
         rows: Rows,
         command: Ex,
     ) -> Result<DispatchResult, Failure> {
-        let pane = self.pane();
         let tab = self.state.active_tab().ok_or("No open file")?;
         let last = tab.last_row();
         let (_, column) = tab.buffer.cursor();
@@ -165,11 +160,11 @@ impl super::Store {
             Ex::Close { force } => {
                 let tab_ids = vec![tab_id];
                 match force {
-                    true => self.run_pending(PendingAction::CloseTabs { pane, tab_ids }),
-                    false => self.close_tabs(pane, tab_ids),
+                    true => self.run_pending(PendingAction::CloseTabs { tab_ids }),
+                    false => self.close_tabs(tab_ids),
                 }
             }
-            Ex::StopHighlighting => self.editor(EditorAction::StopHighlighting { pane }),
+            Ex::StopHighlighting => self.editor(EditorAction::StopHighlighting),
             Ex::Operate {
                 operator,
                 register,
@@ -193,7 +188,6 @@ impl super::Store {
                 for _ in 0..times {
                     let command = command.clone();
                     let once = self.editor(EditorAction::OnRow {
-                        pane,
                         row: first,
                         command,
                     });
@@ -210,7 +204,6 @@ impl super::Store {
                 }
                 let command = Command::Vim(VimCommand::Join { count, spaced });
                 self.editor(EditorAction::OnRow {
-                    pane,
                     row: first,
                     command,
                 })
@@ -219,7 +212,6 @@ impl super::Store {
                 // `:0pu` 贴在第一行上面。
                 let above_all = matches!(&rows, Rows::One(at) if self.line_of(tab, at) == Ok(0));
                 self.editor(EditorAction::PutRows {
-                    pane,
                     row: end,
                     register,
                     before: before || above_all,
@@ -294,8 +286,7 @@ impl super::Store {
             let column = column.unwrap_or_else(|| tab.indent_col(row));
             let rope = tab.buffer.rope();
             let byte_offset = rope.char_to_byte(tab.buffer.pos_to_char((row, column)));
-            let pane = self.pane();
-            let moved = self.editor(EditorAction::GotoByteOffset { pane, byte_offset });
+            let moved = self.editor(EditorAction::GotoByteOffset { byte_offset });
             result.state_changed |= moved.state_changed;
             result.effects.extend(moved.effects);
         }
@@ -368,11 +359,10 @@ impl super::Store {
         if !pattern.is_empty() {
             return compile_vim(pattern, ignore_case);
         }
-        let pane = self.state.editor.pane(self.pane());
-        let query = pane.map(|pane| &pane.search_bar.query);
-        match query.filter(|query| !query.pattern.is_empty()) {
-            Some(query) => Ok(query.compile()?.into_regex()),
-            None => Err("Nothing was searched for yet".to_string()),
+        let query = &self.state.editor.pane.search_bar.query;
+        match query.pattern.is_empty() {
+            false => Ok(query.compile()?.into_regex()),
+            true => Err("Nothing was searched for yet".to_string()),
         }
     }
 
@@ -387,8 +377,7 @@ impl super::Store {
             is_regex: true,
             whole_word: false,
         };
-        let pane = self.pane();
-        self.editor(EditorAction::SetSearch { pane, query });
+        self.editor(EditorAction::SetSearch { query });
     }
 
     fn substitute(
@@ -483,17 +472,16 @@ impl super::Store {
         let Some(asking) = self.state.ui.substituting.take() else {
             return DispatchResult::changed(false);
         };
-        let pane = self.pane();
         let tab = self.state.active_tab();
         let is_same =
             |tab: &&EditorTabState| (tab.id, tab.edit_version) == (asking.tab_id, asking.version);
         let Some(tab) = tab.filter(is_same) else {
             // 别的程序改了文件，找到的位置都不对了。
-            self.editor(EditorAction::Preview { pane, edits: None });
+            self.editor(EditorAction::Preview { edits: None });
             return self.set_notice("The text changed, nothing replaced".to_string(), true);
         };
         let Some((next, rest)) = asking.left.split_first() else {
-            self.editor(EditorAction::Preview { pane, edits: None });
+            self.editor(EditorAction::Preview { edits: None });
             return self.apply_substitute(asking.tab_id, asking.accepted);
         };
         let byte_offset = tab.buffer.rope().char_to_byte(next.0.start);
@@ -504,9 +492,9 @@ impl super::Store {
         let message = format!("{message} ({} left)", rest.len() + 1);
         let edits = asking.accepted.iter().chain([next]).cloned().collect();
         self.state.ui.substituting = Some(asking);
-        self.editor(EditorAction::GotoByteOffset { pane, byte_offset });
+        self.editor(EditorAction::GotoByteOffset { byte_offset });
         let edits = Some(edits);
-        self.editor(EditorAction::Preview { pane, edits });
+        self.editor(EditorAction::Preview { edits });
         let answer = PendingAction::Substitute;
         let choices = [
             (KeyCode::Char('y'), "Yes", answer(SubstituteAnswer::Yes)),
@@ -547,9 +535,7 @@ impl super::Store {
     /// 边打 `:s/…/…/` 边在正文里显示换完的样子。
     pub(super) fn preview_ex(&mut self) -> bool {
         let edits = self.previewed();
-        let pane = self.pane();
-        self.editor(EditorAction::Preview { pane, edits })
-            .state_changed
+        self.editor(EditorAction::Preview { edits }).state_changed
     }
 
     fn previewed(&self) -> Option<Vec<Replacement>> {
@@ -699,16 +685,12 @@ impl super::Store {
         let toggled = name.strip_suffix('!').or_else(|| name.strip_prefix("inv"));
         let turned_off = name.strip_prefix("no").filter(|_| toggled.is_none());
         let name = toggled.or(turned_off).unwrap_or(name);
-        let pane = self.pane();
         let config = &mut self.state.editor.config;
         let is_on = match name {
             "nu" | "number" => &mut config.show_line_numbers,
             "rnu" | "relativenumber" => &mut config.relative_line_numbers,
             "ic" | "ignorecase" => {
-                let Some(pane) = self.state.editor.panes.get_mut(pane) else {
-                    return Ok(());
-                };
-                let case = &mut pane.search_bar.query.case_sensitive;
+                let case = &mut self.state.editor.pane.search_bar.query.case_sensitive;
                 *case = match toggled {
                     Some(_) => !*case,
                     None => turned_off.is_some(),
@@ -716,7 +698,7 @@ impl super::Store {
                 return Ok(());
             }
             "hls" | "hlsearch" if turned_off.is_some() => {
-                self.editor(EditorAction::StopHighlighting { pane });
+                self.editor(EditorAction::StopHighlighting);
                 return Ok(());
             }
             "ts" | "tabstop" => {

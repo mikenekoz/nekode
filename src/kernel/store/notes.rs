@@ -35,16 +35,14 @@ impl super::Store {
     /// 打开着的文件变了之后，让批注跟着代码走，并更新行号旁的标记。
     pub fn follow_notes(&mut self) {
         let notes = &mut self.state.notes;
-        for pane in &mut self.state.editor.panes {
-            for tab in &mut pane.tabs {
-                // 绝大多数时候没有批注，什么都不用算。
-                if notes.is_empty() && tab.note_marks.is_empty() {
-                    continue;
-                }
-                if let Some(path) = &tab.path {
-                    notes.follow(path, tab.buffer.rope());
-                    tab.note_marks = notes.marks_in(path);
-                }
+        for tab in &mut self.state.editor.pane.tabs {
+            // 绝大多数时候没有批注，什么都不用算。
+            if notes.is_empty() && tab.note_marks.is_empty() {
+                continue;
+            }
+            if let Some(path) = &tab.path {
+                notes.follow(path, tab.buffer.rope());
+                tab.note_marks = notes.marks_in(path);
             }
         }
     }
@@ -150,9 +148,8 @@ impl super::Store {
     fn leave_visual_mode(&mut self) {
         let has_selection = |tab: &EditorTabState| tab.buffer.selection().is_some();
         if self.state.editor.config.vim_mode && self.state.active_tab().is_some_and(has_selection) {
-            let pane = self.state.ui.editor_layout.active_pane;
             let escape = Command::Vim(VimCommand::Escape);
-            self.state.editor.apply_command(pane, escape);
+            self.state.editor.apply_command(escape);
         }
     }
 
