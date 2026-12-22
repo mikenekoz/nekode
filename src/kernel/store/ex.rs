@@ -287,6 +287,7 @@ impl super::Store {
         row: Option<usize>,
         column: Option<usize>,
     ) -> DispatchResult {
+        let edits = self.with_line_breaks_of(tab_id, edits);
         let mut result = self.editor(EditorAction::ReplaceRanges { tab_id, edits });
         if let (Some(row), Some(tab)) = (row, self.state.active_tab()) {
             let row = row.min(tab.last_row());
@@ -299,6 +300,18 @@ impl super::Store {
             result.effects.extend(moved.effects);
         }
         result
+    }
+
+    /// 换上去的文字里，换行也用文件自己的那一种。
+    fn with_line_breaks_of(&self, tab_id: TabId, mut edits: Vec<Replacement>) -> Vec<Replacement> {
+        let tab = self.state.active_tab().filter(|tab| tab.id == tab_id);
+        if tab.is_some_and(|tab| tab.buffer.line_break() == "\r\n") {
+            for (_, text) in edits.iter_mut().filter(|(_, text)| text.contains('\n')) {
+                // 抄来的内容可能已经带着 `\r\n`。
+                *text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            }
+        }
+        edits
     }
 
     // ==================== 范围 ====================
@@ -397,7 +410,7 @@ impl super::Store {
             }
         };
         let tab = self.state.active_tab().ok_or("No open file")?;
-        let (rope, version) = (tab.buffer.rope().clone(), tab.edit_version);
+        let rope = tab.buffer.rope().clone();
         let regex = self.regex_of(&wanted.pattern, wanted.ignore_case)?;
         let template = wanted.template.as_deref().unwrap_or_default();
         let found = Substitution::new(regex, template, wanted.every_match);
@@ -409,10 +422,24 @@ impl super::Store {
                 pattern => format!("Not found: {pattern}"),
             });
         }
+        Ok(self.finish_substitute(tab_id, wanted, found))
+    }
+
+    /// 要换的地方都找到了：按标记只数一数、逐个问，或者直接换。
+    fn finish_substitute(
+        &mut self,
+        tab_id: TabId,
+        wanted: Substitute,
+        found: Vec<Replacement>,
+    ) -> DispatchResult {
+        let Some(tab) = self.state.active_tab().filter(|tab| tab.id == tab_id) else {
+            return DispatchResult::changed(false);
+        };
+        let (rope, version) = (tab.buffer.rope().clone(), tab.edit_version);
         let (counts, confirms) = (wanted.counts, wanted.confirms);
         self.state.ui.last_substitute = Some(wanted);
         if counts {
-            return Ok(self.set_notice(tally("match", "matches", &rope, &found), false));
+            return self.set_notice(tally("match", "matches", &rope, &found), false);
         }
         if confirms {
             self.state.ui.substituting = Some(Substituting {
@@ -421,9 +448,9 @@ impl super::Store {
                 left: found,
                 accepted: Vec::new(),
             });
-            return Ok(self.ask_next_substitute());
+            return self.ask_next_substitute();
         }
-        Ok(self.apply_substitute(tab_id, found))
+        self.apply_substitute(tab_id, found)
     }
 
     fn apply_substitute(&mut self, tab_id: TabId, found: Vec<Replacement>) -> DispatchResult {
@@ -598,7 +625,7 @@ impl super::Store {
         let found = runs
             .flat_map(|run| found.replacements(&rope, run))
             .collect();
-        Ok(self.apply_substitute(tab_id, found))
+        Ok(self.finish_substitute(tab_id, substitute, found))
     }
 
     // ==================== 文件和设置 ====================

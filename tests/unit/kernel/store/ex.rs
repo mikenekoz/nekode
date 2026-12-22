@@ -360,3 +360,30 @@ fn putting_the_clipboard_adds_whole_lines() {
     });
     assert_eq!(text(&store), "abc\nfoo\ndef\n");
 }
+
+#[test]
+fn replacing_on_matching_lines_can_count_or_ask_first() {
+    let mut store = open("a\nb\n", 0);
+    ex(&mut store, "g/a/s/a//n");
+    assert_eq!(text(&store), "a\nb\n");
+    assert_eq!(notice(&store), "1 match on 1 line");
+
+    ex(&mut store, "g/a/s/a/x/c");
+    assert_eq!(text(&store), "a\nb\n");
+    answer(&mut store, "Yes");
+    assert_eq!(text(&store), "x\nb\n");
+}
+
+#[test]
+fn new_line_breaks_are_the_ones_the_file_uses() {
+    let cases = [
+        ("b\r\na\r\n", "%sort", "a\r\nb\r\n"),
+        ("a\r\nb\r\n", "t.", "a\r\na\r\nb\r\n"),
+        ("a\r\nb\r\nc\r\n", "m$", "b\r\nc\r\na\r\n"),
+        ("a,b\r\n", r"s/,/,\r/", "a,\r\nb\r\n"),
+        ("a,b\n", r"s/,/,\r/", "a,\nb\n"),
+    ];
+    for (before, line, expected) in cases {
+        assert_eq!(after(before, 0, line), expected, "{line}");
+    }
+}
