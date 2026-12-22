@@ -16,7 +16,7 @@ fn directories_become_the_workspace_root() {
     let (_dir, cwd) = workspace();
     let absolute = cwd.join("workspace");
     for (arg, root) in [
-        (None, &cwd),
+        (None::<&str>, &cwd),
         (Some("workspace"), &absolute),
         (absolute.to_str(), &absolute),
     ] {
@@ -75,4 +75,16 @@ fn a_missing_folder_is_an_error() {
         let err = resolve_startup_paths(&cwd, Some(arg)).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{arg}");
     }
+}
+
+/// macOS 的文件系统不收这样的名字。
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_can_be_opened() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_dir, cwd) = workspace();
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    std::fs::write(cwd.join(name), "hello\n").unwrap();
+    let startup = resolve_startup_paths(&cwd, Some(name)).unwrap();
+    assert_eq!(startup.open_file, Some(cwd.join(name)));
 }

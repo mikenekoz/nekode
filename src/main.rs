@@ -1,5 +1,7 @@
 use std::{
-    env, io,
+    env,
+    ffi::OsString,
+    io,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
@@ -35,10 +37,11 @@ struct StartupPaths {
 }
 
 fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    // 文件名不一定是 UTF-8。
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
     if let [flag, source] = &args[..] {
         if flag == input_source::FLAG {
-            input_source::run_switch(source);
+            input_source::run_switch(&source.to_string_lossy());
             return Ok(());
         }
     }
@@ -62,9 +65,10 @@ fn main() -> io::Result<()> {
         eprintln!("error: too many arguments\n\n{USAGE}");
         std::process::exit(2);
     }
-    let path = args.first().map(String::as_str);
-    if let Some(option) = path.filter(|path| path.starts_with('-') && !Path::new(path).exists()) {
-        eprintln!("error: unknown option {option}\n\n{USAGE}");
+    let path = args.first().map(Path::new);
+    let is_option = |path: &&Path| path.to_string_lossy().starts_with('-') && !path.exists();
+    if let Some(option) = path.filter(is_option) {
+        eprintln!("error: unknown option {}\n\n{USAGE}", option.display());
         std::process::exit(2);
     }
 
@@ -80,7 +84,8 @@ fn main() -> io::Result<()> {
     }
 
     let startup = resolve_startup_paths(&cwd, path).unwrap_or_else(|e| {
-        eprintln!("error: cannot open {}: {e}", path.unwrap_or("."));
+        let path = path.unwrap_or(Path::new("."));
+        eprintln!("error: cannot open {}: {e}", path.display());
         std::process::exit(1);
     });
 
@@ -105,11 +110,18 @@ fn main() -> io::Result<()> {
         let prev = std::panic::take_hook();
         let restorer = restorer.clone();
         let main = std::thread::current().id();
+        let log_dir = logging_guard
+            .as_ref()
+            .map(|guard| guard.log_dir().to_owned());
         std::panic::set_hook(Box::new(move |info| {
-            if ends_program(main) {
+            let ends_program = ends_program(main);
+            if ends_program {
                 let _ = restorer.restore();
             }
             prev(info);
+            if let Some(dir) = log_dir.as_ref().filter(|_| ends_program) {
+                eprintln!("Log dir: {}", dir.display());
+            }
         }));
     }
 
@@ -360,7 +372,7 @@ fn run_session(
 }
 
 /// 参数是目录时直接作为工作区；是文件时用当前目录，文件不在里面就用它所在的目录。
-fn resolve_startup_paths(cwd: &Path, arg: Option<&str>) -> io::Result<StartupPaths> {
+fn resolve_startup_paths(cwd: &Path, arg: Option<impl AsRef<Path>>) -> io::Result<StartupPaths> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let path = arg.map_or_else(|| cwd.clone(), |arg| cwd.join(arg));
     let (path, is_dir) = match std::fs::metadata(&path) {

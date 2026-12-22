@@ -42,8 +42,10 @@ pub fn init() -> Option<LoggingGuard> {
         return None;
     }
 
-    std::panic::set_hook(Box::new(|panic_info| {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic_info| {
         tracing::error!(panic = %panic_info, "panic");
+        print(panic_info);
     }));
 
     tracing::info!(log_dir = %log_dir.display(), "tracing initialized");
@@ -65,3 +67,7 @@ fn app_data_dir() -> Option<PathBuf> {
     };
     Some(base.join("nekode"))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/logging.rs"]
+mod tests;
