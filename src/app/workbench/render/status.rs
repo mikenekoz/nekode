@@ -12,7 +12,8 @@ use crate::ui::core::style::{Color, Style as UiStyle};
 use crate::views::{severity_color, severity_icon};
 use unicode_width::UnicodeWidthStr;
 
-/// 状态栏上的一段信息。放不下时按 `rank` 从大到小依次舍弃，0 始终保留。
+/// 状态栏上的一段信息。放不下时按 `rank` 从大到小依次舍弃，0 始终保留；
+/// 还是放不下，就缩短左边最后一段。
 struct Segment {
     text: String,
     color: Color,
@@ -54,6 +55,12 @@ impl Workbench {
             };
             left.retain(|segment| segment.rank != rank);
             right.retain(|segment| segment.rank != rank);
+        }
+        let taken = segments_width(&left) + segments_width(&right) + 1;
+        let excess = taken.saturating_sub(area.w.into());
+        if let Some(last) = left.last_mut().filter(|_| excess > 0) {
+            let width = last.text.width().saturating_sub(excess);
+            shorten(&mut last.text, width);
         }
 
         let mut paint = |mut x: u16, segments: Vec<Segment>| {
@@ -210,11 +217,19 @@ fn task_text(status: &LspServerStatus) -> Option<String> {
     } else if let Some(message) = task.message.as_deref().filter(|m| !m.is_empty()) {
         text = format!("{text} {message}");
     }
-    if text.width() > MAX_TASK_WIDTH {
-        text.truncate(truncate_to_width(&text, MAX_TASK_WIDTH - 1));
+    shorten(&mut text, MAX_TASK_WIDTH);
+    Some(text)
+}
+
+/// 比 `width` 宽就截短，末尾加上省略号。
+fn shorten(text: &mut String, width: usize) {
+    if text.width() <= width {
+        return;
+    }
+    text.truncate(truncate_to_width(text, width.saturating_sub(1)));
+    if width > 0 {
         text.push('…');
     }
-    Some(text)
 }
 
 /// 按 Tab 键插入什么。

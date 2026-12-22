@@ -2098,6 +2098,33 @@ fn start_page_picture_needs_room_and_never_covers_the_menu() {
     assert!(left_edge(&mut workbench, 160, 40).is_some_and(|gap| gap > 0));
 }
 
+#[test]
+fn a_long_notice_is_shortened_to_leave_room_for_the_position() {
+    let (_dir, mut workbench) = workbench_with_file("one\ntwo\n");
+    for text in [
+        "The text changed meanwhile, nothing applied",
+        "没能存盘：磁盘已经满了，请先清理一下再试",
+    ] {
+        workbench.dispatch_kernel(KernelAction::ShowInfo(text.to_string()));
+        for width in 24..40 {
+            let row = screen(&mut workbench, width, 10).pop().unwrap();
+            let (notice, position) = row.split_once('…').expect(&row);
+            // 宽字符后面那一格是空的。
+            let shown = notice.replace(' ', "");
+            assert!(
+                shown.len() > 6 && text.replace(' ', "").starts_with(&shown),
+                "{row}"
+            );
+            assert_eq!(position.trim(), "1:1", "{row}");
+        }
+        let row = screen(&mut workbench, 100, 10).pop().unwrap();
+        assert!(
+            row.replace(' ', "").contains(&text.replace(' ', "")),
+            "{row}"
+        );
+    }
+}
+
 fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();
