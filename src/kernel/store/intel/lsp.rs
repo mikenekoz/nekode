@@ -155,7 +155,6 @@ impl super::super::Store {
         } = edit;
         let mut pending_file_edits: Vec<LspWorkspaceFileEdit> = Vec::new();
         let mut any_changed = false;
-        let mut open_paths_changed = false;
         let mut rename_forward: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut rename_backward: HashMap<PathBuf, PathBuf> = HashMap::new();
         for op in &resource_ops {
@@ -177,9 +176,6 @@ impl super::super::Store {
             let mut targets = open_tabs_for_path(&self.state.editor, &file_edit.path);
             if let Some(old_path) = rename_backward.get(&file_edit.path) {
                 targets.extend(open_tabs_for_path(&self.state.editor, old_path));
-            }
-            if let Some(new_path) = rename_forward.get(&file_edit.path) {
-                targets.extend(open_tabs_for_path(&self.state.editor, new_path));
             }
             targets.sort_unstable();
             targets.dedup();
@@ -220,29 +216,7 @@ impl super::super::Store {
             }
         }
 
-        for op in &resource_ops {
-            let LspResourceOp::RenameFile {
-                old_path, new_path, ..
-            } = op
-            else {
-                continue;
-            };
-
-            for pane in &mut self.state.editor.panes {
-                for tab in &mut pane.tabs {
-                    if tab.path.as_ref() == Some(old_path) {
-                        tab.set_path(new_path.clone());
-                        open_paths_changed = true;
-                    }
-                }
-            }
-        }
-
-        if open_paths_changed {
-            self.state.editor.open_paths_version =
-                self.state.editor.open_paths_version.saturating_add(1);
-        }
-
+        // 标签页的路径等磁盘上改好了名再改：改名可能失败。
         if !resource_ops.is_empty() || !pending_file_edits.is_empty() {
             effects.push(Effect::ApplyFileEdits {
                 position_encoding: encoding,
@@ -251,7 +225,7 @@ impl super::super::Store {
             });
         }
 
-        any_changed || open_paths_changed
+        any_changed
     }
 
     /// 更新悬停浮层。`session` 比当前的旧就丢掉；是新一次悬停则先清掉上一次的内容。

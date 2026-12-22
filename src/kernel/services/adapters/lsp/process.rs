@@ -8,8 +8,8 @@ use crate::kernel::Action;
 use lsp_server::{Message, Notification, Request};
 use lsp_types::notification::Notification as _;
 use lsp_types::request::Request as _;
-use std::io::{self, BufRead, BufReader, BufWriter};
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
+use std::io::{self, BufRead, BufReader, BufWriter, Read};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -74,6 +74,7 @@ impl Outbox {
 }
 
 pub(super) struct LspProcess {
+    pub(super) started: Instant,
     pub(super) outbox: Arc<Mutex<Outbox>>,
     pub(super) child: Child,
 }
@@ -89,6 +90,9 @@ impl Drop for LspProcess {
         let _ = self.child.wait();
     }
 }
+
+/// 运行这么久没有崩溃，就当它是好的。
+const STABLE_AFTER: Duration = Duration::from_secs(30);
 
 impl LspClient {
     pub(super) fn schedule_restart_backoff(&mut self) {
@@ -108,13 +112,13 @@ impl LspClient {
             .as_ref()
             .map(|process| lock(&process.outbox).connection());
         match connection {
-            Some(Connection::Starting) => return true,
-            Some(Connection::Ready) => {
-                self.restart_attempts = 0;
-                return true;
-            }
+            Some(Connection::Starting | Connection::Ready) => return true,
             Some(Connection::Failed) => {
-                self.process = None;
+                let process = self.process.take();
+                // 运行过一阵才算好了；一启动就崩溃的，要越等越久。
+                if process.is_some_and(|process| process.started.elapsed() >= STABLE_AFTER) {
+                    self.restart_attempts = 0;
+                }
                 self.doc_versions.clear();
                 lock(&self.in_flight).clear();
                 self.schedule_restart_backoff();
@@ -166,6 +170,7 @@ impl LspClient {
         let outbox = Arc::new(Mutex::new(Outbox::new(tx)));
         // 下面哪一步失败了，`process` 被丢掉时进程也会结束。
         let process = LspProcess {
+            started: Instant::now(),
             outbox: outbox.clone(),
             child,
         };
@@ -252,13 +257,22 @@ fn write_loop(stdin: ChildStdin, rx: mpsc::Receiver<Message>) {
     }
 }
 
+/// 一行一行地读到结束。不是 UTF-8 的字符换成 `�`，不能因为它停下：服务器还在往里写。
+pub(super) fn text_lines(mut from: impl BufRead) -> impl Iterator<Item = String> {
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        let len = from.read_until(b'\n', &mut line).ok()?;
+        (len > 0).then(|| String::from_utf8_lossy(&line).trim_end().to_string())
+    })
+}
+
 /// 把服务器的错误输出写进日志，每秒最多 20 行。
-fn log_stderr(stderr: ChildStderr) {
+fn log_stderr(stderr: impl Read) {
     const WINDOW: Duration = Duration::from_secs(1);
     const MAX_LINES: usize = 20;
     let mut window_started = Instant::now();
     let mut lines = 0;
-    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+    for line in text_lines(BufReader::new(stderr)) {
         if window_started.elapsed() >= WINDOW {
             if lines > MAX_LINES {
                 tracing::warn!(dropped = lines - MAX_LINES, "lsp stderr rate-limited");
@@ -266,7 +280,6 @@ fn log_stderr(stderr: ChildStderr) {
             window_started = Instant::now();
             lines = 0;
         }
-        let line = line.trim_end();
         if !line.is_empty() {
             lines += 1;
             if lines <= MAX_LINES {

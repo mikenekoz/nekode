@@ -9,6 +9,7 @@ use crate::kernel::state::{
 };
 use crate::models::{FileTree, LoadState, NodeKind, Selection};
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::time::Instant;
 use tempfile::tempdir;
 
@@ -1195,4 +1196,39 @@ fn symbols_from_every_server_are_listed_together() {
     let items = vec![found("d")];
     let _ = store.dispatch(Action::LspWorkspaceSymbols { items });
     assert_eq!(names(&store), ["c"]);
+}
+
+#[test]
+fn a_file_renamed_by_the_server_keeps_its_path_until_that_is_done() {
+    use crate::kernel::services::ports::LspResourceOp;
+    let mut store = new_store();
+    let root = store.state.workspace_root.clone();
+    let (from, to) = (root.join("foo.rs"), root.join("bar.rs"));
+    for path in [&to, &from] {
+        let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+            pane: 0,
+            path: path.clone(),
+            content: "foo".to_string(),
+        }));
+    }
+    let version = store.state.active_tab().unwrap().edit_version;
+    let Action::LspApplyWorkspaceEdit { mut edit } = replace_first_char(&from, version) else {
+        unreachable!();
+    };
+    edit.resource_ops = vec![LspResourceOp::RenameFile {
+        old_path: from.clone(),
+        new_path: to.clone(),
+        overwrite: false,
+        ignore_if_exists: false,
+    }];
+    let result = store.dispatch(Action::LspApplyWorkspaceEdit { edit });
+    assert!(matches!(
+        &result.effects[..],
+        [Effect::ApplyFileEdits { .. }]
+    ));
+    let tabs = store.state.editor.panes[0].tabs.iter();
+    let tabs = tabs.map(|tab| (tab.path.as_ref().unwrap(), tab.buffer.text()));
+    // 磁盘上可能改不了名：那里已经有别的文件。
+    let expected = [(&to, "foo".to_string()), (&from, "Xoo".to_string())];
+    assert_eq!(tabs.collect::<Vec<_>>(), expected);
 }

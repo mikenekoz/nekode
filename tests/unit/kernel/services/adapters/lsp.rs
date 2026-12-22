@@ -87,6 +87,7 @@ fn connected_client() -> (LspClient, Receiver<Message>) {
     let child = std::process::Command::new("/bin/sleep").arg("30").spawn();
     let mut client = client();
     client.process = Some(LspProcess {
+        started: Instant::now(),
         outbox: Arc::new(Mutex::new(outbox)),
         child: child.expect("spawn a process"),
     });
@@ -105,6 +106,32 @@ fn sent(rx: &Receiver<Message>) -> Vec<String> {
         Message::Response(response) => format!("answer {}", response.id),
     });
     messages.collect()
+}
+
+#[test]
+fn a_server_that_keeps_crashing_is_restarted_less_and_less_often() {
+    for (ran_for, longest) in [(0, 5000), (60, 200)] {
+        let (mut client, _rx) = connected_client();
+        client.restart_attempts = 5;
+        assert!(client.ensure_started());
+        let process = client.process.as_mut().unwrap();
+        process.started -= Duration::from_secs(ran_for);
+        lock(&process.outbox).fail();
+        assert!(!client.ensure_started());
+        let until = client.restart_backoff_until.unwrap();
+        let delay = until.saturating_duration_since(Instant::now());
+        let longest = Duration::from_millis(longest);
+        assert!(delay <= longest && delay > longest / 2, "{delay:?}");
+    }
+}
+
+#[test]
+fn a_log_line_in_another_encoding_does_not_end_the_log() {
+    let lines = process::text_lines(&b"ok\n\xff\xfe\nafter\n"[..]);
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        ["ok", "\u{fffd}\u{fffd}", "after"]
+    );
 }
 
 #[test]
