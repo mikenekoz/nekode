@@ -5,6 +5,7 @@ pub mod command_line;
 pub mod completion;
 pub mod editor;
 pub mod effect;
+pub mod ex;
 pub mod file_finder;
 pub mod jumps;
 pub mod language;
@@ -15,6 +16,7 @@ pub mod search;
 pub mod services;
 pub mod state;
 pub mod store;
+pub mod vim;
 
 pub use action::Action;
 pub use editor::{EditorAction, EditorState};

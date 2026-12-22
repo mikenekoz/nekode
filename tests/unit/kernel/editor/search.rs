@@ -1,3 +1,4 @@
+use crate::core::edit::Motion;
 use crate::core::Command;
 use crate::kernel::editor::{EditorAction, EditorState, SearchBarState};
 use crate::kernel::services::ports::EditorConfig;
@@ -51,7 +52,7 @@ fn text(editor: &EditorState) -> String {
 #[test]
 fn typing_jumps_to_the_first_match_after_the_cursor() {
     let mut editor = editor_with("foo\nbar\nfob foo\n");
-    run(&mut editor, Command::CursorDown);
+    run(&mut editor, Command::Move(Motion::Down, 1));
     run(&mut editor, Command::Find);
     input(&mut editor, "fo");
     assert_eq!(place(&editor), (Some(1), 3, (2, 0)));
@@ -167,7 +168,7 @@ fn replacing_one_moves_on_to_the_next() {
 fn replacing_shows_the_match_before_changing_it() {
     let mut editor = editor_with("a b a");
     start_replacing(&mut editor, "a", "c");
-    run(&mut editor, Command::CursorRight);
+    run(&mut editor, Command::Move(Motion::Right, 1));
     run(&mut editor, Command::EditorSearchBarReplaceCurrent);
     assert_eq!(text(&editor), "a b a");
     run(&mut editor, Command::EditorSearchBarReplaceCurrent);

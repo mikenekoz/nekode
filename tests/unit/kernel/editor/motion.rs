@@ -1,47 +1,52 @@
 use super::super::marked::{open, run, show};
 use super::*;
+use crate::core::edit::Motion;
 use crate::kernel::services::ports::LspFoldingRange;
 
 #[test]
 fn moving() {
     use Command::*;
     let cases = [
-        (CursorLeft, "a👍^b", "a^👍b"),
-        (CursorLeft, "a\r\n^b", "a^\r\nb"),
-        (CursorRight, "a^\r\nb", "a\r\n^b"),
-        (CursorRight, "ab^", "ab^"),
-        (CursorLineStart, "a\nb^b", "a\n^bb"),
-        (CursorLineEnd, "a^中\r\nb", "a中^\r\nb"),
-        (CursorFileStart, "a\nb^", "^a\nb"),
-        (CursorFileEnd, "^a\nbb", "a\nbb^"),
+        (Move(Motion::Left, 1), "a👍^b", "a^👍b"),
+        (Move(Motion::Left, 1), "a\r\n^b", "a^\r\nb"),
+        (Move(Motion::Right, 1), "a^\r\nb", "a\r\n^b"),
+        (Move(Motion::Right, 1), "ab^", "ab^"),
+        (Move(Motion::LineStart, 1), "a\nb^b", "a\n^bb"),
+        (Move(Motion::LineEnd, 1), "a^中\r\nb", "a中^\r\nb"),
+        (Move(Motion::FileStart, 1), "a\nb^", "^a\nb"),
+        (Move(Motion::FileEnd, 1), "^a\nbb", "a\nbb^"),
         // 单词：标点和空白都跳过去，下划线算在单词里。
-        (CursorWordLeft, "let foo_bar();^", "let ^foo_bar();"),
-        (CursorWordLeft, "let foo_^bar", "let ^foo_bar"),
-        (CursorWordLeft, "你好，世界^", "你好，^世界"),
-        (CursorWordLeft, "  ^", "^  "),
-        (CursorWordLeft, "ab\n^c", "ab^\nc"),
-        (CursorWordRight, "^foo_bar(); x", "foo_bar(); ^x"),
-        (CursorWordRight, "x ^= y", "x = ^y"),
-        (CursorWordRight, "a^\nb", "a\n^b"),
+        (
+            Move(Motion::WordLeft, 1),
+            "let foo_bar();^",
+            "let ^foo_bar();",
+        ),
+        (Move(Motion::WordLeft, 1), "let foo_^bar", "let ^foo_bar"),
+        (Move(Motion::WordLeft, 1), "你好，世界^", "你好，^世界"),
+        (Move(Motion::WordLeft, 1), "  ^", "^  "),
+        (Move(Motion::WordLeft, 1), "ab\n^c", "ab^\nc"),
+        (Move(Motion::WordRight, 1), "^foo_bar(); x", "foo_bar(); ^x"),
+        (Move(Motion::WordRight, 1), "x ^= y", "x = ^y"),
+        (Move(Motion::WordRight, 1), "a^\nb", "a\n^b"),
         // 有选区时按左右键停在那一头，别的方向从光标出发。
-        (CursorLeft, "a~bc^d", "a^bcd"),
-        (CursorRight, "a^bc~d", "abc^d"),
-        (CursorLineEnd, "a~b^cd", "abcd^"),
+        (Move(Motion::Left, 1), "a~bc^d", "a^bcd"),
+        (Move(Motion::Right, 1), "a^bc~d", "abc^d"),
+        (Move(Motion::LineEnd, 1), "a~b^cd", "abcd^"),
         (ClearSelection, "a~b^cd", "ab^cd"),
-        (ExtendSelectionRight, "a^bc", "a~b^c"),
-        (ExtendSelectionLeft, "a~bc^d", "a~b^cd"),
-        (ExtendSelectionLeft, "a~b^", "a^b"),
-        (ExtendSelectionRight, "ab^", "ab^"),
-        (ExtendSelectionUp, "abc\nab^", "ab^c\nab~"),
-        (ExtendSelectionWordLeft, "foo bar^", "foo ^bar~"),
-        (ExtendSelectionLineStart, "ab^c", "^ab~c"),
-        (ExtendSelectionLineEnd, "a^bc", "a~bc^"),
+        (Select(Motion::Right, 1), "a^bc", "a~b^c"),
+        (Select(Motion::Left, 1), "a~bc^d", "a~b^cd"),
+        (Select(Motion::Left, 1), "a~b^", "a^b"),
+        (Select(Motion::Right, 1), "ab^", "ab^"),
+        (Select(Motion::Up, 1), "abc\nab^", "ab^c\nab~"),
+        (Select(Motion::WordLeft, 1), "foo bar^", "foo ^bar~"),
+        (Select(Motion::LineStart, 1), "ab^c", "^ab~c"),
+        (Select(Motion::LineEnd, 1), "a^bc", "a~bc^"),
         (SelectAll, "a^b\nc", "~ab\nc^"),
         (SelectWord, "foo b^ar", "foo ~bar^"),
         (SelectLine, "a\nb^b\r\nc", "a\n~bb^\r\nc"),
         // 每个光标各走各的，撞上了就并成一个。
-        (CursorLeft, "^a^b c^d", "^ab ^cd"),
-        (ExtendSelectionRight, "^a^bc", "~a~^b^c"),
+        (Move(Motion::Left, 1), "^a^b c^d", "^ab ^cd"),
+        (Select(Motion::Right, 1), "^a^bc", "~a~^b^c"),
         (RemoveSecondaryCursors, "^a^b", "^ab"),
     ];
     for (command, before, after) in cases {
@@ -59,14 +64,14 @@ fn moving_up_and_down_remembers_the_column() {
         run(&mut tab, command);
         assert_eq!(tab.buffer.cursor(), expected);
     };
-    go(Command::CursorDown, (1, 5));
-    go(Command::CursorDown, (2, 1));
-    go(Command::CursorUp, (1, 5));
-    go(Command::CursorUp, (0, 11));
+    go(Command::Move(Motion::Down, 1), (1, 5));
+    go(Command::Move(Motion::Down, 1), (2, 1));
+    go(Command::Move(Motion::Up, 1), (1, 5));
+    go(Command::Move(Motion::Up, 1), (0, 11));
     // 左右移动之后从新的列算起。
-    go(Command::CursorDown, (1, 5));
-    go(Command::CursorLeft, (1, 4));
-    go(Command::CursorUp, (0, 4));
+    go(Command::Move(Motion::Down, 1), (1, 5));
+    go(Command::Move(Motion::Left, 1), (1, 4));
+    go(Command::Move(Motion::Up, 1), (0, 4));
 }
 
 #[test]
@@ -81,12 +86,12 @@ fn turning_pages_keeps_the_cursor_where_it_is_on_screen() {
             (cursor, top)
         );
     };
-    go(Command::PageDown, (13, 4), 10);
-    go(Command::PageDown, (23, 4), 20);
-    go(Command::PageDown, (30, 0), 30);
-    go(Command::PageUp, (20, 4), 20);
-    go(Command::PageUp, (10, 4), 10);
-    go(Command::PageUp, (0, 4), 0);
+    go(Command::Move(Motion::PageDown, 1), (13, 4), 10);
+    go(Command::Move(Motion::PageDown, 1), (23, 4), 20);
+    go(Command::Move(Motion::PageDown, 1), (30, 0), 30);
+    go(Command::Move(Motion::PageUp, 1), (20, 4), 20);
+    go(Command::Move(Motion::PageUp, 1), (10, 4), 10);
+    go(Command::Move(Motion::PageUp, 1), (0, 4), 0);
 }
 
 #[test]
@@ -153,9 +158,9 @@ fn the_cursor_skips_folded_lines_and_unfolds_where_it_has_to_go() {
     };
     tab.set_folding_ranges_from_slice(0, &[fold]);
     run(&mut tab, Command::EditorFold);
-    run(&mut tab, Command::CursorDown);
+    run(&mut tab, Command::Move(Motion::Down, 1));
     assert_eq!(tab.buffer.cursor(), (4, 0));
-    run(&mut tab, Command::CursorLeft);
+    run(&mut tab, Command::Move(Motion::Left, 1));
     assert_eq!(tab.buffer.cursor(), (1, 1));
     assert_eq!(visible_lines(&tab), [0, 1, 4]);
 

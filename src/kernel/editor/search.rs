@@ -3,6 +3,8 @@
 use super::state::{
     EditorPaneState, EditorTabState, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
+use super::viewport::ScreenRow;
+use crate::core::edit::Motion;
 use crate::core::{text_input, Command};
 use crate::models::{Cursor, Match, SearchQuery, TextChange};
 
@@ -14,6 +16,16 @@ pub(super) struct SearchedText {
     version: u64,
 }
 
+/// 正在输入 `/` 或 `?` 后面的内容。
+#[derive(Debug)]
+pub(super) struct SearchPrompt {
+    /// 开始之前的光标和滚动位置，取消时放回去。
+    cursors: Vec<Cursor>,
+    top: ScreenRow,
+    /// 什么都没输入就确认时，用上次的条件。
+    previous: SearchQuery,
+}
+
 impl SearchBarState {
     pub fn height(&self) -> u16 {
         match self.mode {
@@ -21,6 +33,11 @@ impl SearchBarState {
             SearchBarMode::Search => 1,
             SearchBarMode::Replace => 2,
         }
+    }
+
+    /// 正在输入 `/` 后面的内容。
+    pub fn is_prompting(&self) -> bool {
+        self.prompt.is_some()
     }
 
     pub fn show(&mut self, mode: SearchBarMode) {
@@ -32,7 +49,20 @@ impl SearchBarState {
     /// 关掉搜索栏，输入过的内容留着下次用。
     pub fn hide(&mut self) {
         self.visible = false;
+        self.prompt = None;
         self.clear_results();
+    }
+
+    /// 不再标出结果，`n` 还能接着找。
+    pub fn stop_highlighting(&mut self) -> bool {
+        std::mem::take(&mut self.lingers)
+    }
+
+    /// 接下来往后找 `query`，先不标出来。
+    pub fn search_next(&mut self, query: SearchQuery) {
+        self.query = query;
+        self.forward = true;
+        self.lingers = false;
     }
 
     fn clear_results(&mut self) {
@@ -63,6 +93,7 @@ impl SearchBarState {
     }
 
     pub fn insert(&mut self, inserted: &str) {
+        self.query.whole_word = false;
         self.edit_focused(|text, cursor| text_input::insert(text, cursor, inserted));
     }
 
@@ -110,6 +141,23 @@ impl SearchBarState {
         }
     }
 
+    /// 从第 `at` 个字节往一边数第 `count` 处，到头后绕回另一端。
+    fn nth_from(&self, at: usize, forward: bool, count: usize) -> Option<usize> {
+        let total = self.matches.len();
+        if total == 0 {
+            return None;
+        }
+        let steps = count.saturating_sub(1) % total;
+        let index = match forward {
+            true => self.matches.partition_point(|m| m.start <= at) + steps,
+            false => {
+                let before = self.matches.partition_point(|m| m.start < at);
+                before + 2 * total - 1 - steps
+            }
+        };
+        Some(index % total)
+    }
+
     fn current_match(&self) -> Option<Match> {
         self.matches.get(self.current_match_index?).copied()
     }
@@ -129,10 +177,109 @@ impl EditorPaneState {
         self.search_bar.show(mode);
     }
 
+    /// `/` 和 `?`：打开搜索栏，等着输入。
+    pub(super) fn start_search(&mut self, forward: bool) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let bar = &mut self.search_bar;
+        let previous = SearchQuery {
+            pattern: String::new(),
+            whole_word: false,
+            ..bar.query
+        };
+        bar.prompt = Some(SearchPrompt {
+            cursors: tab.cursors(),
+            top: tab.viewport.top(),
+            previous: std::mem::replace(&mut bar.query, previous),
+        });
+        bar.forward = forward;
+        bar.show(SearchBarMode::Search);
+        true
+    }
+
+    /// 边输入边找时，每次都从原来的位置找起。
+    pub(super) fn return_to_prompt(&mut self) {
+        let Some(prompt) = &self.search_bar.prompt else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.set_cursors(prompt.cursors.clone());
+            tab.viewport.scroll_to(prompt.top);
+        }
+    }
+
+    /// 没有确认就关掉：条件和位置都放回去。
+    pub(super) fn cancel_search(&mut self) {
+        self.return_to_prompt();
+        if let Some(prompt) = self.search_bar.prompt.take() {
+            self.search_bar.query = prompt.previous;
+        }
+    }
+
+    /// 回车：关掉搜索栏，跳到第一处。
+    pub(super) fn confirm_search(&mut self, tab_size: u8) -> bool {
+        self.return_to_prompt();
+        let Some(prompt) = self.search_bar.prompt.take() else {
+            return false;
+        };
+        if self.search_bar.query.pattern.is_empty() {
+            self.search_bar.query = prompt.previous;
+        }
+        self.search_bar.hide();
+        let motion = Motion::Search { reversed: false };
+        let found = self.search_motion(motion, 1);
+        if let (Some(motion), Some(tab)) = (found, self.active_tab_mut()) {
+            let command = match tab.has_visual() {
+                true => Command::Select(motion, 1),
+                false => Command::Move(motion, 1),
+            };
+            tab.apply_cursor_command(&command, tab_size);
+        }
+        true
+    }
+
+    /// `n` `*` 这些去哪里。找过之后结果一直标着。
+    pub(super) fn search_motion(&mut self, motion: Motion, count: usize) -> Option<Motion> {
+        let tab = self.tabs.get(self.active)?;
+        let mut from = tab.buffer.cursor_char_offset();
+        let forward = match motion {
+            Motion::Search { reversed } => self.search_bar.forward != reversed,
+            Motion::WordAtCaret { forward, whole } => {
+                let (start, word) = match tab.selected_words() {
+                    Some(selected) => (tab.cursor_ranges().next()?.start, selected),
+                    None => tab.word_at_caret()?,
+                };
+                from = start;
+                self.search_bar.query = SearchQuery {
+                    pattern: word,
+                    case_sensitive: true,
+                    is_regex: false,
+                    whole_word: whole && !tab.buffer.has_selection(),
+                };
+                self.search_bar.forward = forward;
+                forward
+            }
+            motion => return Some(motion),
+        };
+        self.search_bar.lingers = true;
+        self.refresh_search();
+        let rope = self.tabs.get(self.active)?.buffer.rope().clone();
+        let bar = &mut self.search_bar;
+        let index = bar.nth_from(rope.char_to_byte(from), forward, count)?;
+        bar.current_match_index = Some(index);
+        let found = bar.matches[index];
+        Some(Motion::Offset(rope.byte_to_char(found.start)))
+    }
+
     /// 搜索条件、正文或标签页变了，就重新找一遍。光标之后的第一处成为当前匹配。
     pub(super) fn refresh_search(&mut self) -> bool {
         let bar = &mut self.search_bar;
-        let Some(tab) = self.tabs.get(self.active).filter(|_| bar.visible) else {
+        let Some(tab) = self
+            .tabs
+            .get(self.active)
+            .filter(|_| bar.visible || bar.lingers)
+        else {
             let had_results = bar.searched.is_some();
             bar.clear_results();
             return had_results;
@@ -245,6 +392,28 @@ impl EditorPaneState {
 }
 
 impl EditorTabState {
+    fn has_visual(&self) -> bool {
+        self.has_any_selection() || self.cursors()[0].follows_caret()
+    }
+
+    /// 光标下的词，光标不在词上时是这一行后面的第一个，连同它从哪里开始。
+    fn word_at_caret(&self) -> Option<(usize, String)> {
+        let (row, _) = self.buffer.cursor();
+        let line_start = self.buffer.rope().line_to_char(row);
+        let col = self.buffer.cursor_char_offset() - line_start;
+        let line: Vec<char> = self.buffer.line(row).chars().collect();
+        let is_word = |ch: &char| ch.is_alphanumeric() || *ch == '_';
+        let from = col + line.get(col..)?.iter().position(is_word)?;
+        let before = line[..from]
+            .iter()
+            .rev()
+            .take_while(|ch| is_word(ch))
+            .count();
+        let start = from - before;
+        let word = line[start..].iter().take_while(|ch| is_word(ch));
+        Some((line_start + start, word.collect()))
+    }
+
     /// 选中的一段文字，拿来当搜索词。选了多行的不算，那多半是要改它而不是找它。
     pub fn selected_words(&self) -> Option<String> {
         let selected = self.buffer.get_selection_text()?;

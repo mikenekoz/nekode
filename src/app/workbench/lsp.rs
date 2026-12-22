@@ -23,42 +23,26 @@ struct RefreshDelays {
     folding_range: Option<Duration>,
 }
 
-fn refresh_delays(cmd: &Command, timing: &LspInputTimingConfig) -> RefreshDelays {
+/// `edited` 是这条命令有没有改动正文。
+fn refresh_delays(cmd: &Command, edited: bool, timing: &LspInputTimingConfig) -> RefreshDelays {
     let typing = &timing.identifier_debounce_ms;
     let deleting = &timing.delete_debounce_ms;
-    let (inlay_hints, folding_range) = match cmd {
+    let (inlay_hints, folding_range) = match *cmd {
         // 写完一个词或一条语句，马上刷新。
         Command::InsertChar(ch)
-            if timing.boundary_immediate && timing.boundary_chars.contains(*ch) =>
+            if timing.boundary_immediate && timing.boundary_chars.contains(ch) =>
         {
             (0, Some(0))
         }
-        Command::InsertChar(_)
-        | Command::InsertNewline
-        | Command::InsertTab
-        | Command::Outdent
-        | Command::ToggleComment
-        | Command::MoveLineUp
-        | Command::MoveLineDown
-        | Command::DuplicateLineUp
-        | Command::DuplicateLineDown
-        | Command::DeleteLine
-        | Command::DeleteToLineEnd
-        | Command::DeleteSelection
-        | Command::Undo
-        | Command::Redo
-        | Command::Paste
-        | Command::Cut => (typing.inlay_hints, Some(typing.folding_range)),
-        Command::DeleteBackward | Command::DeleteForward => {
+        Command::DELETE_BACKWARD | Command::DELETE_FORWARD => {
             (deleting.inlay_hints, Some(deleting.folding_range))
         }
+        _ if edited => (typing.inlay_hints, Some(typing.folding_range)),
         // inlay hint 只请求了屏幕上那几行，滚动之后要补上新露出来的。
-        Command::CursorUp
-        | Command::CursorDown
-        | Command::ScrollUp
-        | Command::ScrollDown
-        | Command::PageUp
-        | Command::PageDown => (typing.inlay_hints, None),
+        Command::Move(motion, _) if motion.is_vertical() || motion.is_jump() => {
+            (typing.inlay_hints, None)
+        }
+        Command::ScrollUp | Command::ScrollDown => (typing.inlay_hints, None),
         _ => return RefreshDelays::default(),
     };
     RefreshDelays {
@@ -193,11 +177,15 @@ impl Workbench {
     }
 
     /// 内容或可见范围变了：等手停下来，再重新请求 inlay hint 和折叠范围。
-    pub(super) fn schedule_lsp_refresh(&mut self, cmd: &Command) {
+    pub(super) fn schedule_lsp_refresh(&mut self, cmd: &Command, edited: bool) {
         if self.lsp_editing_tab().is_none() {
             return;
         }
-        let delays = refresh_delays(cmd, &self.store.state().editor.config.lsp_input_timing);
+        let delays = refresh_delays(
+            cmd,
+            edited,
+            &self.store.state().editor.config.lsp_input_timing,
+        );
         let now = Instant::now();
         let debounce = &mut self.lsp_sync.debounce;
         if let Some(delay) = delays.inlay_hints {
@@ -231,9 +219,9 @@ impl Workbench {
             return;
         };
         let rules = rules_for(tab.language());
-        let is_typing = match cmd {
-            Command::InsertChar(ch) => rules.asks_after(*ch),
-            Command::DeleteBackward | Command::DeleteForward => true,
+        let is_typing = match *cmd {
+            Command::InsertChar(ch) => rules.asks_after(ch),
+            Command::DELETE_BACKWARD | Command::DELETE_FORWARD => true,
             _ => false,
         };
         if !is_typing {

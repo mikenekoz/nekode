@@ -51,6 +51,7 @@ impl SearchState {
             pattern: self.query.clone(),
             case_sensitive: false,
             is_regex: false,
+            whole_word: false,
         };
         let matcher = query.compile();
         self.searching = matcher.is_ok();

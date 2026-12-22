@@ -1,4 +1,6 @@
-use crate::models::{Granularity, Revision};
+use crate::core::vim::VimCommand;
+use crate::core::Command;
+use crate::models::{Granularity, Replacement, Revision, SearchQuery};
 use ropey::Rope;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -39,10 +41,42 @@ pub enum EditorAction {
         pane: usize,
         text: String,
     },
+    /// 按 vim 的规矩贴上剪贴板里的内容。
+    PutText {
+        pane: usize,
+        text: String,
+        put: VimCommand,
+    },
     /// 把几段文字（字符偏移，从前到后排列）换成新的，算一次编辑。
     ReplaceRanges {
         tab_id: TabId,
         edits: Vec<(Range<usize>, String)>,
+    },
+    /// 把光标放到第 `row` 行再执行，不算作 `.` 要重复的改动。
+    OnRow {
+        pane: usize,
+        row: usize,
+        command: Command,
+    },
+    /// 把寄存器里的内容当作整行，贴到第 `row` 行下面（或上面）。
+    PutRows {
+        pane: usize,
+        row: usize,
+        register: char,
+        before: bool,
+    },
+    /// 在正文里显示换完的样子，不真的改；没有内容就不再显示，回到原来看的地方。
+    Preview {
+        pane: usize,
+        edits: Option<Vec<Replacement>>,
+    },
+    /// `n` 接下来找什么。
+    SetSearch {
+        pane: usize,
+        query: SearchQuery,
+    },
+    StopHighlighting {
+        pane: usize,
     },
     /// 末尾没有换行就补一个。
     EndWithNewline {

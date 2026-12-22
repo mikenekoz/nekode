@@ -1,7 +1,7 @@
 use super::super::Workbench;
 use super::{highlight_matches, paint_popup};
-use crate::core::text_window::keep_tail;
-use crate::kernel::command_line::CommandMatch;
+use crate::core::text_window::window;
+use crate::kernel::command_line::{Choice, CommandLineState, CommandMatch};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style as UiStyle;
@@ -12,10 +12,17 @@ const MAX_COMPLETIONS: usize = 10;
 const MAX_WIDTH: u16 = 64;
 const PROMPT: &str = ":";
 const HINT: &str = "Type a command or a line number";
+const VIM_HINT: &str = "Type a command, Tab completes it";
+
+/// 输入框放得下的那一段，从第几个字节到第几个字节。
+fn shown_input(line: &CommandLineState, area: UiRect) -> (usize, usize) {
+    let width = area.w.saturating_sub(2) as usize;
+    window(&line.input, line.cursor, width)
+}
 
 impl Workbench {
     /// vim 风格 `:` 命令行，占据状态栏那一行；上方浮出候选。
-    /// 由 F1 / Ctrl+Shift+P 唤起（无模态编辑时 `:` 不能当全局触发键）。
+    /// 由 F1 / Ctrl+Shift+P 唤起，vim 模式里也可以按 `:`。
     pub(super) fn paint_command_line(&mut self, painter: &mut Painter, area: UiRect) {
         if area.is_empty() {
             return;
@@ -31,9 +38,11 @@ impl Workbench {
 
         let text = Pos::new(area.x + 1, area.y);
         if line.input.is_empty() {
-            painter.text_clipped(text, HINT, base.fg(theme.palette_muted_fg), area);
+            let hint = if line.is_vim { VIM_HINT } else { HINT };
+            painter.text_clipped(text, hint, base.fg(theme.palette_muted_fg), area);
         } else {
-            let input = keep_tail(&line.input, area.w.saturating_sub(2) as usize);
+            let (start, end) = shown_input(line, area);
+            let input = &line.input[start..end];
             painter.text_clipped(text, input, base.fg(theme.palette_fg), area);
         }
     }
@@ -43,7 +52,8 @@ impl Workbench {
         let count = line.matches.len().min(MAX_COMPLETIONS);
         let count = count.min(below.y as usize);
         // 选中的超出窗口时把窗口下移。
-        let first = (line.selected + 1).saturating_sub(count);
+        let selected = line.selected.unwrap_or(0);
+        let first = (selected + 1).saturating_sub(count);
         let width = below.w.min(MAX_WIDTH);
         let top = below.y - count as u16;
 
@@ -55,7 +65,7 @@ impl Workbench {
         let matches = line.matches.iter().enumerate().skip(first).take(count);
         for (y, (index, item)) in (top..).zip(matches) {
             let row = UiRect::new(below.x, y, width, 1);
-            self.paint_command_match(painter, row, item, index == line.selected);
+            self.paint_command_match(painter, row, item, line.selected == Some(index));
             areas.push((row, index));
         }
         self.frame_layout.command_matches = areas;
@@ -83,7 +93,10 @@ impl Workbench {
             painter.text_clipped(Pos::new(row.x, row.y), "\u{258E}", marker, row);
         }
 
-        let key = self.key_label_for(&item.command).unwrap_or_default();
+        let key = match &item.choice {
+            Choice::Run(command) => self.key_label_for(command).unwrap_or_default(),
+            _ => String::new(),
+        };
         let alias = match item.alias {
             "" => String::new(),
             alias => format!(":{alias}  "),
@@ -107,7 +120,9 @@ impl Workbench {
         if !line.active || area.is_empty() {
             return None;
         }
-        let x = area.x as usize + PROMPT.width() + line.input.width();
+        let (start, _) = shown_input(line, area);
+        let before = line.input[start..line.cursor].width();
+        let x = area.x as usize + PROMPT.width() + before;
         let x = x.min(area.right() as usize - 1) as u16;
         Some((x, area.bottom() - super::super::STATUS_HEIGHT))
     }

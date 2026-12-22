@@ -26,7 +26,7 @@ impl super::Store {
         let chosen = index.filter(|index| *index < dialog.choices.len());
         let mut result = match chosen.map(|index| dialog.choices.swap_remove(index).action) {
             Some(action) => self.run_pending(action),
-            None => DispatchResult::changed(true),
+            None => self.stop_substituting(),
         };
         result.state_changed = true;
         result
@@ -43,6 +43,7 @@ impl super::Store {
                 then,
             } => return self.save_tabs(tab_ids, overwrite, then),
             PendingAction::ReloadTab(id) => return self.reload_tab(id),
+            PendingAction::Substitute(answer) => return self.answer_substitute(answer),
             PendingAction::Quit => {
                 self.state.ui.should_quit = true;
                 return (true, vec![Effect::LspShutdown]).into();

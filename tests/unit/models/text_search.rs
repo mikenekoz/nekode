@@ -5,6 +5,7 @@ fn find(pattern: &str, is_regex: bool, text: &str) -> Vec<Match> {
         pattern: pattern.to_string(),
         case_sensitive: true,
         is_regex,
+        whole_word: false,
     };
     query.compile().unwrap().find(text).collect()
 }
@@ -75,6 +76,7 @@ fn a_broken_regex_says_what_is_wrong() {
         pattern: "(a".to_string(),
         case_sensitive: false,
         is_regex: true,
+        whole_word: false,
     };
     assert_eq!(
         query.compile().unwrap_err(),
@@ -89,6 +91,7 @@ fn replacement_expands_groups_only_for_a_regex() {
         pattern: r"(\w+): (\w+)".to_string(),
         case_sensitive: true,
         is_regex: true,
+        whole_word: false,
     };
     let matcher = query.compile().unwrap();
     let found = matcher.find(text).next().unwrap();

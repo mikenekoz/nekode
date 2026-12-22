@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::edit::Motion;
 use crate::kernel::editor::TabId;
 use crate::kernel::services::ports::lsp::char_at_position;
 use crate::kernel::services::ports::EditorConfig;
@@ -23,14 +24,17 @@ fn boundary_characters_refresh_at_once_unless_disabled() {
         folding_range: millis(timing.identifier_debounce_ms.folding_range),
     };
 
-    assert_eq!(refresh_delays(&Command::InsertChar('.'), &timing), at_once);
     assert_eq!(
-        refresh_delays(&Command::InsertChar('a'), &timing),
+        refresh_delays(&Command::InsertChar('.'), true, &timing),
+        at_once
+    );
+    assert_eq!(
+        refresh_delays(&Command::InsertChar('a'), true, &timing),
         after_typing
     );
     timing.boundary_immediate = false;
     assert_eq!(
-        refresh_delays(&Command::InsertChar('.'), &timing),
+        refresh_delays(&Command::InsertChar('.'), true, &timing),
         after_typing
     );
 }
@@ -38,11 +42,11 @@ fn boundary_characters_refresh_at_once_unless_disabled() {
 #[test]
 fn scrolling_only_refreshes_inlay_hints() {
     let timing = LspInputTimingConfig::default();
-    let delays = refresh_delays(&Command::PageDown, &timing);
+    let delays = refresh_delays(&Command::Move(Motion::PageDown, 1), false, &timing);
     assert!(delays.inlay_hints.is_some());
     assert_eq!(delays.folding_range, None);
     assert_eq!(
-        refresh_delays(&Command::Save, &timing),
+        refresh_delays(&Command::Save, false, &timing),
         RefreshDelays::default()
     );
 }
@@ -58,11 +62,11 @@ fn the_changes_bring_the_server_to_the_same_text() {
         Command::AddCursorBelow,
         Command::InsertChar('中'),
         Command::InsertNewline,
-        Command::DeleteBackward,
+        Command::DELETE_BACKWARD,
         Command::Undo,
         Command::Undo,
         Command::Redo,
-        Command::DeleteLine,
+        Command::DELETE_LINE,
         Command::Undo,
     ];
     for command in commands {

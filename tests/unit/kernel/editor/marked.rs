@@ -62,7 +62,7 @@ pub(super) fn type_keys(tab: &mut EditorTabState, keys: &str) {
             match key {
                 '\n' => Command::InsertNewline,
                 '\t' => Command::InsertTab,
-                '\u{8}' => Command::DeleteBackward,
+                '\u{8}' => Command::DELETE_BACKWARD,
                 ch => Command::InsertChar(ch),
             },
         );

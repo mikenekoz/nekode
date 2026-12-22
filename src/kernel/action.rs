@@ -42,6 +42,11 @@ pub enum Action {
     CommandLineAppend(char),
     /// 点了命令行的第几条候选。
     CommandLineChoose(usize),
+    /// 命令行正在写的那个文件夹里有这些东西。
+    FolderListed {
+        typed: String,
+        entries: Vec<DirEntryInfo>,
+    },
     SidebarSetWidth {
         width: u16,
     },
@@ -188,6 +193,8 @@ pub enum Action {
     ConfirmDialogChoose(usize),
     ConfirmDialogCancel,
     ShowNotice(String),
+    /// 说一声做了什么，不是出错。
+    ShowInfo(String),
     ExplorerPathCreated {
         path: PathBuf,
         is_dir: bool,

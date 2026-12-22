@@ -1,6 +1,6 @@
 //! 屏幕中央的对话框。
 
-use super::super::Workbench;
+use super::super::{Workbench, STATUS_HEIGHT};
 use super::{paint_popup, popup_style};
 use crate::core::event::{Key, KeyCode};
 use crate::core::text_window;
@@ -65,11 +65,23 @@ impl Workbench {
     }
 
     pub(super) fn paint_confirm_dialog(&mut self, painter: &mut Painter, screen: UiRect) {
-        let Some(dialog) = &self.store.state().ui.confirm_dialog else {
+        let ui = &self.store.state().ui;
+        let Some(dialog) = &ui.confirm_dialog else {
             return;
         };
         let width = CONFIRM_WIDTH.min(screen.w.saturating_sub(4));
         let message = text_window::wrap(&dialog.message, width as usize);
+        let is_substituting = ui.substituting.is_some();
+        let (screen, cancel) = match is_substituting {
+            // 一处处问要不要换时放在最下面，不挡着正文；留一行给阴影。
+            true => {
+                let below = STATUS_HEIGHT + 1;
+                let height = (message.len() as u16 + 4 + below).min(screen.h);
+                let bottom = screen.split_bottom(height).1;
+                (bottom.split_bottom(below).0, "Stop")
+            }
+            false => (screen, "Cancel"),
+        };
         let (popup, inner) = dialog_area(screen, CONFIRM_WIDTH, message.len() as u16 + 2);
         paint_popup(painter, &self.theme.core, popup);
         for (y, line) in (inner.y..inner.bottom()).zip(message) {
@@ -79,7 +91,7 @@ impl Workbench {
             .choices
             .iter()
             .map(|choice| (choice.key, choice.label));
-        let buttons: Vec<_> = choices.chain([(KeyCode::Esc, "Cancel")]).collect();
+        let buttons: Vec<_> = choices.chain([(KeyCode::Esc, cancel)]).collect();
         self.paint_buttons(painter, inner.split_bottom(1).1, buttons);
     }
 

@@ -35,6 +35,22 @@ impl Cursor {
         self.selection.as_ref().filter(|s| !s.is_empty())
     }
 
+    /// 是不是 vim 的可视模式：光标停在选区里面的字上。
+    pub fn follows_caret(&self) -> bool {
+        let selection = self.selection.as_ref();
+        selection.is_some_and(|s| s.granularity().follows_caret())
+    }
+
+    /// 选区动的那一头，没有选区时就是光标。
+    pub fn head(&self) -> Pos {
+        self.selected().map_or(self.pos, Selection::cursor)
+    }
+
+    /// 选区不动的那一头，没有选区时就是光标。
+    pub fn tail(&self) -> Pos {
+        self.selected().map_or(self.pos, Selection::anchor)
+    }
+
     /// 选区的两端，没有选区时都是光标的位置。
     fn range(&self) -> (Pos, Pos) {
         self.selected()
@@ -48,7 +64,7 @@ impl Cursor {
         if (start, end) == range {
             return self;
         }
-        match self.pos < range.1 {
+        match self.head() < range.1 {
             true => Self::selecting(end, start),
             false => Self::selecting(start, end),
         }

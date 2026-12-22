@@ -126,7 +126,7 @@ fn the_popup_follows_what_is_typed() {
     assert_eq!(shown(&store), ["pub", "pub(crate)"]);
     type_text(&mut store, "x");
     assert!(shown(&store).is_empty());
-    run(&mut store, Command::DeleteBackward);
+    run(&mut store, Command::DELETE_BACKWARD);
     assert_eq!(shown(&store), ["pub", "pub(crate)"]);
 
     // 别的事不影响它。

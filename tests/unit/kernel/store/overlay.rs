@@ -1,3 +1,4 @@
+use crate::core::edit::Motion;
 use crate::core::Command;
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, Store};
@@ -66,7 +67,7 @@ fn searching_with_a_selection_looks_for_it() {
         path: PathBuf::from("/ws/a.txt"),
         content: "one two\nthree".to_string(),
     }));
-    run(&mut store, Command::ExtendSelectionWordRight);
+    run(&mut store, Command::Select(Motion::WordRight, 1));
     let effects = run(&mut store, Command::FocusSearch);
     assert_eq!(store.state().search.query.trim(), "one");
     assert!(matches!(

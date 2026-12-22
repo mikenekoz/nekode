@@ -59,6 +59,8 @@ impl Kind {
 
 struct Edit {
     revision: Revision,
+    /// 同一组的几步，vim 的 `u` 一次撤销完。
+    group: Option<u64>,
     kind: Kind,
     changes: Vec<TextChange>,
     cursors_before: Vec<Pos>,
@@ -71,6 +73,8 @@ pub struct HistoryStep {
     pub changes: Vec<TextChange>,
     /// 第一个是主光标。
     pub cursors: Vec<Pos>,
+    /// 当初改之前光标在哪里。
+    pub origin: Vec<Pos>,
 }
 
 #[derive(Default)]
@@ -79,9 +83,29 @@ pub struct EditHistory {
     /// 前面这么多个是生效的，后面的是撤销掉的，还可以重做。
     done: usize,
     saved: Revision,
+    group: Option<u64>,
+    groups: u64,
+    /// 现在开着几层组，最外面那层才算数。
+    depth: usize,
 }
 
 impl EditHistory {
+    /// 从现在起到 `end_group` 为止的编辑算一组。
+    pub fn begin_group(&mut self) {
+        if self.depth == 0 {
+            self.groups += 1;
+            self.group = Some(self.groups);
+        }
+        self.depth += 1;
+    }
+
+    pub fn end_group(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            self.group = None;
+        }
+    }
+
     /// 记下一次编辑。撤销掉的那些就不能再重做了。
     pub fn push(
         &mut self,
@@ -94,7 +118,10 @@ impl EditHistory {
         // 存过盘的地方要能撤销回去；光标挪过位置，就不算连着的了。
         let is_dirty = self.is_dirty();
         let previous = self.edits.last_mut().filter(|previous| {
-            is_dirty && kind.continues(previous.kind) && previous.cursors_after == cursors_before
+            is_dirty
+                && kind.continues(previous.kind)
+                && previous.cursors_after == cursors_before
+                && previous.group == self.group
         });
         if let Some(previous) = previous {
             previous.revision = Revision::next();
@@ -105,6 +132,7 @@ impl EditHistory {
         }
         self.edits.push(Edit {
             revision: Revision::next(),
+            group: self.group,
             kind,
             changes,
             cursors_before,
@@ -131,6 +159,7 @@ impl EditHistory {
         Some(HistoryStep {
             changes: edit.changes.iter().rev().map(TextChange::inverse).collect(),
             cursors: edit.cursors_before.clone(),
+            origin: edit.cursors_before.clone(),
         })
     }
 
@@ -140,7 +169,32 @@ impl EditHistory {
         Some(HistoryStep {
             changes: edit.changes.clone(),
             cursors: edit.cursors_after.clone(),
+            origin: edit.cursors_before.clone(),
         })
+    }
+
+    /// 撤销一整组。
+    pub fn undo_group(&mut self) -> Option<HistoryStep> {
+        let mut step = self.undo()?;
+        let group = self.edits[self.done].group;
+        while group.is_some() && self.done > 0 && self.edits[self.done - 1].group == group {
+            let earlier = self.undo()?;
+            step.changes.extend(earlier.changes);
+            step.cursors = earlier.cursors;
+            step.origin = earlier.origin;
+        }
+        Some(step)
+    }
+
+    pub fn redo_group(&mut self) -> Option<HistoryStep> {
+        let mut step = self.redo()?;
+        let group = self.edits[self.done - 1].group;
+        while group.is_some() && self.edits.get(self.done).is_some_and(|e| e.group == group) {
+            let later = self.redo()?;
+            step.changes.extend(later.changes);
+            step.cursors = later.cursors;
+        }
+        Some(step)
     }
 
     pub fn revision(&self) -> Revision {

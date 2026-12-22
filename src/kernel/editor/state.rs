@@ -8,10 +8,12 @@ use unicode_xid::UnicodeXID;
 
 use super::changes::TabChanges;
 use super::diagnostics::TabDiagnostics;
-use super::search::SearchedText;
+use super::preview::Preview;
+use super::search::{SearchPrompt, SearchedText};
 use super::snippet::SnippetSession;
 use super::syntax::{highlight_lines, LiteralScan, ParseJob, ParsedSyntax, SyntaxDocument};
 use super::viewport::{ExtraRows, ScreenRow};
+use super::vim::{TabVim, VimState};
 use super::{HighlightSpan, LanguageId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,11 @@ pub struct SearchBarState {
     pub current_match_index: Option<usize>,
     pub last_error: Option<String>,
     pub(super) searched: Option<SearchedText>,
+    /// 关掉搜索栏之后仍然标出结果。
+    pub lingers: bool,
+    /// `n` 往哪边找。
+    pub(super) forward: bool,
+    pub(super) prompt: Option<SearchPrompt>,
 }
 
 impl Default for SearchBarState {
@@ -81,6 +88,9 @@ impl Default for SearchBarState {
             current_match_index: None,
             last_error: None,
             searched: None,
+            lingers: false,
+            forward: true,
+            prompt: None,
         }
     }
 }
@@ -153,6 +163,8 @@ pub struct EditorTabState {
     pub(crate) secondary_cursors: Vec<Cursor>,
     pub(super) cursor_goal_col: Option<usize>,
     pub(super) snippet_session: Option<SnippetSession>,
+    pub(super) vim: TabVim,
+    pub preview: Option<Preview>,
     pub disk_state: DiskState,
     pub last_reload_request_id: u64,
     pub last_applied_reload_request_id: u64,
@@ -203,6 +215,8 @@ impl EditorTabState {
             secondary_cursors: Vec::new(),
             cursor_goal_col: None,
             snippet_session: None,
+            vim: TabVim::default(),
+            preview: None,
             disk_state: DiskState::InSync,
             last_reload_request_id: 0,
             last_applied_reload_request_id: 0,
@@ -430,7 +444,7 @@ impl EditorTabState {
         }
     }
 
-    pub(super) fn is_folded_away(&self, line: usize) -> bool {
+    pub(crate) fn is_folded_away(&self, line: usize) -> bool {
         self.prev_visible_row_at_or_before(line) != Some(line)
     }
 
@@ -519,6 +533,21 @@ impl EditorTabState {
         true
     }
 
+    /// 折叠（展开）所有能折的。光标被折进去时移到看得见的那一行。
+    pub(super) fn fold_all(&mut self, folds: bool) -> bool {
+        let Some(folding) = self.folding.as_mut() else {
+            return false;
+        };
+        let changed = folding.set_all(folds);
+        let (row, col) = self.buffer.cursor();
+        let shown = self.prev_visible_row_at_or_before(row).unwrap_or(row);
+        if shown != row {
+            let col = col.min(self.buffer.line_grapheme_len(shown));
+            self.set_cursors(vec![Cursor::at((shown, col))]);
+        }
+        changed
+    }
+
     /// 光标所在的行被折叠起来了，就展开。
     pub(super) fn unfold_cursor(&mut self) {
         let row = self.buffer.cursor().0 as u32;
@@ -573,6 +602,7 @@ impl EditorTabState {
             syntax.apply_changes(self.buffer.rope(), changes);
         }
         self.diagnostics.apply_changes(changes);
+        self.follow_vim(changes);
     }
 
     pub(super) fn next_parse_job(&mut self) -> Option<ParseJob> {
@@ -722,6 +752,17 @@ impl FoldingState {
 
     fn expand(&mut self, start_line: u32) -> bool {
         let changed = self.collapsed.remove(&start_line);
+        self.refresh_hidden_ranges();
+        changed
+    }
+
+    fn set_all(&mut self, collapsed: bool) -> bool {
+        let next = match collapsed {
+            true => self.fold_starts.keys().copied().collect(),
+            false => FxHashSet::default(),
+        };
+        let changed = self.collapsed != next;
+        self.collapsed = next;
         self.refresh_hidden_ranges();
         changed
     }
@@ -899,6 +940,7 @@ impl EditorPaneState {
 #[derive(Debug)]
 pub struct EditorState {
     pub config: EditorConfig,
+    pub vim: VimState,
     pub panes: Vec<EditorPaneState>,
     pub open_paths_version: u64,
     next_tab_id: u64,
@@ -908,6 +950,7 @@ impl EditorState {
     pub fn new(config: EditorConfig) -> Self {
         Self {
             config,
+            vim: VimState::default(),
             panes: vec![EditorPaneState::new()],
             open_paths_version: 0,
             next_tab_id: 1,

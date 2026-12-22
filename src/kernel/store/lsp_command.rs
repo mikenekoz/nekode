@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,7 +73,7 @@ impl super::Store {
     }
 
     /// 用户要的功能这个文件用不了时，说明原因。
-    fn why_unavailable(&self, command: &Command) -> Option<String> {
+    pub(super) fn why_unavailable(&self, command: &Command) -> Option<String> {
         let (name, feature): (_, Feature) = match command {
             Command::LspDefinition => ("go to definition", |c| c.definition),
             Command::LspReferences => ("find references", |c| c.references),
@@ -241,6 +242,24 @@ impl super::Store {
             path: path.to_path_buf(),
             range: LspRange {
                 start: tab_position(tab, start, encoding),
+                end: tab_position(tab, end, encoding),
+            },
+            indent: tab.indent_unit(),
+        })
+    }
+
+    /// 排版几行；服务器只会整篇排版时没有。
+    pub(super) fn format_rows_request(&self, rows: RangeInclusive<usize>) -> Option<Effect> {
+        let (tab, path) = self.lsp_tab()?;
+        if !self.lsp_supports(path, |c| c.range_format) {
+            return None;
+        }
+        let encoding = self.state.lsp_position_encoding(path);
+        let end = (*rows.end(), tab.buffer.line_grapheme_len(*rows.end()));
+        Some(Effect::LspRangeFormatRequest {
+            path: path.to_path_buf(),
+            range: LspRange {
+                start: tab_position(tab, (*rows.start(), 0), encoding),
                 end: tab_position(tab, end, encoding),
             },
             indent: tab.indent_unit(),

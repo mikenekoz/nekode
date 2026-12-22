@@ -11,6 +11,17 @@ pub enum Granularity {
     Char,
     Word,
     Line,
+    /// 光标停在字上：它所在的那个字总是选中的，在行尾就是换行符。vim 的可视模式用。
+    Cell,
+    /// 整行，连同换行符。
+    Row,
+}
+
+impl Granularity {
+    /// 光标停在选区里面的字上，而不是选区的边上。
+    pub fn follows_caret(self) -> bool {
+        matches!(self, Self::Cell | Self::Row)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -20,6 +31,8 @@ pub struct Selection {
     granularity: Granularity,
     /// 一开始点中的那个词或那一行，往哪边拖都要留在选区里。
     origin: (Pos, Pos),
+    /// 一开始点在哪里。
+    from: Pos,
 }
 
 impl Selection {
@@ -30,6 +43,7 @@ impl Selection {
             cursor,
             granularity: Granularity::Char,
             origin: (anchor, anchor),
+            from: anchor,
         }
     }
 
@@ -41,7 +55,17 @@ impl Selection {
             cursor: origin.1,
             granularity,
             origin,
+            from: pos,
         }
+    }
+
+    pub fn granularity(&self) -> Granularity {
+        self.granularity
+    }
+
+    /// 从哪里开始选的。
+    pub fn origin(&self) -> Pos {
+        self.from
     }
 
     pub fn anchor(&self) -> Pos {
@@ -96,7 +120,17 @@ fn unit_at(pos: Pos, granularity: Granularity, rope: &Rope) -> (Pos, Pos) {
             ((row, start), (row, end))
         }
         Granularity::Line => ((row, 0), (row, line_grapheme_len(rope, row))),
+        Granularity::Cell if pos.1 < line_grapheme_len(rope, row) => (pos, (row, pos.1 + 1)),
+        Granularity::Cell => (pos, next_row(row, rope).unwrap_or(pos)),
+        Granularity::Row => {
+            let end = next_row(row, rope);
+            ((row, 0), end.unwrap_or((row, line_grapheme_len(rope, row))))
+        }
     }
+}
+
+fn next_row(row: usize, rope: &Rope) -> Option<Pos> {
+    (row + 1 < rope.len_lines()).then_some((row + 1, 0))
 }
 
 /// `col` 处的词；标点和空白各自连成一段。

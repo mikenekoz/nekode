@@ -4,6 +4,7 @@
 
 use super::indent;
 use super::state::{DiskState, EditorTabState};
+use crate::core::edit::{Edit, Motion, Operator, Target};
 use crate::core::text_window::column_of;
 use crate::core::Command;
 use crate::kernel::language::{EditingRules, IndentUnit};
@@ -14,15 +15,15 @@ use std::ops::Range;
 
 /// 一个光标处的改动：把 `range` 换成 `inserted`，然后选中 `inserted` 里的 `selected`，
 /// 光标在它的末尾。
-struct CursorEdit {
-    range: Range<usize>,
-    inserted: String,
-    selected: Range<usize>,
+pub(super) struct CursorEdit {
+    pub range: Range<usize>,
+    pub inserted: String,
+    pub selected: Range<usize>,
 }
 
 impl CursorEdit {
     /// 换上 `inserted`，光标停在它后面。
-    fn replace(range: Range<usize>, inserted: impl Into<String>) -> Self {
+    pub fn replace(range: Range<usize>, inserted: impl Into<String>) -> Self {
         let inserted = inserted.into();
         let len = inserted.chars().count();
         Self {
@@ -33,7 +34,7 @@ impl CursorEdit {
     }
 
     /// 什么都不改，只把光标放到 `offset`。
-    fn move_to(offset: usize) -> Self {
+    pub fn move_to(offset: usize) -> Self {
         Self::replace(offset..offset, "")
     }
 }
@@ -54,16 +55,7 @@ impl EditorTabState {
             Command::InsertChar(ch) => self.insert_char(ch, config),
             Command::InsertNewline => self.insert_newline(config),
             Command::InsertTab => self.snippet_move_next(tab_size) || self.insert_tab(tab_size),
-            Command::DeleteBackward => {
-                let unit = self.indent_unit();
-                self.delete(tab_size, |tab, at| tab.backspace_start(at, unit)..at)
-            }
-            Command::DeleteForward => {
-                self.delete(tab_size, |tab, at| at..tab.char_offset_after(at))
-            }
-            Command::DeleteSelection => self.delete(tab_size, |_, at| at..at),
-            Command::DeleteToLineEnd => self.delete(tab_size, Self::rest_of_line),
-            Command::DeleteLine => self.delete(tab_size, Self::whole_line),
+            Command::Edit(edit) => self.operate(&edit, tab_size),
             Command::Undo => {
                 let step = self.history.undo();
                 self.travel(step, tab_size)
@@ -77,10 +69,16 @@ impl EditorTabState {
                 let Some(text) = self.selected_text() else {
                     return (false, Vec::new());
                 };
-                let changed = command == Command::Cut && self.delete(tab_size, |_, at| at..at);
+                let cut = Edit::new(Operator::Delete, Target::Selection);
+                let changed = command == Command::Cut && self.operate(&cut, tab_size);
                 return (changed, vec![Effect::SetClipboardText(text)]);
             }
-            Command::Paste => return (false, vec![Effect::RequestClipboardText { pane }]),
+            Command::Paste => {
+                return (
+                    false,
+                    vec![Effect::RequestClipboardText { pane, put: None }],
+                )
+            }
 
             Command::EditorFoldToggle => self.fold_toggle_at_cursor(tab_size),
             Command::ToggleChange => self.toggle_change(self.buffer.cursor().0, tab_size),
@@ -118,7 +116,7 @@ impl EditorTabState {
         })
     }
 
-    fn insert_newline(&mut self, config: &EditorConfig) -> bool {
+    pub(super) fn insert_newline(&mut self, config: &EditorConfig) -> bool {
         let line_break = self.buffer.line_break();
         let unit = self.indent_unit().text();
         self.edit_at_cursors(config.tab_size, |tab, range| {
@@ -203,14 +201,35 @@ impl EditorTabState {
         })
     }
 
-    /// 删掉选中的内容；没有选区的光标删掉 `range_at(光标)`。
-    fn delete(&mut self, tab_size: u8, range_at: impl Fn(&Self, usize) -> Range<usize>) -> bool {
-        self.edit_at_cursors(tab_size, |tab, range| {
-            let range = match range.is_empty() {
-                true => range_at(tab, range.start),
-                false => range,
-            };
-            CursorEdit::replace(range, "")
+    /// 常规按键的编辑：有选中的内容就动它，没有才看 `target`。
+    fn operate(&mut self, edit: &Edit, tab_size: u8) -> bool {
+        match edit.operator {
+            Operator::Comment => {
+                let rows: Vec<usize> = self.covered_rows().collect();
+                self.toggle_comment(&rows, tab_size)
+            }
+            Operator::Delete => self.edit_at_cursors(tab_size, |tab, range| {
+                let plain = tab.plain_range(edit.target, range.start);
+                let range = match range.is_empty() {
+                    true => plain.unwrap_or(range),
+                    false => range,
+                };
+                CursorEdit::replace(range, "")
+            }),
+            _ => false,
+        }
+    }
+
+    /// 常规按键要动的那一段，字符偏移；`Target` 是 vim 的就没有。
+    fn plain_range(&self, target: Target, at: usize) -> Option<Range<usize>> {
+        Some(match target {
+            Target::Selection => at..at,
+            Target::Backspace => self.backspace_start(at, self.indent_unit())..at,
+            Target::Motion(Motion::Left) => self.char_offset_before(at)..at,
+            Target::Motion(Motion::Right) => at..self.char_offset_after(at),
+            Target::RestOfLine => self.rest_of_line(at),
+            Target::Line => self.whole_line(at),
+            _ => return None,
         })
     }
 
@@ -341,17 +360,20 @@ impl EditorTabState {
     }
 
     /// 每个光标做一处改动，`edit(选中的范围)` 给出改什么；没有选区时范围是空的。
-    fn edit_at_cursors(
+    pub(super) fn edit_at_cursors(
         &mut self,
         tab_size: u8,
         edit: impl Fn(&Self, Range<usize>) -> CursorEdit,
     ) -> bool {
+        let edits = self.cursor_ranges().map(|range| edit(self, range));
+        let edits = edits.collect();
+        self.commit_cursor_edits(edits, tab_size)
+    }
+
+    /// 应用每个光标处的改动，和光标一一对应。
+    pub(super) fn commit_cursor_edits(&mut self, edits: Vec<CursorEdit>, tab_size: u8) -> bool {
         let ranges: Vec<Range<usize>> = self.cursor_ranges().collect();
-        let mut edits: Vec<(usize, CursorEdit)> = ranges
-            .iter()
-            .map(|range| edit(self, range.clone()))
-            .enumerate()
-            .collect();
+        let mut edits: Vec<(usize, CursorEdit)> = edits.into_iter().enumerate().collect();
         edits.sort_by_key(|(index, edit)| (edit.range.start, ranges[*index].start));
 
         let mut changes = Vec::with_capacity(edits.len());
@@ -426,9 +448,8 @@ impl EditorTabState {
     ) -> Vec<(usize, usize)> {
         let cursors = self.cursors();
         let selections = cursors.iter().map(|cursor| {
-            let at = self.buffer.pos_to_char(cursor.pos);
-            let anchor = cursor.selected();
-            let anchor = anchor.map_or(at, |s| self.buffer.pos_to_char(s.anchor()));
+            let at = self.buffer.pos_to_char(cursor.head());
+            let anchor = self.buffer.pos_to_char(cursor.tail());
             (moved(anchor, anchor < at), moved(at, at < anchor))
         });
         selections.collect()
@@ -466,7 +487,7 @@ impl EditorTabState {
     }
 
     /// 撤销或重做一步。
-    fn travel(&mut self, step: Option<HistoryStep>, tab_size: u8) -> bool {
+    pub(super) fn travel(&mut self, step: Option<HistoryStep>, tab_size: u8) -> bool {
         let Some(step) = step else {
             return false;
         };

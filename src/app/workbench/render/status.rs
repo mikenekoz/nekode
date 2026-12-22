@@ -1,5 +1,6 @@
 use super::super::Workbench;
 use crate::core::text_window::truncate_to_width;
+use crate::core::vim::{VimMode, VisualKind};
 use crate::core::Command;
 use crate::kernel::editor::{DiskState, EditorTabState};
 use crate::kernel::language::{IndentUnit, LanguageId};
@@ -44,6 +45,7 @@ impl Workbench {
             }],
             None => self.status_left(tab),
         };
+        left.splice(..0, self.vim_segments());
         let mut right = self.status_right(tab);
         while segments_width(&left) + segments_width(&right) + 1 > area.w as usize {
             let rank = left.iter().chain(&right).map(|segment| segment.rank).max();
@@ -64,6 +66,31 @@ impl Workbench {
         let right_x = area.right().saturating_sub(segments_width(&right) as u16);
         paint(area.x + 1, left);
         paint(right_x.max(area.x), right);
+    }
+
+    /// vim 处在什么模式、正在往哪里录宏。
+    fn vim_segments(&self) -> Vec<Segment> {
+        let theme = &self.theme.core;
+        let Some(mode) = self.vim_mode() else {
+            return Vec::new();
+        };
+        let (name, color) = match mode {
+            VimMode::Normal => ("NORMAL", theme.accent_fg),
+            VimMode::Insert => ("INSERT", theme.added_fg),
+            VimMode::Visual(VisualKind::Char) => ("VISUAL", theme.warning_fg),
+            VimMode::Visual(VisualKind::Line) => ("V-LINE", theme.warning_fg),
+        };
+        let segment = |text, color| Segment {
+            text,
+            color,
+            rank: 0,
+        };
+        let recording = self.vim.recording();
+        let recording = recording.map(|name| segment(format!("REC @{name}"), theme.error_fg));
+        [segment(name.to_string(), color)]
+            .into_iter()
+            .chain(recording)
+            .collect()
     }
 
     fn status_left(&self, tab: Option<&EditorTabState>) -> Vec<Segment> {
@@ -114,6 +141,10 @@ impl Workbench {
         let mut segments = Vec::new();
         let mut push = |text: String, color, rank| segments.push(Segment { text, color, rank });
 
+        let pressed = self.vim.keys.pressed();
+        if !pressed.is_empty() {
+            push(pressed, theme.palette_fg, 0);
+        }
         if let Some(tab) = tab {
             push(indent_label(tab.indent_unit()), muted, 5);
             let (row, col) = tab.buffer.cursor();

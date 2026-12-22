@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::edit::Motion;
 use crate::core::Command;
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::{Action, AppState, EditorAction, Store};
@@ -204,7 +205,7 @@ fn saving_ends_the_file_with_one_newline() {
 #[test]
 fn the_added_newline_moves_nothing_and_is_undone_with_the_last_edit() {
     let mut store = store_with("ab");
-    run(&mut store, Command::CursorLineEnd);
+    run(&mut store, Command::Move(Motion::LineEnd, 1));
     run(&mut store, Command::InsertChar('c'));
     let cursor = |store: &Store| store.state().active_tab().unwrap().buffer.cursor();
     assert_eq!(save(&mut store), "abc\n");

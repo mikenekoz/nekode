@@ -20,6 +20,7 @@ mod review;
 mod smooth_scroll;
 mod theme;
 mod ui_display;
+mod vim;
 
 use background::Background;
 pub(in crate::app::workbench) use formula::FormulaState;
@@ -37,3 +38,4 @@ pub(in crate::app::workbench) use review::{OpenText, Revert, ReviewState, MAX_RE
 pub(in crate::app::workbench) use smooth_scroll::{ScrollAxis, ScrollTarget, SmoothScroll};
 pub(in crate::app::workbench) use theme::ThemeState;
 pub(in crate::app::workbench) use ui_display::{IdleHoverTarget, UiDisplayState};
+pub(in crate::app::workbench) use vim::{Step, VimInput};

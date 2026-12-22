@@ -34,7 +34,11 @@ impl super::Store {
     }
 
     /// 要丢掉 `unsaved` 才能做 `then`，先问要不要保存。
-    fn ask_to_save(&mut self, unsaved: Vec<TabId>, then: PendingAction) -> DispatchResult {
+    pub(super) fn ask_to_save(
+        &mut self,
+        unsaved: Vec<TabId>,
+        then: PendingAction,
+    ) -> DispatchResult {
         let message = match unsaved.as_slice() {
             [] => return self.run_pending(then),
             [id] => format!("Save changes to \"{}\"?", self.tab_title(*id)),

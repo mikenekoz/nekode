@@ -6,6 +6,7 @@ mod diagnostics;
 mod hit_test;
 mod layout;
 mod minimap;
+mod preview;
 mod render;
 mod search_bar_layout;
 mod sticky;

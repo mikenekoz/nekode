@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::core::vim::VimCommand;
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
@@ -12,6 +13,19 @@ use ropey::Rope;
 #[derive(Debug, Clone)]
 pub enum Effect {
     LoadFile(PathBuf),
+    /// 打开文件，还没有这个文件就从空的开始写，存盘时才建。
+    EditFile(PathBuf),
+    /// 把正文另存一份，标签页还是原来那个文件。
+    SaveCopy {
+        path: PathBuf,
+        rope: Rope,
+        overwrite: bool,
+    },
+    /// 看看文件夹里有什么，给命令行补全路径。`typed` 是输入里写的样子。
+    ListFolder {
+        typed: String,
+        path: PathBuf,
+    },
     LoadDir(PathBuf),
     CreateFile(PathBuf),
     CreateDir(PathBuf),
@@ -53,8 +67,10 @@ pub enum Effect {
         revision: Revision,
     },
     SetClipboardText(String),
+    /// 读剪贴板。写了 `put` 就按 vim 的规矩贴上，否则当作打字。
     RequestClipboardText {
         pane: usize,
+        put: Option<VimCommand>,
     },
     LspHoverRequest {
         path: PathBuf,

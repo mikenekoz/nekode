@@ -57,7 +57,7 @@ impl super::Store {
         self.state.active_tab()?.path.clone()
     }
 
-    fn here(&self) -> Option<Place> {
+    pub(super) fn here(&self) -> Option<Place> {
         let (line, column) = self.state.active_tab()?.buffer.cursor();
         let path = self.active_path()?;
         Some(Place { path, line, column })

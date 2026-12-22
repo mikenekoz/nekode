@@ -17,6 +17,15 @@ pub struct EditorConfig {
     /// 编辑区右侧显示整个文件的缩略图；窗口较窄时自动隐藏。
     pub minimap: bool,
     pub auto_indent: bool,
+    /// 用 vim 的按键编辑；原来的 Ctrl、Alt 和方向键照样能用。
+    #[serde(alias = "vimMode")]
+    pub vim_mode: bool,
+    /// 离开插入模式就换成英文输入法，回来再换回去。只有 macOS 本机做得到。
+    #[serde(alias = "vimInputMethod")]
+    pub vim_input_method: bool,
+    /// 行号从光标所在的行往两边数。
+    #[serde(alias = "relativeLineNumbers")]
+    pub relative_line_numbers: bool,
     #[serde(alias = "showIndentGuides")]
     pub show_indent_guides: bool,
     #[serde(alias = "lspInputTiming")]
@@ -122,6 +131,9 @@ impl Default for EditorConfig {
             sticky_header: true,
             minimap: true,
             auto_indent: true,
+            vim_mode: false,
+            vim_input_method: true,
+            relative_line_numbers: false,
             show_indent_guides: true,
             lsp_input_timing: LspInputTimingConfig::default(),
             lsp_hover: LspHoverConfig::default(),

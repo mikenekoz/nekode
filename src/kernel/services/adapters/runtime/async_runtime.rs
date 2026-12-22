@@ -138,6 +138,40 @@ impl AsyncRuntime {
         });
     }
 
+    /// 打开文件；没有这个文件也行，存盘时才建。
+    pub fn edit_file(&self, path: PathBuf) {
+        self.change_file(FileOp::Open, path, |path| {
+            let path = path.to_path_buf();
+            match std::fs::read_to_string(&path) {
+                Ok(content) => Ok(AppMessage::FileLoaded { path, content }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(AppMessage::FileMissing { path })
+                }
+                Err(error) => Err(error),
+            }
+        });
+    }
+
+    /// 把 `rope` 写进另一个文件。
+    pub fn save_copy(&self, path: PathBuf, rope: Rope, overwrite: bool) {
+        self.change_file(FileOp::Save, path, move |path| {
+            if !overwrite && path.exists() {
+                let message = "it already exists, :w! overwrites it";
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+            }
+            fs_ops::write_rope(path, &rope)?;
+            Ok(created(path, false))
+        });
+    }
+
+    pub fn list_folder(&self, typed: String, path: PathBuf) {
+        self.spawn(move |outbox| {
+            // 还没写完的路径读不出来很正常，当作里面什么都没有。
+            let entries = read_dir(&path).unwrap_or_default();
+            outbox.send(AppMessage::FolderListed { typed, entries });
+        });
+    }
+
     /// 一次读完再送出去，标签页的顺序才不会乱。
     pub fn load_session(&self, session: SavedSession, storage: PathBuf) {
         self.spawn(move |outbox| {

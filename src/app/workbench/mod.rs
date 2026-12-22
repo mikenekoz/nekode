@@ -1,6 +1,7 @@
 //! 工作台模块：统一管理视图和输入分发
 
 use crate::core::event::InputEvent;
+use crate::core::vim::VimMode;
 use crate::core::Command;
 use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
@@ -46,7 +47,7 @@ use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MascotState,
     MinimapState, OutlineState, PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis,
-    SmoothScroll, ThemeState, UiDisplayState,
+    SmoothScroll, ThemeState, UiDisplayState, VimInput,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -125,6 +126,7 @@ pub struct Workbench {
     file_watcher: Option<FileWatcherService>,
     tab_row: TabRow,
     smooth_scroll: SmoothScroll,
+    vim: VimInput,
     scroll_axis: ScrollAxis,
     outline: OutlineState,
     minimap: MinimapState,
@@ -222,6 +224,7 @@ impl Workbench {
             },
             tab_row: TabRow::default(),
             smooth_scroll: SmoothScroll::new(is_remote),
+            vim: VimInput::default(),
             scroll_axis: ScrollAxis::default(),
             outline: OutlineState::default(),
             minimap,
@@ -311,6 +314,20 @@ impl Workbench {
                 });
                 self.run_command(Command::FocusEditor);
                 self.apply_pending_revert();
+            }
+            AppMessage::FileMissing { path } => {
+                self.mascot.hold(false);
+                let label = self.store.state().relative_label(&path);
+                self.dispatch_editor(EditorAction::OpenFile {
+                    pane: self.active_editor_pane(),
+                    path,
+                    content: String::new(),
+                });
+                self.run_command(Command::FocusEditor);
+                self.dispatch_kernel(KernelAction::ShowInfo(format!("New file: {label}")));
+            }
+            AppMessage::FolderListed { typed, entries } => {
+                self.dispatch_kernel(KernelAction::FolderListed { typed, entries });
             }
             AppMessage::SessionLoaded {
                 tabs,
@@ -435,6 +452,13 @@ impl Workbench {
 
     fn active_editor_tab(&self) -> Option<&EditorTabState> {
         self.store.state().active_tab()
+    }
+
+    /// 现在按的字母是在打字，还是 vim 的命令。两样都不是，或者不用跟着换输入法时没有。
+    pub fn takes_text(&self) -> Option<bool> {
+        let follows = self.store.state().editor.config.vim_input_method;
+        let mode = self.vim_mode().filter(|_| follows)?;
+        Some(mode == VimMode::Insert)
     }
 
     /// 终端窗口的标题：当前文件与工作区名。

@@ -1,10 +1,11 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
 use super::super::Workbench;
 use crate::core::perf;
+use crate::core::vim::VimMode;
 use crate::kernel::editor::TabId;
 use crate::kernel::FocusTarget;
 use crate::models::NodeId;
-use crate::ui::backend::Backend;
+use crate::ui::backend::{Backend, CaretShape};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::input::DragPayload;
 use crate::ui::core::painter::Painter;
@@ -108,6 +109,12 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
         cursor_position(workbench)
     };
     backend.set_cursor(cursor.map(|(x, y)| Pos::new(x, y)));
+    let types_text = workbench
+        .vim_mode()
+        .is_none_or(|mode| mode == VimMode::Insert);
+    if !types_text && !workbench.store.state().ui.input_dialog.visible {
+        backend.set_caret_shape(CaretShape::Block);
+    }
 }
 
 /// 侧栏和编辑区。

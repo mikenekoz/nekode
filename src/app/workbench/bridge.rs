@@ -1,3 +1,4 @@
+use super::state::is_picture;
 use super::Workbench;
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
@@ -127,6 +128,17 @@ impl Workbench {
     fn run_effect(&mut self, effect: KernelEffect) {
         match effect {
             KernelEffect::LoadFile(path) => self.open_file(path),
+            KernelEffect::EditFile(path) if is_picture(&path) => self.open_file(path),
+            KernelEffect::EditFile(path) => {
+                self.mascot.hold(true);
+                self.runtime.edit_file(path);
+            }
+            KernelEffect::SaveCopy {
+                path,
+                rope,
+                overwrite,
+            } => self.runtime.save_copy(path, rope, overwrite),
+            KernelEffect::ListFolder { typed, path } => self.runtime.list_folder(typed, path),
             KernelEffect::LoadDir(path) => self.runtime.load_dir(path),
             KernelEffect::ReloadFile(request) => self.runtime.reload_file(request),
             KernelEffect::CreateFile(path) => self.runtime.create_file(path),
@@ -181,14 +193,17 @@ impl Workbench {
             KernelEffect::CancelGlobalSearch => self.global_search = None,
 
             KernelEffect::SetClipboardText(text) => self.set_clipboard_text(&text),
-            KernelEffect::RequestClipboardText { pane } => {
+            KernelEffect::RequestClipboardText { pane, put } => {
                 let text = self
                     .kernel_services
                     .get_mut::<ClipboardService>()
                     .map(|service| service.get_text());
                 match text {
                     Some(Ok(text)) if !text.is_empty() => {
-                        self.dispatch_editor(EditorAction::InsertText { pane, text });
+                        self.dispatch_editor(match put {
+                            Some(put) => EditorAction::PutText { pane, text, put },
+                            None => EditorAction::InsertText { pane, text },
+                        });
                     }
                     Some(Ok(_)) => {}
                     Some(Err(err)) => {

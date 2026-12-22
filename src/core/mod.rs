@@ -7,6 +7,7 @@
 
 pub mod color;
 pub mod command;
+pub mod edit;
 pub mod env;
 pub mod escape;
 pub mod event;
@@ -17,6 +18,7 @@ pub mod perf;
 pub mod service;
 pub mod text_input;
 pub mod text_window;
+pub mod vim;
 pub mod wakeup;
 
 pub use command::Command;

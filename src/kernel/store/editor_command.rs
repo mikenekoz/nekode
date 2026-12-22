@@ -15,9 +15,9 @@ impl super::Store {
             // 界面层把它翻译成具体路径，再派发 `Action::OpenPath`。
             Command::OpenFile => DispatchResult::changed(false),
             Command::InsertChar(ch) => self.insert_char(pane, ch),
-            cmd @ (Command::DeleteBackward | Command::DeleteForward | Command::DeleteSelection) => {
-                self.delete(pane, cmd)
-            }
+            cmd @ (Command::DELETE_BACKWARD
+            | Command::DELETE_FORWARD
+            | Command::DELETE_SELECTION) => self.delete(pane, cmd),
             cmd => {
                 let mut result: DispatchResult = self.state.editor.apply_command(pane, cmd).into();
                 result.state_changed |= self.reconcile_signature_help_visibility();

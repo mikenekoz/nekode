@@ -4,61 +4,12 @@
 
 use super::state::EditorTabState;
 use super::viewport::ScreenRow;
+use super::vim::Purpose;
+use crate::core::edit::Motion;
 use crate::core::grapheme::graphemes;
 use crate::core::Command;
 use crate::models::{Cursor, Granularity, Pos, Selection};
 use std::ops::Range;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Motion {
-    Left,
-    Right,
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    WordLeft,
-    WordRight,
-    LineStart,
-    LineEnd,
-    FileStart,
-    FileEnd,
-}
-
-impl Motion {
-    /// 换行时想停在原来那一列。
-    fn is_vertical(self) -> bool {
-        use Motion::*;
-        matches!(self, Up | Down | PageUp | PageDown)
-    }
-}
-
-/// 命令要怎么移动，以及是不是同时选中经过的内容。
-fn motion_of(command: &Command) -> Option<(Motion, bool)> {
-    Some(match command {
-        Command::CursorLeft => (Motion::Left, false),
-        Command::CursorRight => (Motion::Right, false),
-        Command::CursorUp => (Motion::Up, false),
-        Command::CursorDown => (Motion::Down, false),
-        Command::PageUp => (Motion::PageUp, false),
-        Command::PageDown => (Motion::PageDown, false),
-        Command::CursorWordLeft => (Motion::WordLeft, false),
-        Command::CursorWordRight => (Motion::WordRight, false),
-        Command::CursorLineStart => (Motion::LineStart, false),
-        Command::CursorLineEnd => (Motion::LineEnd, false),
-        Command::CursorFileStart => (Motion::FileStart, false),
-        Command::CursorFileEnd => (Motion::FileEnd, false),
-        Command::ExtendSelectionLeft => (Motion::Left, true),
-        Command::ExtendSelectionRight => (Motion::Right, true),
-        Command::ExtendSelectionUp => (Motion::Up, true),
-        Command::ExtendSelectionDown => (Motion::Down, true),
-        Command::ExtendSelectionWordLeft => (Motion::WordLeft, true),
-        Command::ExtendSelectionWordRight => (Motion::WordRight, true),
-        Command::ExtendSelectionLineStart => (Motion::LineStart, true),
-        Command::ExtendSelectionLineEnd => (Motion::LineEnd, true),
-        _ => return None,
-    })
-}
 
 /// 单词的一部分；其余的（空白、标点）都是隔开单词的。和双击选词一样，下划线算在单词里。
 fn is_word(grapheme: &&str) -> bool {
@@ -95,79 +46,132 @@ impl EditorTabState {
             }
             Command::SelectWord => self.select_units(Granularity::Word),
             Command::SelectLine => self.select_units(Granularity::Line),
-            command => match motion_of(command) {
-                Some((motion, extend)) => self.move_cursors(motion, extend),
-                None => return false,
-            },
+            Command::Move(motion, count) => self.move_cursors(*motion, *count, false),
+            Command::Select(motion, count) => self.move_cursors(*motion, *count, true),
+            _ => return false,
         };
         self.follow_cursor(tab_size);
         changed
     }
 
-    fn move_cursors(&mut self, motion: Motion, extend: bool) -> bool {
+    fn move_cursors(&mut self, motion: Motion, count: usize, extend: bool) -> bool {
         let before = self.cursors();
+        let left = self.buffer.cursor_char_offset();
+        // vim 的可视模式里，方向键也是接着选。
+        let extend = extend || before[0].follows_caret();
         let moved = before
             .iter()
-            .map(|cursor| self.moved(cursor, motion, extend));
-        let moved: Vec<Cursor> = moved.collect();
+            .map(|cursor| self.moved(cursor, motion, count, extend));
+        let moved: Vec<Option<Cursor>> = moved.collect();
+        self.vim.failed = moved.iter().all(Option::is_none);
+        if motion.is_jump() && !self.vim.failed {
+            self.mark_jump(left);
+        }
+        let moved = moved.into_iter().zip(&before);
+        let moved: Vec<Cursor> = moved
+            .map(|(to, at)| to.unwrap_or_else(|| at.clone()))
+            .collect();
         let deselects = !extend && self.has_any_selection();
         let changed = deselects || moved.iter().zip(&before).any(|(a, b)| a.pos != b.pos);
-        if matches!(motion, Motion::PageUp | Motion::PageDown) {
+        if let Some(rows) = self.page(motion) {
             // 画面跟着翻一页，光标在屏幕上的位置不变。
-            let top = self.row_at(self.viewport.top(), self.page(motion));
+            let rows = rows.saturating_mul(count as isize);
+            let top = self.row_at(self.viewport.top(), rows);
             self.viewport.scroll_to(top);
         }
         self.set_cursors(moved);
         changed
     }
 
-    fn moved(&self, cursor: &Cursor, motion: Motion, extend: bool) -> Cursor {
+    /// 走 `count` 步之后的光标。vim 的移动走不通时没有。
+    fn moved(&self, cursor: &Cursor, motion: Motion, count: usize, extend: bool) -> Option<Cursor> {
         let selected = cursor.selected();
         if let (false, Some(selected)) = (extend, selected) {
             // 有选区时按左右键是取消选区，光标停在那一头。
             let (start, end) = selected.range();
             match motion {
-                Motion::Left => return Cursor::at(start),
-                Motion::Right => return Cursor::at(end),
+                Motion::Left => return Some(Cursor::at(start)),
+                Motion::Right => return Some(Cursor::at(end)),
                 _ => {}
             }
         }
-        let goal_col = cursor.goal_col.unwrap_or(cursor.pos.1);
-        let pos = self.target(cursor.pos, motion, goal_col);
+        // 接着用 vim 的键选时，光标停在字上，起点那个字和光标下的字都在选区里。
+        let visual = match extend && !motion.is_plain() {
+            true => Some(self.as_visual(cursor)),
+            false => cursor.follows_caret().then(|| cursor.clone()),
+        };
+        let cursor = visual.as_ref().unwrap_or(cursor);
+        let from = cursor.pos;
+        let goal_col = cursor.goal_col.unwrap_or_else(|| self.goal_at(from));
+        let (pos, goal_col) = if motion.is_plain() {
+            let on_char = self.vim.on_char && !extend;
+            let step = |pos: &Pos| {
+                let next = self.target(*pos, motion, goal_col, on_char);
+                (next != *pos).then_some(next)
+            };
+            let walked = std::iter::successors(Some(from), step);
+            let pos = walked.take(count + 1).last().unwrap_or(from);
+            (pos, motion.is_vertical().then_some(goal_col))
+        } else {
+            let purpose = match extend {
+                true => Purpose::Select,
+                false => Purpose::Move,
+            };
+            let landing = self.vim_landing(from, motion, count, goal_col, purpose)?;
+            (landing.pos, landing.goal_col)
+        };
+        if let Some(mut selection) = visual.as_ref().and_then(|cursor| cursor.selection.clone()) {
+            selection.extend_to(pos, self.buffer.rope());
+            return Some(Cursor {
+                pos,
+                selection: Some(selection),
+                goal_col,
+            });
+        }
         let anchor = match extend {
             true => selected.map_or(cursor.pos, Selection::anchor),
             false => pos,
         };
-        Cursor {
-            goal_col: motion.is_vertical().then_some(goal_col),
+        Some(Cursor {
+            goal_col,
             ..Cursor::selecting(anchor, pos)
-        }
+        })
     }
 
     /// 从 `pos` 移动一步到哪里，跳过折叠起来的行。走不动时留在原处。
-    fn target(&self, pos: Pos, motion: Motion, goal_col: usize) -> Pos {
+    /// `on_char` 时光标停在字上，最后一个字就算行尾。
+    fn target(&self, pos: Pos, motion: Motion, goal_col: usize, on_char: bool) -> Pos {
         let (row, col) = pos;
         let len = |row| self.buffer.line_grapheme_len(row);
+        let end = len(row).saturating_sub(usize::from(on_char));
         match motion {
             Motion::Left | Motion::WordLeft if col == 0 => {
                 let above = self.prev_visible_row_before(row);
                 above.map_or(pos, |row| (row, len(row)))
             }
-            Motion::Right | Motion::WordRight if col >= len(row) => {
+            Motion::Right | Motion::WordRight if col >= end => {
                 let below = self.next_visible_row_after(row);
                 below.map_or(pos, |row| (row, 0))
             }
             Motion::Left => (row, col - 1),
             Motion::Right => (row, col + 1),
-            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
+            Motion::Up
+            | Motion::Down
+            | Motion::PageUp
+            | Motion::PageDown
+            | Motion::HalfPageUp
+            | Motion::HalfPageDown => {
                 let next = match motion {
                     Motion::Up => self.prev_visible_row_before(row).unwrap_or(row),
                     Motion::Down => self.next_visible_row_after(row).unwrap_or(row),
-                    _ => self.row_at(ScreenRow::text(row), self.page(motion)).line,
+                    _ => {
+                        let rows = self.page(motion).unwrap_or(0);
+                        self.row_at(ScreenRow::text(row), rows).line
+                    }
                 };
                 match next == row {
                     true => pos,
-                    false => (next, goal_col.min(len(next))),
+                    false => (next, self.col_at_goal(next, goal_col)),
                 }
             }
             // 往左到前一个单词的开头，往右到后一个单词的开头。
@@ -194,15 +198,21 @@ impl EditorTabState {
                 let row = self.prev_visible_row_at_or_before(last).unwrap_or(last);
                 (row, len(row))
             }
+            // 其余的是 vim 的，见 `vim_landing`。
+            _ => pos,
         }
     }
 
-    /// 翻一页走多少行，往上是负数。留一行重叠，好接着往下看。
-    fn page(&self, motion: Motion) -> isize {
-        let rows = self.viewport.height.saturating_sub(1).max(1) as isize;
+    /// 翻一页（半页）走多少行，往上是负数；不是翻页就没有。整页留一行重叠，好接着往下看。
+    fn page(&self, motion: Motion) -> Option<isize> {
+        let page = self.viewport.height.saturating_sub(1).max(1) as isize;
+        let half = (self.viewport.height / 2).max(1) as isize;
         match motion {
-            Motion::PageUp => -rows,
-            _ => rows,
+            Motion::PageUp => Some(-page),
+            Motion::PageDown => Some(page),
+            Motion::HalfPageUp => Some(-half),
+            Motion::HalfPageDown => Some(half),
+            _ => None,
         }
     }
 
@@ -210,8 +220,8 @@ impl EditorTabState {
     fn add_cursors_beside(&mut self, motion: Motion) -> bool {
         let mut cursors = self.cursors();
         let beside = cursors.iter().map(|cursor| {
-            let moved = self.moved(cursor, motion, false);
-            (moved.pos.0 != cursor.pos.0).then_some(moved)
+            let moved = self.moved(cursor, motion, 1, false);
+            moved.filter(|moved| moved.pos.0 != cursor.pos.0)
         });
         let mut beside: Vec<Option<Cursor>> = beside.collect();
         let primary = beside[0].take();
@@ -339,7 +349,7 @@ impl EditorTabState {
     }
 
     /// 每个光标选中的字符范围，没有选区时是空的。
-    pub(super) fn cursor_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub(crate) fn cursor_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         let range = |pos: Pos, selection: Option<&Selection>| {
             let (start, end) = selection.map_or((pos, pos), Selection::range);
             self.buffer.pos_to_char(start)..self.buffer.pos_to_char(end)

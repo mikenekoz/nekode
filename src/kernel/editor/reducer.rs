@@ -1,3 +1,4 @@
+use crate::core::edit::{Edit, Motion, Target};
 use crate::core::text_window::column_of;
 use crate::core::Command;
 use crate::kernel::Effect;
@@ -13,6 +14,7 @@ use super::ParsedSyntax;
 
 impl EditorState {
     pub fn dispatch_action(&mut self, action: EditorAction) -> (bool, Vec<Effect>) {
+        self.before_vim();
         let (changed, mut effects) = match action {
             EditorAction::OpenFile {
                 pane,
@@ -32,6 +34,7 @@ impl EditorState {
                 height,
             } => self.set_viewport_size(pane, width, height),
             EditorAction::InsertText { pane, text } => self.insert_text(pane, &text),
+            EditorAction::PutText { pane, text, put } => self.put_text(pane, &text, put),
             EditorAction::SetCommittedText { tab_id, text } => self
                 .with_tab(tab_id, |tab, tab_size| {
                     tab.set_committed_text(text, tab_size)
@@ -44,6 +47,29 @@ impl EditorState {
             }
             EditorAction::ReplaceRanges { tab_id, edits } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.replace_ranges(edits, tab_size))
+            }
+            EditorAction::OnRow { pane, row, command } => self.run_on_row(pane, row, command),
+            EditorAction::PutRows {
+                pane,
+                row,
+                register,
+                before,
+            } => self.put_rows(pane, row, register, before),
+            EditorAction::Preview { pane, edits } => {
+                self.with_active_tab(pane, |tab, _| tab.show_preview(edits))
+            }
+            EditorAction::SetSearch { pane, query } => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.search_bar.search_next(query);
+                }
+                (false, Vec::new())
+            }
+            EditorAction::StopHighlighting { pane } => {
+                let pane = self.panes.get_mut(pane);
+                (
+                    pane.is_some_and(|p| p.search_bar.stop_highlighting()),
+                    Vec::new(),
+                )
             }
             EditorAction::EndWithNewline { tab_id } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.end_with_newline(tab_size))
@@ -97,11 +123,13 @@ impl EditorState {
             EditorAction::FileExternallyDeleted { path } => self.file_externally_deleted(path),
         };
 
+        self.after_vim();
         effects.extend(self.next_parse_jobs());
         (changed | self.refresh_searches(), effects)
     }
 
     pub fn apply_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
+        self.before_vim();
         let (changed, mut effects) = match command {
             Command::NextTab => self.next_tab(pane),
             Command::PrevTab => self.prev_tab(pane),
@@ -109,6 +137,9 @@ impl EditorState {
             Command::ScrollDown => self.scroll(pane, 1),
             Command::Find => self.toggle_search_bar(pane),
             Command::Replace => self.show_search_bar(pane, SearchBarMode::Replace),
+            Command::FindNext | Command::FindPrev if self.is_prompting(pane) => {
+                self.confirm_search(pane)
+            }
             Command::FindNext => self.step_match(pane, true),
             Command::FindPrev => self.step_match(pane, false),
             Command::EditorSearchBarClose => self.close_search_bar(pane),
@@ -124,11 +155,59 @@ impl EditorState {
             | Command::EditorSearchBarCursorEnd
             | Command::EditorSearchBarBackspace
             | Command::EditorSearchBarDeleteForward => self.search_bar_command(pane, command),
+            Command::Vim(command) => self.run_vim(pane, command),
+            Command::Edit(edit) if edit.register.is_some() => match self.located_edit(pane, edit) {
+                Some(edit) => self.run_edit(pane, edit),
+                None => (false, Vec::new()),
+            },
+            Command::Move(motion, count) if !motion.is_plain() => {
+                self.move_to_located(pane, motion, count, Command::Move)
+            }
+            Command::Select(motion, count) if !motion.is_plain() => {
+                self.move_to_located(pane, motion, count, Command::Select)
+            }
+            Command::Copy | Command::Cut => {
+                let cuts = command == Command::Cut;
+                let done = self.forward_to_active_tab(pane, command);
+                self.record_copied(&done.1, cuts);
+                done
+            }
             cmd => self.forward_to_active_tab(pane, cmd),
         };
 
+        self.after_vim();
         effects.extend(self.next_parse_jobs());
         (changed | self.refresh_searches(), effects)
+    }
+
+    fn is_prompting(&self, pane: usize) -> bool {
+        let pane = self.pane(pane);
+        pane.is_some_and(|pane| pane.search_bar.is_prompting())
+    }
+
+    fn confirm_search(&mut self, pane: usize) -> (bool, Vec<Effect>) {
+        self.with_search(pane, EditorPaneState::confirm_search)
+    }
+
+    fn move_to_located(
+        &mut self,
+        pane: usize,
+        motion: Motion,
+        count: usize,
+        command: fn(Motion, usize) -> Command,
+    ) -> (bool, Vec<Effect>) {
+        match self.located(pane, motion, count) {
+            Some(motion) => self.forward_to_active_tab(pane, command(motion, count)),
+            None => (false, Vec::new()),
+        }
+    }
+
+    fn located_edit(&mut self, pane: usize, edit: Edit) -> Option<Edit> {
+        let Target::Motion(motion) = edit.target else {
+            return Some(edit);
+        };
+        let target = Target::Motion(self.located(pane, motion, edit.count)?);
+        Some(Edit { target, ..edit })
     }
 
     /// 搜索栏开着时才处理。
@@ -145,6 +224,7 @@ impl EditorState {
 
     fn close_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
         self.with_search(pane, |pane, _| {
+            pane.cancel_search();
             pane.search_bar.hide();
             true
         })
@@ -188,6 +268,7 @@ impl EditorState {
     ) -> (bool, Vec<Effect>) {
         self.with_search(pane, |pane, tab_size| {
             let changed = edit(&mut pane.search_bar);
+            pane.return_to_prompt();
             if pane.refresh_search() {
                 pane.goto_current_match(tab_size);
             }
@@ -359,7 +440,14 @@ impl EditorState {
         let Some(tab) = pane_state.active_tab_mut() else {
             return (false, Vec::new());
         };
+        let pastes_after = tab.vim.on_char && !tab.has_any_selection();
+        if pastes_after {
+            tab.step_past_chars();
+        }
         let changed = tab.insert_text(text, tab_size);
+        if pastes_after {
+            tab.step_back();
+        }
         (changed, Vec::new())
     }
 

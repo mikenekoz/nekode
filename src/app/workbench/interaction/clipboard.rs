@@ -1,3 +1,4 @@
+use super::super::state::Step;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::perf;
@@ -19,6 +20,7 @@ fn single_line_paste(text: &str) -> String {
 impl Workbench {
     pub(in super::super) fn handle_paste(&mut self, text: &str) -> EventResult {
         let _scope = perf::scope("input.paste");
+        self.vim.record(Step::Pasted(text.to_string()));
         if self.store.state().ui.context_menu.visible {
             self.dispatch_kernel(KernelAction::ContextMenuClose);
         }
@@ -47,7 +49,7 @@ impl Workbench {
             // 不少终端在粘贴内容里用 `\r` 表示换行。
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             self.dispatch_editor(EditorAction::InsertText { pane, text });
-            self.schedule_lsp_refresh(&Command::Paste);
+            self.schedule_lsp_refresh(&Command::Paste, true);
             return EventResult::Consumed;
         }
         if self.type_into_line(context, &single_line_paste(text)) {

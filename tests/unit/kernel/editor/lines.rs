@@ -16,39 +16,44 @@ fn editing_whole_lines() {
         (
             "a.rs",
             "~\tif x {\n\n\t\ty();\n\t}\n^",
-            &[ToggleComment],
+            &[Command::TOGGLE_COMMENT],
             "~\t// if x {\n\n\t// \ty();\n\t// }\n^",
         ),
-        ("a.rs", "\t//a^b", &[ToggleComment], "\ta^b"),
-        ("a.py", "~# a\nb^", &[ToggleComment], "~# # a\n# b^"),
+        ("a.rs", "\t//a^b", &[Command::TOGGLE_COMMENT], "\ta^b"),
+        (
+            "a.py",
+            "~# a\nb^",
+            &[Command::TOGGLE_COMMENT],
+            "~# # a\n# b^",
+        ),
         (
             "a.html",
             "  <p^>中</p>",
-            &[ToggleComment],
+            &[Command::TOGGLE_COMMENT],
             "  <!-- <p^>中</p> -->",
         ),
         (
             "a.html",
             "  <!-- <p^>中</p> -->",
-            &[ToggleComment],
+            &[Command::TOGGLE_COMMENT],
             "  <p^>中</p>",
         ),
         // 光标在末尾时留在注释里面；组合字符不影响位置。
         (
             "a.css",
             "e\u{301}👍🏽^",
-            &[ToggleComment],
+            &[Command::TOGGLE_COMMENT],
             "/* e\u{301}👍🏽^ */",
         ),
         (
             "a.css",
             "/* e\u{301}👍🏽 */^",
-            &[ToggleComment],
+            &[Command::TOGGLE_COMMENT],
             "e\u{301}👍🏽^",
         ),
         // 在空行上开始写注释。
-        ("a.rs", "^\n", &[ToggleComment], "// ^\n"),
-        ("a.css", "^\n", &[ToggleComment], "/* ^ */\n"),
+        ("a.rs", "^\n", &[Command::TOGGLE_COMMENT], "// ^\n"),
+        ("a.css", "^\n", &[Command::TOGGLE_COMMENT], "/* ^ */\n"),
         // 移动：选区跟着走，到头就不动了，换行符留在原处。
         (
             "a.txt",

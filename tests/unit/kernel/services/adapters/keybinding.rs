@@ -1,11 +1,12 @@
 use super::*;
+use crate::core::edit::Motion;
 
 #[test]
 fn editor_has_cursor_bindings() {
     let service = KeybindingService::new();
     assert_eq!(
         service.resolve(KeybindingContext::Editor, &Key::simple(KeyCode::Left)),
-        Some(&Command::CursorLeft)
+        Some(&Command::Move(Motion::Left, 1))
     );
 }
 
@@ -64,7 +65,7 @@ fn modified_enter_and_backspace_keep_their_legacy_meaning_when_unbound() {
     );
     assert_eq!(
         resolve(editor, Key::shift(KeyCode::Backspace)),
-        Some(Command::DeleteBackward)
+        Some(Command::DELETE_BACKWARD)
     );
     assert_eq!(
         resolve(editor, Key::ctrl(KeyCode::Char('['))),

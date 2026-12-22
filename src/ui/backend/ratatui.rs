@@ -2,13 +2,15 @@ use crate::core::escape::ImageTransport;
 use crate::core::grapheme::graphemes;
 use crate::ui::backend::cell_writer::{CellWriter, UNDERCURL};
 use crate::ui::backend::graphics::{ImageStore, PLACEHOLDER};
-use crate::ui::backend::Backend;
+use crate::ui::backend::{Backend, CaretShape};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::image::Image;
 use crate::ui::core::painter::{BorderKind, PaintCmd};
 use crate::ui::core::style::{Color, Mod, Style};
 use ratatui::backend::Backend as _;
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::cursor::SetCursorStyle;
+use ratatui::crossterm::queue;
 use ratatui::layout::Rect as RRect;
 use ratatui::style::{Color as RColor, Modifier as RModifier, Style as RStyle};
 use ratatui::widgets::Widget;
@@ -22,6 +24,7 @@ use unicode_width::UnicodeWidthStr;
 struct RatatuiBackend<'a, 'f> {
     frame: &'a mut Frame<'f>,
     cursor: Option<Pos>,
+    caret: &'a mut CaretShape,
     images: Option<&'a mut Images>,
 }
 
@@ -66,6 +69,10 @@ impl Backend for RatatuiBackend<'_, '_> {
 
     fn set_cursor(&mut self, pos: Option<Pos>) {
         self.cursor = pos;
+    }
+
+    fn set_caret_shape(&mut self, shape: CaretShape) {
+        *self.caret = shape;
     }
 
     fn cell_pixels(&self) -> Option<(u16, u16)> {
@@ -188,6 +195,8 @@ pub struct RatatuiTerminal {
     images: Option<Images>,
     is_remote: bool,
     area: Rect,
+    /// 终端里的光标现在是什么样。
+    caret: CaretShape,
 }
 
 impl RatatuiTerminal {
@@ -209,6 +218,7 @@ impl RatatuiTerminal {
             images: None,
             is_remote: features.is_remote,
             area: Rect::default(),
+            caret: CaretShape::default(),
         };
         this.set_images(features.images);
         this
@@ -247,15 +257,22 @@ impl RatatuiTerminal {
         self.area = area;
 
         let images = self.images.as_mut();
+        let mut caret = CaretShape::default();
         let drawn = resized.and_then(|()| {
             self.terminal.draw(|frame| {
                 let mut backend = RatatuiBackend {
                     frame,
                     cursor: None,
+                    caret: &mut caret,
                     images,
                 };
                 f(&mut backend, area);
-            })
+            })?;
+            if caret != self.caret {
+                queue!(self.sink, caret_style(caret))?;
+                self.caret = caret;
+            }
+            Ok(())
         });
         match drawn {
             Ok(_) => self.sink.commit_frame(),
@@ -276,6 +293,13 @@ impl Drop for RatatuiTerminal {
             let deleted = images.store.delete_all(&mut images.sink);
             let _ = deleted.and_then(|()| images.sink.flush());
         }
+    }
+}
+
+fn caret_style(shape: CaretShape) -> SetCursorStyle {
+    match shape {
+        CaretShape::Bar => SetCursorStyle::BlinkingBar,
+        CaretShape::Block => SetCursorStyle::SteadyBlock,
     }
 }
 

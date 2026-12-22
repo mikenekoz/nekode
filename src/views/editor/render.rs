@@ -2,7 +2,7 @@ use crate::core::grapheme::graphemes;
 use crate::core::text_window::{self, cells, column_of};
 use crate::kernel::editor::{
     cursor_column, EditorPaneState, EditorTabState, EditorViewportState, HighlightSpan,
-    OutlineItem, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
+    OutlineItem, PreviewSpan, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::EditorConfig;
@@ -22,6 +22,7 @@ use super::changes::{change_color, paint_change_mark, paint_old_rows};
 use super::coord::shows_source;
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
+use super::preview::{Origin, PreviewLine};
 use super::search_bar_layout::{
     search_bar_match_info, search_bar_nav_origin, windowed_search_text, SEARCH_NAV_BUTTONS_WIDTH,
 };
@@ -301,7 +302,16 @@ fn paint_editor_body(
     let diagnostics = LineDiagnostics::collect(tab, &rows);
 
     if config.show_line_numbers && !layout.gutter_area.is_empty() {
-        paint_gutter(painter, layout.gutter_area, tab, &rows, &diagnostics, theme);
+        let relative = config.relative_line_numbers;
+        paint_gutter(
+            painter,
+            layout.gutter_area,
+            tab,
+            &rows,
+            &diagnostics,
+            relative,
+            theme,
+        );
     }
 
     if layout.content_area.is_empty() {
@@ -388,6 +398,7 @@ fn paint_gutter(
     tab: &EditorTabState,
     rows: &[ScreenRow],
     diagnostics: &LineDiagnostics<'_>,
+    relative: bool,
     theme: &Theme,
 ) {
     if area.is_empty() {
@@ -418,7 +429,11 @@ fn paint_gutter(
             continue;
         };
 
-        let line_no = line.saturating_add(1);
+        // 光标那一行仍然写它是第几行。
+        let line_no = match relative && line != active_row {
+            true => distance(tab, active_row, line),
+            false => line.saturating_add(1),
+        };
         let style = if line == active_row {
             highlight_style
         } else {
@@ -469,6 +484,14 @@ fn paint_gutter(
             Rect::new(area.x, y, area.w.saturating_sub(1), 1),
         );
     }
+}
+
+/// 从一行到另一行按几下 `j`；折叠起来的不算。
+fn distance(tab: &EditorTabState, from: usize, to: usize) -> usize {
+    let (top, bottom) = (from.min(to), from.max(to));
+    (top..bottom)
+        .filter(|row| !tab.is_folded_away(row + 1))
+        .count()
 }
 
 struct ContentPaintCtx<'a> {
@@ -552,6 +575,14 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
             painter.fill_rect(content.area, content.base);
         }
 
+        let spans = tab.previewed_in(row);
+        if !spans.is_empty() {
+            let highlights = ctx.highlight_lines.get(screen_row);
+            let highlights = highlights.map_or(&[][..], Vec::as_slice);
+            paint_preview_row(painter, &ctx, highlights, &content, &spans);
+            continue;
+        }
+
         // Markdown 按排版后的样子显示，光标所在的行显示原文。
         let rendered = ctx.markdown.filter(|md| !shows_source(tab, md, row));
         if let Some(markdown) = rendered {
@@ -585,6 +616,36 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         }
         paint_secondary_cursors(painter, tab, &ctx, &content);
     }
+}
+
+/// 画一行替换之后的样子。
+fn paint_preview_row(
+    painter: &mut Painter,
+    ctx: &ContentPaintCtx<'_>,
+    highlights: &[HighlightSpan],
+    content: &ContentRow<'_>,
+    spans: &[PreviewSpan<'_>],
+) {
+    let theme = ctx.theme;
+    let shown = PreviewLine::new(content.line, spans);
+    let (skip, tab_size) = (ctx.horiz_offset, ctx.tab_size);
+    paint_line(painter, content.area, &shown.text, skip, tab_size, |cell| {
+        let (origin, byte) = shown.origin_of(cell.byte);
+        if origin == Origin::New {
+            return content.base.bg(theme.added_word_bg);
+        }
+        let mut spans = highlights.iter();
+        let span = spans.find(|span| (span.start..span.end).contains(&byte));
+        let style = match span {
+            Some(span) => content.base.fg(theme.syntax_fg(span.kind.color_group())),
+            None => content.base,
+        };
+        match origin {
+            Origin::Found => style.bg(theme.search_match_bg),
+            Origin::Gone => style.bg(theme.deleted_word_bg),
+            _ => style,
+        }
+    });
 }
 
 /// 画一行原文，返回文字后面那一格的横坐标。

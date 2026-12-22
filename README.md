@@ -22,6 +22,7 @@
 - [Usage Guide](#usage-guide)
   - [Keybindings](#keybindings)
   - [Command Line](#command-line)
+  - [Vim Mode](#vim-mode)
   - [Reviewing Changes](#reviewing-changes)
   - [Mouse Support](#mouse-support)
 - [Core Features](#core-features)
@@ -218,10 +219,22 @@ Signature help and Format Document / Selection have no default key; run them fro
 `F1` or `Ctrl + Shift + p` opens a vim-style `:` command line at the bottom. Use `↑` / `↓` or the mouse to choose, `Enter` to run, and `Esc` to close.
 
 * **By name**: Matching is fuzzy, so initials are enough and words can come in any order: `ts` finds Toggle Sidebar, `def go` finds Go to Definition. The matching key is shown on the right.
-* **Abbreviations**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:e` is quick open, `:bd` closes the tab, and `:bn` / `:bp` switch tabs.
+* **Vim commands**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:bd` closes the tab, `:%s/old/new/g` replaces, and so on. They work without vim mode too; see [Vim Mode](#vim-mode).
 * **Line numbers**: `:42` goes to line 42, `:42:7` to column 7 of that line.
 
 Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
+
+### Vim Mode
+
+Off by default; set `editor.vim_mode` to `true` to turn it on. It lives alongside the usual shortcuts: letters belong to vim, while `Ctrl`, `Alt`, function keys, arrows, and the mouse work as before in every mode, so both `Ctrl + s` and `Esc` then `:w` save. Normal mode takes only two keys that were free: `Ctrl + r` redoes and `Ctrl + u` goes up half a page.
+
+* **Modes**: Opening a file or switching tabs puts you in normal mode; `i` starts typing and `Esc` goes back. The mode is shown at the left of the status bar, and the caret is a block in normal mode and a bar while typing.
+* **Keys**: Operators, counts, motions, and text objects combine freely: `d2w`, `ci"`, `>ip`, `gUiw`, `"ayy`. There is `.` to repeat, `q` to record and `@` to replay, `m` for marks, `v` / `V` to select, and `/` `*` `n` to search. `af` / `if` is a function, `ac` / `ic` a type, `aa` / `ia` an argument; `gcc` comments; `ysiw"`, `cs"'`, and `ds(` add, change, and remove surrounding pairs; `gd` goes to the definition, `K` shows documentation, and `]c` / `]d` go to the next change / problem. In the file tree, `j` / `k` move and `h` / `l` collapse and open.
+* **Command line**: Ranges and commands such as `:10,20d`, `:.,$y`, `:'<,'>sort`, and `:g/text/d` work. `:s` shows the result in the text while you type, and `c` asks about each match. `Tab` completes paths in `:e path` and `:w path`, `↑` / `↓` go through earlier commands, `:set rnu` changes a setting for now, and `:help` lists every command. A mistyped command only says so; nothing else runs.
+* **Clipboard**: What `y` copies also goes to the system clipboard; what `d`, `c`, and `x` delete does not. Use `Ctrl + v` or `"+p` for text copied elsewhere.
+* **Input methods**: On a local Mac, going back to normal mode switches to an English layout, and typing or leaving the window switches back to the input method you had. Set `editor.vim_input_method` to `false` if you don't want this.
+
+Not supported: vimscript and plugins, split windows, `:!command`, block selection with `Ctrl + v` (add carets with `Ctrl + Alt + ↑` / `↓` instead), and `R` replace mode.
 
 ### Reviewing Changes
 
@@ -320,6 +333,9 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
     "sticky_header": true,
     "minimap": true,
     "auto_indent": true,
+    "vim_mode": false,
+    "vim_input_method": true,
+    "relative_line_numbers": false,
     "show_indent_guides": true,
     "scroll_lines": 1
   }
@@ -334,6 +350,9 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 | `sticky_header` | `true` | Keep the first line of the enclosing function at the top after it scrolls away |
 | `minimap` | `true` | Show the minimap on the right; `View: Toggle Minimap` in the command line toggles it for the session |
 | `auto_indent` | `true` | Auto-indent on newline |
+| `vim_mode` | `false` | Use [vim mode](#vim-mode) |
+| `vim_input_method` | `true` | Switch between English and your input method in vim mode; only works on a local Mac |
+| `relative_line_numbers` | `false` | Count line numbers outwards from the caret; `:set rnu` toggles it for the session |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
 | `scroll_lines` | `1` | Lines scrolled per wheel event. Trackpads usually send one event per line of finger travel: `1` follows the finger, larger values scroll faster |
 
@@ -373,7 +392,7 @@ Add rules to the `keybindings` array to override the defaults:
 
 * `key`: modifiers joined with `+`. Supported modifiers are `ctrl`, `shift`, and `alt`; keys include `enter`, `tab`, `esc`, `space`, `f1`–`f12`, the arrow keys, `pageup` / `pagedown`, and so on.
 * `command`: a command name (e.g. `save`, `find`, `toggleSidebar`, `lspDefinition`). See `src/core/command.rs` for the full list. An empty string unbinds the key.
-* `context` (optional, defaults to `global`): `global`, `editor`, `searchbar`, `explorer`, `commandline`, or `overlay`.
+* `context` (optional, defaults to `global`): `global`, `editor`, `searchbar`, `explorer`, `commandline`, `overlay`, or `vim`. `vim` covers normal mode and selections, e.g. `{ "key": "space", "command": "find", "context": "vim" }`.
 
 ### LSP configuration
 
@@ -508,7 +527,7 @@ src/
 ├── models/        Plain data: text buffer (ropey), cursors / selections, undo history, file tree
 ├── kernel/        UI-independent core: State → Action → Reducer → Effect
 │   ├── store/     Dispatch entry point and reducers
-│   ├── editor/    Editor state, syntax highlighting, bracket matching, viewport
+│   ├── editor/    Editor state, syntax highlighting, bracket matching, viewport, vim motions and operators
 │   ├── language/  Per-language adapters (completion policy, editing behavior, LSP launch)
 │   └── services/  ports (interfaces) and adapters (LSP, search, file watching, clipboard, settings, keybindings)
 ├── ui/            UI foundation (layout, painting, theme) with ratatui and test backends

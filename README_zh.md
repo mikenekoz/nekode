@@ -22,6 +22,7 @@
 - [操作指南](#操作指南)
   - [常用快捷键 (Keybindings)](#常用快捷键-keybindings)
   - [命令行](#命令行)
+  - [vim 模式](#vim-模式)
   - [审阅改动](#审阅改动)
   - [鼠标操作](#鼠标操作)
 - [核心功能](#核心功能)
@@ -218,10 +219,22 @@ nekode
 按 `F1` 或 `Ctrl + Shift + p` 会在底部打开一个 vim 风格的 `:` 命令行，用 `↑` / `↓` 或鼠标选择，`Enter` 执行，`Esc` 关闭。
 
 * **按名称找**：模糊匹配，可以只输入首字母，词的先后不限，例如 `ts` 是 Toggle Sidebar，`def go` 是 Go to Definition。右侧显示对应的快捷键。
-* **缩写**：`:w` 保存，`:q` 退出，`:wq` 全部保存并退出，`:e` 快速打开，`:bd` 关闭标签页，`:bn` / `:bp` 切换标签页。
+* **vim 命令**：`:w` 保存，`:q` 退出，`:wq` 全部保存并退出，`:bd` 关闭标签页，`:%s/旧/新/g` 替换，等等，不开 vim 模式也能用，见 [vim 模式](#vim-模式)。
 * **行号**：`:42` 跳到第 42 行，`:42:7` 跳到第 42 行第 7 列。
 
 可用命令包括：打开、保存、关闭、从磁盘重新加载；后退、前进、跳到问题；跳到改动、撤回改动、审阅全部改动；查找替换和按行编辑；折叠和多光标；视图切换与聚焦；所有 LSP 操作（含签名帮助、格式化文档 / 选区）；资源管理器的新建 / 重命名 / 删除 / 剪切 / 复制 / 粘贴；打开或重新加载设置、硬重启编辑器（`App: Hard Reload`）以及退出。
+
+### vim 模式
+
+默认关闭，在设置里把 `editor.vim_mode` 改成 `true` 打开。它和普通按键并存：字母归 vim，原来的 `Ctrl`、`Alt`、功能键、方向键和鼠标在每个模式里都照旧，`Ctrl + s` 和 `Esc` 加 `:w` 都能保存。普通模式里只多占了两个原来没用的键：`Ctrl + r` 重做，`Ctrl + u` 向上半屏。
+
+* **模式**：打开文件或切换标签页后是普通模式，按 `i` 开始打字，`Esc` 回来。状态栏最左边显示当前模式，光标在普通模式里是方块，打字时是竖线。
+* **按键**：操作、次数、移动和文本对象随意组合，例如 `d2w`、`ci"`、`>ip`、`gUiw`、`"ayy`；还有 `.` 重复、`q` 录制和 `@` 重放、`m` 标记、`v` / `V` 选择、`/` `*` `n` 搜索。`af` / `if` 是函数，`ac` / `ic` 是类型，`aa` / `ia` 是参数，`gcc` 注释，`ysiw"`、`cs"'`、`ds(` 增改删两边的符号，`gd` 跳转定义，`K` 查看说明，`]c` / `]d` 去下一处改动 / 问题。文件树里 `j` / `k` 上下，`h` / `l` 收起和打开。
+* **命令行**：`:10,20d`、`:.,$y`、`:'<,'>sort`、`:g/文字/d` 这样的范围和命令都认。`:s` 边打边在正文里显示替换后的样子，加 `c` 一处处问。`:e 路径`、`:w 路径` 用 `Tab` 补全路径，`↑` / `↓` 翻以前的命令，`:set rnu` 临时改设置，`:help` 列出全部命令。写错的命令只会提示，不会执行别的。
+* **剪贴板**：`y` 复制的内容也会放进系统剪贴板；`d`、`c`、`x` 删掉的不会。别处复制的内容用 `Ctrl + v` 或 `"+p` 贴进来。
+* **中文输入法**：在 macOS 本机上，回到普通模式时自动换成英文，开始打字或离开窗口时换回原来的输入法。不需要就把 `editor.vim_input_method` 改成 `false`。
+
+暂不支持：vimscript 和插件、分屏、`:!命令`、`Ctrl + v` 块选择（用 `Ctrl + Alt + ↑` / `↓` 加光标代替）、`R` 替换模式。
 
 ### 审阅改动
 
@@ -320,6 +333,9 @@ nekode 只读取 git，不会暂存、提交或切换分支。
     "sticky_header": true,
     "minimap": true,
     "auto_indent": true,
+    "vim_mode": false,
+    "vim_input_method": true,
+    "relative_line_numbers": false,
     "show_indent_guides": true,
     "scroll_lines": 1
   }
@@ -334,6 +350,9 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 | `sticky_header` | `true` | 滚进很长的函数里时，是否把它的第一行固定在顶部 |
 | `minimap` | `true` | 是否在右侧显示小地图；也可以在命令行用 `View: Toggle Minimap` 临时切换 |
 | `auto_indent` | `true` | 换行时是否自动缩进 |
+| `vim_mode` | `false` | 是否使用 [vim 模式](#vim-模式) |
+| `vim_input_method` | `true` | vim 模式里是否自动切换中英文输入法，只对 macOS 本机有效 |
+| `relative_line_numbers` | `false` | 行号是否从光标所在的行往两边数；也可以用 `:set rnu` 临时切换 |
 | `show_indent_guides` | `true` | 是否显示缩进引导线（也兼容 `showIndentGuides` 写法） |
 | `scroll_lines` | `1` | 每个滚轮事件滚动的行数。触控板通常手指每移动一行就发一个事件，设成 `1` 时跟手，设大则滚得更快 |
 
@@ -373,7 +392,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 
 * `key`：修饰键用 `+` 连接，支持 `ctrl`、`shift`、`alt`，以及 `enter`、`tab`、`esc`、`space`、`f1`–`f12`、方向键、`pageup` / `pagedown` 等。
 * `command`：命令名（例如 `save`、`find`、`toggleSidebar`、`lspDefinition`），完整列表见 `src/core/command.rs`。留空表示解绑该按键。
-* `context`（可选，默认 `global`）：`global`、`editor`、`searchbar`、`explorer`、`commandline`、`overlay`。
+* `context`（可选，默认 `global`）：`global`、`editor`、`searchbar`、`explorer`、`commandline`、`overlay`、`vim`。`vim` 是普通模式和选择时的按键，例如 `{ "key": "space", "command": "find", "context": "vim" }`。
 
 ### LSP 配置
 
@@ -508,7 +527,7 @@ src/
 ├── models/        纯数据模型：文本缓冲区（ropey）、光标 / 选区、撤销历史、文件树
 ├── kernel/        不依赖 UI 的核心：State → Action → Reducer → Effect
 │   ├── store/     dispatch 入口与各类 reducer
-│   ├── editor/    编辑状态、语法高亮、括号配对、视口
+│   ├── editor/    编辑状态、语法高亮、括号配对、视口、vim 的移动和操作
 │   ├── language/  按语言的适配器（补全策略、编辑行为、LSP 启动）
 │   └── services/  ports（接口）与 adapters（LSP、搜索、文件监听、剪贴板、配置、键位）
 ├── ui/            UI 基础层（布局、绘制、主题）与 ratatui / 测试后端

@@ -1,3 +1,4 @@
+use crate::core::edit::Motion;
 use crate::core::{perf, Command};
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::DiskState;
@@ -13,6 +14,7 @@ mod completion;
 mod confirm_dialog;
 mod context_menu;
 mod editor_command;
+mod ex;
 mod explorer;
 mod explorer_command;
 mod input_dialog;
@@ -22,7 +24,9 @@ mod navigation;
 mod overlay;
 mod unsaved;
 mod util;
+mod vim;
 
+pub use ex::{SubstituteAnswer, Substituting};
 use intel::completion::should_close_completion_on_editor_action;
 pub use intel::completion_rank::CompletionRanker;
 use intel::signature_help::is_in_call;
@@ -100,15 +104,15 @@ fn perf_action_label(action: &Action) -> &'static str {
 }
 
 fn perf_command_label(command: &Command) -> &'static str {
-    match command {
+    match *command {
         Command::InsertChar(_) => "kernel.command.insert_char",
-        Command::DeleteBackward => "kernel.command.delete_backward",
-        Command::DeleteForward => "kernel.command.delete_forward",
-        Command::DeleteSelection => "kernel.command.delete_selection",
-        Command::CursorLeft => "kernel.command.cursor_left",
-        Command::CursorRight => "kernel.command.cursor_right",
-        Command::CursorUp => "kernel.command.cursor_up",
-        Command::CursorDown => "kernel.command.cursor_down",
+        Command::DELETE_BACKWARD => "kernel.command.delete_backward",
+        Command::DELETE_FORWARD => "kernel.command.delete_forward",
+        Command::DELETE_SELECTION => "kernel.command.delete_selection",
+        Command::Move(Motion::Left, 1) => "kernel.command.cursor_left",
+        Command::Move(Motion::Right, 1) => "kernel.command.cursor_right",
+        Command::Move(Motion::Up, 1) => "kernel.command.cursor_up",
+        Command::Move(Motion::Down, 1) => "kernel.command.cursor_down",
         Command::LspCompletion => "kernel.command.lsp_completion",
         Command::LspInlayHints => "kernel.command.lsp_inlay_hints",
         Command::LspFoldingRange => "kernel.command.lsp_folding_range",
@@ -284,13 +288,13 @@ impl Store {
         if !self.state.ui.completion.is_active() {
             return false;
         }
-        match cmd {
+        match *cmd {
             Command::InsertChar(ch) => self.state.active_tab().is_none_or(|tab| {
-                rules_for(tab.language()).closes_on(*ch, &CodeContext::at_cursor(tab))
+                rules_for(tab.language()).closes_on(ch, &CodeContext::at_cursor(tab))
             }),
-            Command::DeleteBackward
-            | Command::DeleteForward
-            | Command::DeleteSelection
+            Command::DELETE_BACKWARD
+            | Command::DELETE_FORWARD
+            | Command::DELETE_SELECTION
             | Command::LspCompletion
             | Command::LspInlayHints
             | Command::LspFoldingRange => false,
@@ -330,6 +334,7 @@ impl Store {
         match action {
             Action::RunCommand(cmd) => {
                 let _command_scope = perf::scope(perf_command_label(&cmd));
+                self.state.editor.vim.failed = false;
                 let completion_changed =
                     self.command_closes_completion(&cmd) && self.state.ui.completion.close();
                 let mut result = self.dispatch_command(cmd);
@@ -436,17 +441,17 @@ impl Store {
                     state_changed,
                 }
             }
-            Action::CommandLineAppend(ch) => {
-                let line = &mut self.state.ui.command_line;
-                let active = line.active;
-                if active {
-                    line.insert(ch);
-                }
-                DispatchResult::changed(active)
-            }
+            Action::CommandLineAppend(ch) => self.edit_command_line(|line| {
+                line.insert(ch);
+                true
+            }),
             Action::CommandLineChoose(index) => {
-                self.state.ui.command_line.selected = index;
+                self.state.ui.command_line.selected = Some(index);
                 self.run_command_line()
+            }
+            Action::FolderListed { typed, entries } => {
+                let line = &mut self.state.ui.command_line;
+                DispatchResult::changed(line.set_folder(typed, entries))
             }
             Action::CloseTab { pane, index } => {
                 let pane_state = self.state.editor.pane(pane);
@@ -460,6 +465,7 @@ impl Store {
             Action::ConfirmDialogChoose(index) => self.answer_confirm_dialog(Some(index)),
             Action::ConfirmDialogCancel => self.answer_confirm_dialog(None),
             Action::ShowNotice(text) => self.show_notice(text),
+            Action::ShowInfo(text) => self.set_notice(text, false),
         }
     }
 
@@ -511,6 +517,9 @@ impl Store {
             .editor
             .pane(pane)
             .is_some_and(|pane| pane.search_bar.visible);
+        if self.state.editor.config.vim_mode && !search_bar_visible {
+            return self.escape_vim();
+        }
         let command = match self.state.active_tab() {
             _ if search_bar_visible => Command::EditorSearchBarClose,
             Some(tab) if tab.is_multi_cursor() => Command::RemoveSecondaryCursors,
@@ -580,6 +589,7 @@ impl Store {
                 let quit = Some(Box::new(PendingAction::Quit));
                 self.save_tabs(self.unsaved_tabs(|_| true), false, quit)
             }
+            Command::QuitWithoutSaving => self.quit_without_saving(),
             Command::OpenFile => self.find_file(),
             Command::CopyWithLocation => self.copy_with_location(),
             Command::JumpBack => self.step_jump(true),
@@ -592,6 +602,14 @@ impl Store {
             | Command::CommandLineBackspace
             | Command::CommandLineMoveUp
             | Command::CommandLineMoveDown
+            | Command::CommandLineComplete
+            | Command::CommandLineCompletePrevious
+            | Command::CommandLineCursorLeft
+            | Command::CommandLineCursorRight
+            | Command::CommandLineCursorHome
+            | Command::CommandLineCursorEnd
+            | Command::CommandLineDeleteForward
+            | Command::CommandLineDeleteToStart
             | Command::CommandLineConfirm) => self.reduce_command_line(cmd),
             cmd @ (Command::ExplorerUp
             | Command::ExplorerDown
@@ -626,8 +644,23 @@ impl Store {
             | Command::LspInlayHints
             | Command::LspFoldingRange
             | Command::LspCodeAction) => self.reduce_lsp_command(cmd),
-            cmd => self.reduce_editor_command(cmd),
+            Command::Vim(cmd) => self.reduce_vim(cmd),
+            cmd if vim::goes_far(&cmd) || self.confirms_search(&cmd) => self.move_far(cmd),
+            cmd => match vim::formats(&cmd) {
+                Some(edit) => self.format_touched(edit),
+                None => self.reduce_editor_command(cmd),
+            },
         }
+    }
+
+    /// 在 `/` 后面按了回车。
+    fn confirms_search(&self, command: &Command) -> bool {
+        let pane = self
+            .state
+            .editor
+            .pane(self.state.ui.editor_layout.active_pane);
+        matches!(command, Command::FindNext | Command::FindPrev)
+            && pane.is_some_and(|pane| pane.search_bar.is_prompting())
     }
 }
 

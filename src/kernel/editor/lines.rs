@@ -36,11 +36,14 @@ impl EditorTabState {
         let changed = match command {
             // Tab 在代码片段里是跳到下一个占位符；没有选区时只是输入一个 Tab。
             Command::InsertTab if self.snippet_session.is_none() && self.has_any_selection() => {
-                self.indent_lines(tab_size)
+                let rows: Vec<usize> = self.covered_rows().collect();
+                self.indent_rows(&rows, 1, tab_size)
             }
             Command::Outdent if self.snippet_move_prev(tab_size) => true,
-            Command::Outdent => self.outdent_lines(tab_size),
-            Command::ToggleComment => self.toggle_comment(tab_size),
+            Command::Outdent => {
+                let rows: Vec<usize> = self.covered_rows().collect();
+                self.outdent_rows(&rows, 1, tab_size)
+            }
             Command::MoveLineUp => self.move_lines_up(tab_size),
             Command::MoveLineDown => self.move_lines_down(tab_size),
             Command::DuplicateLineUp => self.duplicate_lines(false, tab_size),
@@ -50,9 +53,9 @@ impl EditorTabState {
         Some(changed)
     }
 
-    fn indent_lines(&mut self, tab_size: u8) -> bool {
-        let unit = self.indent_unit().text();
-        let edits = self.covered_rows().filter_map(|row| {
+    pub(super) fn indent_rows(&mut self, rows: &[usize], levels: usize, tab_size: u8) -> bool {
+        let unit = self.indent_unit().text().repeat(levels);
+        let edits = rows.iter().filter_map(|&row| {
             let blank = self.buffer.line(row).trim().is_empty();
             (!blank).then(|| self.row_edit(row, 0, 0, &unit))
         });
@@ -60,17 +63,17 @@ impl EditorTabState {
         self.edit_rows(edits, tab_size)
     }
 
-    /// 去掉一级缩进：按这一行自己的写法，去掉 Tab 或者空格。
-    fn outdent_lines(&mut self, tab_size: u8) -> bool {
+    /// 去掉几级缩进：按每一行自己的写法，去掉 Tab 或者空格。
+    pub(super) fn outdent_rows(&mut self, rows: &[usize], levels: usize, tab_size: u8) -> bool {
         let (tabs, spaces) = match self.indent_unit() {
             IndentUnit::Tabs(tabs) => (tabs, tab_size),
             IndentUnit::Spaces(spaces) => (1, spaces),
         };
-        let edits = self.covered_rows().filter_map(|row| {
+        let edits = rows.iter().filter_map(|&row| {
             let line = self.buffer.line(row);
             let leading = |ch: char, most: u8| {
                 let same = line.chars().take_while(|c| *c == ch);
-                same.take(most.into()).count()
+                same.take(usize::from(most) * levels).count()
             };
             let remove = match leading('\t', tabs) {
                 0 => leading(' ', spaces),
@@ -83,13 +86,13 @@ impl EditorTabState {
     }
 
     /// 都已经是注释就去掉注释，否则全部加上。空行不管，除非选中的只有空行。
-    fn toggle_comment(&mut self, tab_size: u8) -> bool {
+    pub(super) fn toggle_comment(&mut self, rows: &[usize], tab_size: u8) -> bool {
         let Some((open, close)) = self.language().and_then(|lang| lang.comment_markers()) else {
             return false;
         };
-        let lines: Vec<(usize, String)> = self
-            .covered_rows()
-            .map(|row| (row, self.buffer.line(row).into_owned()))
+        let lines: Vec<(usize, String)> = rows
+            .iter()
+            .map(|&row| (row, self.buffer.line(row).into_owned()))
             .collect();
         let has_text = lines.iter().any(|(_, line)| !line.trim().is_empty());
         let lines: Vec<_> = lines
@@ -241,7 +244,7 @@ impl EditorTabState {
         merged
     }
 
-    fn covered_rows(&self) -> impl Iterator<Item = usize> {
+    pub(super) fn covered_rows(&self) -> impl Iterator<Item = usize> {
         self.blocks().into_iter().flatten()
     }
 
@@ -294,8 +297,7 @@ impl EditorTabState {
                     row if row > last_row => (last_row, buffer.line_grapheme_len(last_row)),
                     row => (row, col),
                 };
-                let anchor = cursor.selected().map_or(cursor.pos, Selection::anchor);
-                Cursor::selecting(place(anchor), place(cursor.pos))
+                Cursor::selecting(place(cursor.tail()), place(cursor.head()))
             });
             cursors.collect()
         };
@@ -316,7 +318,7 @@ impl EditorTabState {
 }
 
 /// 选区停在某行开头时，那一行还没有选中任何内容，不算在内。
-fn covered(cursor: &Cursor) -> Block {
+pub(super) fn covered(cursor: &Cursor) -> Block {
     match cursor.selected().map(Selection::range) {
         Some((start, end)) if end.1 == 0 && end.0 > start.0 => start.0..=end.0 - 1,
         Some((start, end)) => start.0..=end.0,

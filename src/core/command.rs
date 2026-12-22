@@ -4,52 +4,37 @@
 //! 的兜底 sink——`from_name` 把无法识别的名字归入它，下游 reducer 记录结构化 warn 后忽略，
 //! 不会静默吞掉拼错的命令。
 
+use super::edit::{Edit, Motion, Operator, Target};
+use super::vim::VimCommand;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Command {
     Escape,
 
     // ==================== 光标移动 ====================
-    CursorLeft,
-    CursorRight,
-    CursorUp,
-    CursorDown,
-    CursorLineStart,
-    CursorLineEnd,
-    CursorFileStart,
-    CursorFileEnd,
-    CursorWordLeft,
-    CursorWordRight,
+    /// 走几步。
+    Move(Motion, usize),
+    /// 走几步，同时选中经过的内容。
+    Select(Motion, usize),
 
     // ==================== 编辑操作 ====================
+    Edit(Edit),
     InsertChar(char),
     InsertNewline,
     InsertTab,
     /// 在代码片段里跳到上一个占位符，否则去掉一级缩进。
     Outdent,
-    ToggleComment,
     MoveLineUp,
     MoveLineDown,
     DuplicateLineUp,
     DuplicateLineDown,
-    DeleteBackward,
-    DeleteForward,
-    DeleteLine,
-    DeleteToLineEnd,
-    DeleteSelection,
+    Vim(VimCommand),
 
     // ==================== 选择操作 ====================
     ClearSelection,
     SelectAll,
     SelectWord,
     SelectLine,
-    ExtendSelectionLeft,
-    ExtendSelectionRight,
-    ExtendSelectionUp,
-    ExtendSelectionDown,
-    ExtendSelectionLineStart,
-    ExtendSelectionLineEnd,
-    ExtendSelectionWordLeft,
-    ExtendSelectionWordRight,
 
     // ==================== Multi-Cursor ====================
     AddCursorAbove,
@@ -61,12 +46,12 @@ pub enum Command {
     // ==================== 滚动操作 ====================
     ScrollUp,
     ScrollDown,
-    PageUp,
-    PageDown,
 
     // ==================== 文件操作 ====================
     Save,
     SaveAndQuit,
+    /// 不要正在编辑的文件里没保存的修改；别的文件没保存照样会问。
+    QuitWithoutSaving,
     OpenFile,
     CloseTab,
     NextTab,
@@ -161,7 +146,16 @@ pub enum Command {
     CommandLineClose,
     CommandLineMoveUp,
     CommandLineMoveDown,
+    /// 补全，或者换到下一条候选。
+    CommandLineComplete,
+    CommandLineCompletePrevious,
+    CommandLineCursorLeft,
+    CommandLineCursorRight,
+    CommandLineCursorHome,
+    CommandLineCursorEnd,
     CommandLineBackspace,
+    CommandLineDeleteForward,
+    CommandLineDeleteToStart,
     CommandLineConfirm,
 
     // ==================== 视图操作 ====================
@@ -194,45 +188,57 @@ pub enum Command {
     Custom(String),
 }
 
+/// 常规按键用的固定组合。
+impl Command {
+    pub const DELETE_BACKWARD: Self = Self::Edit(Edit::new(Operator::Delete, Target::Backspace));
+    pub const DELETE_FORWARD: Self =
+        Self::Edit(Edit::new(Operator::Delete, Target::Motion(Motion::Right)));
+    pub const DELETE_SELECTION: Self = Self::Edit(Edit::new(Operator::Delete, Target::Selection));
+    pub const DELETE_TO_LINE_END: Self =
+        Self::Edit(Edit::new(Operator::Delete, Target::RestOfLine));
+    pub const DELETE_LINE: Self = Self::Edit(Edit::new(Operator::Delete, Target::Line));
+    pub const TOGGLE_COMMENT: Self = Self::Edit(Edit::new(Operator::Comment, Target::SelectedRows));
+}
+
 impl Command {
     pub fn from_name(name: &str) -> Self {
         match name {
             "escape" => Command::Escape,
-            "cursorLeft" => Command::CursorLeft,
-            "cursorRight" => Command::CursorRight,
-            "cursorUp" => Command::CursorUp,
-            "cursorDown" => Command::CursorDown,
-            "cursorLineStart" => Command::CursorLineStart,
-            "cursorLineEnd" => Command::CursorLineEnd,
-            "cursorFileStart" => Command::CursorFileStart,
-            "cursorFileEnd" => Command::CursorFileEnd,
-            "cursorWordLeft" => Command::CursorWordLeft,
-            "cursorWordRight" => Command::CursorWordRight,
+            "cursorLeft" => Command::Move(Motion::Left, 1),
+            "cursorRight" => Command::Move(Motion::Right, 1),
+            "cursorUp" => Command::Move(Motion::Up, 1),
+            "cursorDown" => Command::Move(Motion::Down, 1),
+            "cursorLineStart" => Command::Move(Motion::LineStart, 1),
+            "cursorLineEnd" => Command::Move(Motion::LineEnd, 1),
+            "cursorFileStart" => Command::Move(Motion::FileStart, 1),
+            "cursorFileEnd" => Command::Move(Motion::FileEnd, 1),
+            "cursorWordLeft" => Command::Move(Motion::WordLeft, 1),
+            "cursorWordRight" => Command::Move(Motion::WordRight, 1),
             "insertNewline" => Command::InsertNewline,
             "insertTab" => Command::InsertTab,
             "outdent" => Command::Outdent,
-            "toggleComment" => Command::ToggleComment,
+            "toggleComment" => Command::TOGGLE_COMMENT,
             "moveLineUp" => Command::MoveLineUp,
             "moveLineDown" => Command::MoveLineDown,
             "duplicateLineUp" => Command::DuplicateLineUp,
             "duplicateLineDown" => Command::DuplicateLineDown,
-            "deleteBackward" => Command::DeleteBackward,
-            "deleteForward" => Command::DeleteForward,
-            "deleteLine" => Command::DeleteLine,
-            "deleteToLineEnd" => Command::DeleteToLineEnd,
-            "deleteSelection" => Command::DeleteSelection,
+            "deleteBackward" => Command::DELETE_BACKWARD,
+            "deleteForward" => Command::DELETE_FORWARD,
+            "deleteLine" => Command::DELETE_LINE,
+            "deleteToLineEnd" => Command::DELETE_TO_LINE_END,
+            "deleteSelection" => Command::DELETE_SELECTION,
             "clearSelection" => Command::ClearSelection,
             "selectAll" => Command::SelectAll,
             "selectWord" => Command::SelectWord,
             "selectLine" => Command::SelectLine,
-            "extendSelectionLeft" => Command::ExtendSelectionLeft,
-            "extendSelectionRight" => Command::ExtendSelectionRight,
-            "extendSelectionUp" => Command::ExtendSelectionUp,
-            "extendSelectionDown" => Command::ExtendSelectionDown,
-            "extendSelectionLineStart" => Command::ExtendSelectionLineStart,
-            "extendSelectionLineEnd" => Command::ExtendSelectionLineEnd,
-            "extendSelectionWordLeft" => Command::ExtendSelectionWordLeft,
-            "extendSelectionWordRight" => Command::ExtendSelectionWordRight,
+            "extendSelectionLeft" => Command::Select(Motion::Left, 1),
+            "extendSelectionRight" => Command::Select(Motion::Right, 1),
+            "extendSelectionUp" => Command::Select(Motion::Up, 1),
+            "extendSelectionDown" => Command::Select(Motion::Down, 1),
+            "extendSelectionLineStart" => Command::Select(Motion::LineStart, 1),
+            "extendSelectionLineEnd" => Command::Select(Motion::LineEnd, 1),
+            "extendSelectionWordLeft" => Command::Select(Motion::WordLeft, 1),
+            "extendSelectionWordRight" => Command::Select(Motion::WordRight, 1),
             "addCursorAbove" => Command::AddCursorAbove,
             "addCursorBelow" => Command::AddCursorBelow,
             "addCursorAtNextMatch" => Command::AddCursorAtNextMatch,
@@ -240,10 +246,13 @@ impl Command {
             "removeSecondaryCursors" => Command::RemoveSecondaryCursors,
             "scrollUp" => Command::ScrollUp,
             "scrollDown" => Command::ScrollDown,
-            "pageUp" => Command::PageUp,
-            "pageDown" => Command::PageDown,
+            "pageUp" => Command::Move(Motion::PageUp, 1),
+            "pageDown" => Command::Move(Motion::PageDown, 1),
+            "halfPageUp" => Command::Move(Motion::HalfPageUp, 1),
+            "halfPageDown" => Command::Move(Motion::HalfPageDown, 1),
             "save" => Command::Save,
             "saveAndQuit" => Command::SaveAndQuit,
+            "quitWithoutSaving" => Command::QuitWithoutSaving,
             "openFile" => Command::OpenFile,
             "closeTab" => Command::CloseTab,
             "nextTab" => Command::NextTab,
@@ -315,7 +324,15 @@ impl Command {
             "commandLineClose" => Command::CommandLineClose,
             "commandLineMoveUp" => Command::CommandLineMoveUp,
             "commandLineMoveDown" => Command::CommandLineMoveDown,
+            "commandLineComplete" => Command::CommandLineComplete,
+            "commandLineCompletePrevious" => Command::CommandLineCompletePrevious,
+            "commandLineCursorLeft" => Command::CommandLineCursorLeft,
+            "commandLineCursorRight" => Command::CommandLineCursorRight,
+            "commandLineCursorHome" => Command::CommandLineCursorHome,
+            "commandLineCursorEnd" => Command::CommandLineCursorEnd,
             "commandLineBackspace" => Command::CommandLineBackspace,
+            "commandLineDeleteForward" => Command::CommandLineDeleteForward,
+            "commandLineDeleteToStart" => Command::CommandLineDeleteToStart,
             "commandLineConfirm" => Command::CommandLineConfirm,
             "toggleSidebar" => Command::ToggleSidebar,
             "toggleOutline" => Command::ToggleOutline,

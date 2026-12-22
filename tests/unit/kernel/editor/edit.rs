@@ -1,5 +1,6 @@
 use super::super::marked::{open, run, show, type_keys};
 use super::*;
+use crate::core::edit::Motion;
 use crate::models::{Granularity, Selection};
 use ropey::Rope;
 
@@ -80,27 +81,27 @@ fn tab_steps_over_one_closing_mark_at_a_time() {
 #[test]
 fn deleting() {
     let cases = [
-        (Command::DeleteBackward, "a👍🏽^b", "a^b"),
-        (Command::DeleteBackward, "a\n^b", "a^b"),
-        (Command::DeleteBackward, "中\r\n^b", "中^b"),
-        (Command::DeleteBackward, "^ab", "^ab"),
-        (Command::DeleteBackward, "a~bc^d", "a^d"),
-        (Command::DeleteBackward, "a^b^c\n^", "^c^"),
-        (Command::DeleteForward, "^e\u{301}b", "^b"),
-        (Command::DeleteForward, "a^\r\nb", "a^b"),
-        (Command::DeleteForward, "ab^", "ab^"),
-        (Command::DeleteSelection, "ab^", "ab^"),
-        (Command::DeleteSelection, "~ab^ ~cd^", "^ ^"),
-        (Command::DeleteToLineEnd, "a^bc\nd", "a^\nd"),
-        (Command::DeleteToLineEnd, "a^\r\nd", "a^d"),
-        (Command::DeleteToLineEnd, "a^b^c\nd", "a^\nd"),
-        (Command::DeleteLine, "a\nb^b\nc", "a\n^c"),
-        (Command::DeleteLine, "a\nb^b", "a\n^"),
-        (Command::DeleteLine, "~a^b\nc", "^b\nc"),
+        (Command::DELETE_BACKWARD, "a👍🏽^b", "a^b"),
+        (Command::DELETE_BACKWARD, "a\n^b", "a^b"),
+        (Command::DELETE_BACKWARD, "中\r\n^b", "中^b"),
+        (Command::DELETE_BACKWARD, "^ab", "^ab"),
+        (Command::DELETE_BACKWARD, "a~bc^d", "a^d"),
+        (Command::DELETE_BACKWARD, "a^b^c\n^", "^c^"),
+        (Command::DELETE_FORWARD, "^e\u{301}b", "^b"),
+        (Command::DELETE_FORWARD, "a^\r\nb", "a^b"),
+        (Command::DELETE_FORWARD, "ab^", "ab^"),
+        (Command::DELETE_SELECTION, "ab^", "ab^"),
+        (Command::DELETE_SELECTION, "~ab^ ~cd^", "^ ^"),
+        (Command::DELETE_TO_LINE_END, "a^bc\nd", "a^\nd"),
+        (Command::DELETE_TO_LINE_END, "a^\r\nd", "a^d"),
+        (Command::DELETE_TO_LINE_END, "a^b^c\nd", "a^\nd"),
+        (Command::DELETE_LINE, "a\nb^b\nc", "a\n^c"),
+        (Command::DELETE_LINE, "a\nb^b", "a\n^"),
+        (Command::DELETE_LINE, "~a^b\nc", "^b\nc"),
         // 同一行上有两个光标，也只删这一行。
-        (Command::DeleteLine, "a\nb^b^\nc\n^d", "a\n^c\n^"),
+        (Command::DELETE_LINE, "a\nb^b^\nc\n^d", "a\n^c\n^"),
         // 一个删选区，一个删紧挨着的字符。
-        (Command::DeleteBackward, "~ab^c^d", "^d"),
+        (Command::DELETE_BACKWARD, "~ab^c^d", "^d"),
     ];
     for (command, before, after) in cases {
         let mut tab = open("a.txt", before);
@@ -245,18 +246,18 @@ fn random_editing_can_be_replayed_and_undone() {
     let commands = [
         Command::InsertNewline,
         Command::InsertTab,
-        Command::DeleteBackward,
-        Command::DeleteForward,
-        Command::DeleteLine,
-        Command::DeleteToLineEnd,
-        Command::CursorLeft,
-        Command::CursorRight,
-        Command::CursorUp,
-        Command::CursorDown,
-        Command::CursorWordLeft,
-        Command::ExtendSelectionLeft,
-        Command::ExtendSelectionDown,
-        Command::ExtendSelectionWordRight,
+        Command::DELETE_BACKWARD,
+        Command::DELETE_FORWARD,
+        Command::DELETE_LINE,
+        Command::DELETE_TO_LINE_END,
+        Command::Move(Motion::Left, 1),
+        Command::Move(Motion::Right, 1),
+        Command::Move(Motion::Up, 1),
+        Command::Move(Motion::Down, 1),
+        Command::Move(Motion::WordLeft, 1),
+        Command::Select(Motion::Left, 1),
+        Command::Select(Motion::Down, 1),
+        Command::Select(Motion::WordRight, 1),
         Command::AddCursorAbove,
         Command::AddCursorBelow,
         Command::AddCursorAtNextMatch,
@@ -265,7 +266,7 @@ fn random_editing_can_be_replayed_and_undone() {
         Command::Undo,
         Command::Redo,
         Command::MoveLineDown,
-        Command::ToggleComment,
+        Command::TOGGLE_COMMENT,
     ];
     let typed = [
         'a', 'b', ' ', '_', '.', '(', ')', '{', '"', 'é', '你', '\u{301}', '👍', '🏽',

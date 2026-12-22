@@ -1,7 +1,9 @@
 //! 快捷键：按键 → 命令（支持上下文）
 
+use crate::core::edit::Motion;
 use crate::core::event::Key;
 use crate::core::event::{KeyCode, KeyModifiers};
+use crate::core::vim::VimCommand;
 use crate::core::Command;
 use crate::core::Service;
 use rustc_hash::FxHashMap;
@@ -14,6 +16,8 @@ pub enum KeybindingContext {
     SidebarExplorer,
     CommandLine,
     Overlay,
+    /// 编辑区里，vim 的普通模式和可视模式。
+    Vim,
 }
 
 impl KeybindingContext {
@@ -26,6 +30,7 @@ impl KeybindingContext {
             "explorer" | "sidebarexplorer" | "sidebar.explorer" => Some(Self::SidebarExplorer),
             "commandline" | "command_line" | "cmdline" => Some(Self::CommandLine),
             "overlay" => Some(Self::Overlay),
+            "vim" => Some(Self::Vim),
             _ => None,
         }
     }
@@ -38,6 +43,7 @@ pub struct KeybindingService {
     sidebar_explorer: FxHashMap<Key, Command>,
     command_line: FxHashMap<Key, Command>,
     overlay: FxHashMap<Key, Command>,
+    vim: FxHashMap<Key, Command>,
 }
 
 impl KeybindingService {
@@ -53,6 +59,7 @@ impl KeybindingService {
             sidebar_explorer: default_sidebar_explorer_keybindings(),
             command_line: default_command_line_keybindings(),
             overlay: default_overlay_keybindings(),
+            vim: default_vim_keybindings(),
         }
     }
 
@@ -61,6 +68,14 @@ impl KeybindingService {
     pub fn resolve(&self, context: KeybindingContext, key: &Key) -> Option<&Command> {
         self.lookup(context, key)
             .or_else(|| self.lookup(context, &legacy_equivalent(key)?))
+    }
+
+    /// vim 看到的是哪个键：`Shift+Enter`、`Ctrl+M` 没有别的用处时就是回车。
+    pub fn as_vim_key(&self, key: Key) -> Key {
+        match self.lookup(KeybindingContext::Editor, &key.normalized()) {
+            Some(_) => key,
+            None => legacy_equivalent(&key).unwrap_or(key),
+        }
     }
 
     fn lookup(&self, context: KeybindingContext, key: &Key) -> Option<&Command> {
@@ -80,6 +95,7 @@ impl KeybindingService {
                 self.command_line.get(key).or_else(|| self.global.get(key))
             }
             KeybindingContext::Overlay => self.overlay.get(key).or_else(|| self.global.get(key)),
+            KeybindingContext::Vim => self.vim.get(key),
         }
     }
 
@@ -91,6 +107,7 @@ impl KeybindingService {
             KeybindingContext::SidebarExplorer => &self.sidebar_explorer,
             KeybindingContext::CommandLine => &self.command_line,
             KeybindingContext::Overlay => &self.overlay,
+            KeybindingContext::Vim => &self.vim,
         }
     }
 
@@ -124,6 +141,7 @@ impl KeybindingService {
             KeybindingContext::SidebarExplorer => &mut self.sidebar_explorer,
             KeybindingContext::CommandLine => &mut self.command_line,
             KeybindingContext::Overlay => &mut self.overlay,
+            KeybindingContext::Vim => &mut self.vim,
         }
     }
 }
@@ -214,23 +232,32 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
     let mut bindings = FxHashMap::default();
     bindings.reserve(48);
 
-    bindings.insert(Key::simple(KeyCode::Left), Command::CursorLeft);
-    bindings.insert(Key::simple(KeyCode::Right), Command::CursorRight);
-    bindings.insert(Key::simple(KeyCode::Up), Command::CursorUp);
-    bindings.insert(Key::simple(KeyCode::Down), Command::CursorDown);
-    bindings.insert(Key::simple(KeyCode::Home), Command::CursorLineStart);
-    bindings.insert(Key::simple(KeyCode::End), Command::CursorLineEnd);
-    bindings.insert(Key::ctrl(KeyCode::Home), Command::CursorFileStart);
-    bindings.insert(Key::ctrl(KeyCode::End), Command::CursorFileEnd);
-    bindings.insert(Key::ctrl(KeyCode::Left), Command::CursorWordLeft);
-    bindings.insert(Key::ctrl(KeyCode::Right), Command::CursorWordRight);
+    bindings.insert(Key::simple(KeyCode::Left), Command::Move(Motion::Left, 1));
+    bindings.insert(Key::simple(KeyCode::Right), Command::Move(Motion::Right, 1));
+    bindings.insert(Key::simple(KeyCode::Up), Command::Move(Motion::Up, 1));
+    bindings.insert(Key::simple(KeyCode::Down), Command::Move(Motion::Down, 1));
+    bindings.insert(
+        Key::simple(KeyCode::Home),
+        Command::Move(Motion::LineStart, 1),
+    );
+    bindings.insert(Key::simple(KeyCode::End), Command::Move(Motion::LineEnd, 1));
+    bindings.insert(
+        Key::ctrl(KeyCode::Home),
+        Command::Move(Motion::FileStart, 1),
+    );
+    bindings.insert(Key::ctrl(KeyCode::End), Command::Move(Motion::FileEnd, 1));
+    bindings.insert(Key::ctrl(KeyCode::Left), Command::Move(Motion::WordLeft, 1));
+    bindings.insert(
+        Key::ctrl(KeyCode::Right),
+        Command::Move(Motion::WordRight, 1),
+    );
 
     bindings.insert(Key::simple(KeyCode::Enter), Command::InsertNewline);
     bindings.insert(Key::simple(KeyCode::Tab), Command::InsertTab);
     bindings.insert(Key::simple(KeyCode::BackTab), Command::Outdent);
-    bindings.insert(Key::ctrl(KeyCode::Char('/')), Command::ToggleComment);
+    bindings.insert(Key::ctrl(KeyCode::Char('/')), Command::TOGGLE_COMMENT);
     // 不支持增强键盘协议的终端把 Ctrl+/ 发成 Ctrl+7。
-    bindings.insert(Key::ctrl(KeyCode::Char('7')), Command::ToggleComment);
+    bindings.insert(Key::ctrl(KeyCode::Char('7')), Command::TOGGLE_COMMENT);
     bindings.insert(Key::alt(KeyCode::Up), Command::MoveLineUp);
     bindings.insert(Key::alt(KeyCode::Down), Command::MoveLineDown);
     let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
@@ -239,11 +266,11 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
         Key::new(KeyCode::Down, alt_shift),
         Command::DuplicateLineDown,
     );
-    bindings.insert(Key::simple(KeyCode::Backspace), Command::DeleteBackward);
-    bindings.insert(Key::simple(KeyCode::Delete), Command::DeleteForward);
+    bindings.insert(Key::simple(KeyCode::Backspace), Command::DELETE_BACKWARD);
+    bindings.insert(Key::simple(KeyCode::Delete), Command::DELETE_FORWARD);
     bindings.insert(Key::ctrl(KeyCode::Char('d')), Command::AddCursorAtNextMatch);
-    bindings.insert(Key::ctrl_shift(KeyCode::Char('k')), Command::DeleteLine);
-    bindings.insert(Key::ctrl(KeyCode::Char('k')), Command::DeleteToLineEnd);
+    bindings.insert(Key::ctrl_shift(KeyCode::Char('k')), Command::DELETE_LINE);
+    bindings.insert(Key::ctrl(KeyCode::Char('k')), Command::DELETE_TO_LINE_END);
     bindings.insert(
         Key::new(KeyCode::Up, KeyModifiers::CONTROL | KeyModifiers::ALT),
         Command::AddCursorAbove,
@@ -261,8 +288,14 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::ctrl(KeyCode::Char('i')), Command::JumpForward);
     bindings.insert(Key::alt(KeyCode::Right), Command::JumpForward);
     // macOS 的终端把 Option+←/→ 发成 Alt+B/F。
-    bindings.insert(Key::alt(KeyCode::Char('b')), Command::CursorWordLeft);
-    bindings.insert(Key::alt(KeyCode::Char('f')), Command::CursorWordRight);
+    bindings.insert(
+        Key::alt(KeyCode::Char('b')),
+        Command::Move(Motion::WordLeft, 1),
+    );
+    bindings.insert(
+        Key::alt(KeyCode::Char('f')),
+        Command::Move(Motion::WordRight, 1),
+    );
     bindings.insert(Key::simple(KeyCode::F(2)), Command::LspHover);
     bindings.insert(Key::simple(KeyCode::F(12)), Command::LspDefinition);
     bindings.insert(Key::shift(KeyCode::F(12)), Command::LspReferences);
@@ -278,23 +311,38 @@ fn default_editor_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::ctrl_shift(KeyCode::Char('[')), Command::EditorFold);
     bindings.insert(Key::ctrl_shift(KeyCode::Char(']')), Command::EditorUnfold);
 
-    bindings.insert(Key::shift(KeyCode::Left), Command::ExtendSelectionLeft);
-    bindings.insert(Key::shift(KeyCode::Right), Command::ExtendSelectionRight);
-    bindings.insert(Key::shift(KeyCode::Up), Command::ExtendSelectionUp);
-    bindings.insert(Key::shift(KeyCode::Down), Command::ExtendSelectionDown);
-    bindings.insert(Key::shift(KeyCode::Home), Command::ExtendSelectionLineStart);
-    bindings.insert(Key::shift(KeyCode::End), Command::ExtendSelectionLineEnd);
+    bindings.insert(Key::shift(KeyCode::Left), Command::Select(Motion::Left, 1));
+    bindings.insert(
+        Key::shift(KeyCode::Right),
+        Command::Select(Motion::Right, 1),
+    );
+    bindings.insert(Key::shift(KeyCode::Up), Command::Select(Motion::Up, 1));
+    bindings.insert(Key::shift(KeyCode::Down), Command::Select(Motion::Down, 1));
+    bindings.insert(
+        Key::shift(KeyCode::Home),
+        Command::Select(Motion::LineStart, 1),
+    );
+    bindings.insert(
+        Key::shift(KeyCode::End),
+        Command::Select(Motion::LineEnd, 1),
+    );
     bindings.insert(
         Key::ctrl_shift(KeyCode::Left),
-        Command::ExtendSelectionWordLeft,
+        Command::Select(Motion::WordLeft, 1),
     );
     bindings.insert(
         Key::ctrl_shift(KeyCode::Right),
-        Command::ExtendSelectionWordRight,
+        Command::Select(Motion::WordRight, 1),
     );
 
-    bindings.insert(Key::simple(KeyCode::PageUp), Command::PageUp);
-    bindings.insert(Key::simple(KeyCode::PageDown), Command::PageDown);
+    bindings.insert(
+        Key::simple(KeyCode::PageUp),
+        Command::Move(Motion::PageUp, 1),
+    );
+    bindings.insert(
+        Key::simple(KeyCode::PageDown),
+        Command::Move(Motion::PageDown, 1),
+    );
 
     bindings
 }
@@ -385,11 +433,36 @@ fn default_command_line_keybindings() -> FxHashMap<Key, Command> {
         Key::simple(KeyCode::Backspace),
         Command::CommandLineBackspace,
     );
+    bindings.insert(
+        Key::simple(KeyCode::Delete),
+        Command::CommandLineDeleteForward,
+    );
+    let ctrl_u = Key::ctrl(KeyCode::Char('u'));
+    bindings.insert(ctrl_u, Command::CommandLineDeleteToStart);
+    bindings.insert(Key::simple(KeyCode::Left), Command::CommandLineCursorLeft);
+    bindings.insert(Key::simple(KeyCode::Right), Command::CommandLineCursorRight);
+    bindings.insert(Key::simple(KeyCode::Home), Command::CommandLineCursorHome);
+    bindings.insert(Key::simple(KeyCode::End), Command::CommandLineCursorEnd);
+    bindings.insert(Key::simple(KeyCode::Tab), Command::CommandLineComplete);
+    bindings.insert(
+        Key::simple(KeyCode::BackTab),
+        Command::CommandLineCompletePrevious,
+    );
     bindings.insert(Key::simple(KeyCode::Up), Command::CommandLineMoveUp);
     bindings.insert(Key::simple(KeyCode::Down), Command::CommandLineMoveDown);
     bindings.insert(Key::simple(KeyCode::Enter), Command::CommandLineConfirm);
 
     bindings
+}
+
+/// 其余的 Ctrl 键在 vim 里也照旧，这两个原来没有用处。
+fn default_vim_keybindings() -> FxHashMap<Key, Command> {
+    let redo = Command::Vim(VimCommand::Redo { count: 1 });
+    let half_page_up = Command::Move(Motion::HalfPageUp, 1);
+    FxHashMap::from_iter([
+        (Key::ctrl(KeyCode::Char('r')), redo),
+        (Key::ctrl(KeyCode::Char('u')), half_page_up),
+    ])
 }
 
 fn default_overlay_keybindings() -> FxHashMap<Key, Command> {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::edit::Motion;
 use crate::kernel::services::ports::{
     EditorConfig, LspFoldingRange, LspHoverBlock, LspInlayHint, LspMarkup, LspParameterLabel,
     LspPosition, LspRange, LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo,
@@ -182,13 +183,13 @@ fn signature_help_lives_as_long_as_the_cursor_is_in_the_call() {
 
     press(&mut store, Command::InsertChar('1'));
     assert_eq!(text(&store), shown);
-    press(&mut store, Command::DeleteBackward);
+    press(&mut store, Command::DELETE_BACKWARD);
     assert_eq!(text(&store), shown);
     // 新的还没到之前不闪。
     assert!(press(&mut store, Command::InsertChar(',')));
     assert_eq!(text(&store), shown);
-    press(&mut store, Command::CursorLeft);
-    press(&mut store, Command::CursorLeft);
+    press(&mut store, Command::Move(Motion::Left, 1));
+    press(&mut store, Command::Move(Motion::Left, 1));
     assert!(!store.state.ui.signature_help.is_active());
 }
 

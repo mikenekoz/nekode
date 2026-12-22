@@ -457,7 +457,7 @@ impl Workbench {
     fn scroll_editor(&mut self, action: EditorAction) -> bool {
         let moved = self.dispatch_editor(action);
         if moved {
-            self.schedule_lsp_refresh(&Command::ScrollDown);
+            self.schedule_lsp_refresh(&Command::ScrollDown, false);
         }
         moved
     }

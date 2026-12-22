@@ -17,11 +17,13 @@ use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, Nod
 use super::command_line::CommandLineState;
 use super::editor::{EditorState, EditorTabState, TabId};
 use super::effect::Effect;
+use super::ex::Substitute;
 use super::file_finder::FileFinder;
 use super::jumps::JumpHistory;
 use super::lsp_registry::{is_lsp_source_path, ProjectRoots};
 use super::lsp_status::LspServerStatus;
 use super::search::SearchState;
+use super::store::{SubstituteAnswer, Substituting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusTarget {
@@ -146,6 +148,8 @@ pub enum PendingAction {
     },
     /// 用磁盘上的内容换掉标签页里的，没保存的修改一并丢掉。
     ReloadTab(TabId),
+    /// `:s/…/…/c` 问到的这一处换不换。
+    Substitute(SubstituteAnswer),
     Quit,
     Restart,
     DeletePath {
@@ -442,6 +446,12 @@ pub struct UiState {
     pub focus: FocusTarget,
     pub editor_layout: EditorLayoutState,
     pub command_line: CommandLineState,
+    /// 命令行里执行过的，从旧到新。
+    pub command_history: Vec<String>,
+    /// 上一次执行的 vim 命令，`@:` 重复它。
+    pub last_ex_line: Option<String>,
+    pub last_substitute: Option<Substitute>,
+    pub substituting: Option<Substituting>,
     pub input_dialog: InputDialogState,
     pub context_menu: ContextMenuState,
     pub pending_editor_nav: Option<PendingEditorNavigation>,
@@ -464,6 +474,10 @@ impl Default for UiState {
             focus: FocusTarget::Editor,
             editor_layout: EditorLayoutState::default(),
             command_line: CommandLineState::default(),
+            command_history: Vec::new(),
+            last_ex_line: None,
+            last_substitute: None,
+            substituting: None,
             input_dialog: InputDialogState::default(),
             context_menu: ContextMenuState::default(),
             pending_editor_nav: None,

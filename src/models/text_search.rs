@@ -16,6 +16,8 @@ pub struct SearchQuery {
     pub pattern: String,
     pub case_sensitive: bool,
     pub is_regex: bool,
+    /// 前后都不能连着别的字。
+    pub whole_word: bool,
 }
 
 impl SearchQuery {
@@ -24,6 +26,10 @@ impl SearchQuery {
         let pattern = match self.is_regex {
             true => self.pattern.clone(),
             false => regex::escape(&self.pattern),
+        };
+        let pattern = match self.whole_word {
+            true => format!(r"\b(?:{pattern})\b"),
+            false => pattern,
         };
         let regex = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
@@ -48,6 +54,10 @@ pub struct Matcher {
 }
 
 impl Matcher {
+    pub fn into_regex(self) -> Regex {
+        self.regex
+    }
+
     /// 从前到后，互不重叠，都不为空。
     pub fn find<'t>(&'t self, text: &'t str) -> impl Iterator<Item = Match> + 't {
         let mut line = 0;
