@@ -14,9 +14,9 @@ use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
 const LOGO: [&str; 3] = [
-    "▀▀█ █▀▀ █▀█ █▀▄ █▀▀",
-    "▄▀  █   █ █ █ █ █▀▀",
-    "▀▀▀ ▀▀▀ ▀▀▀ ▀▀  ▀▀▀",
+    "█▄ █ █▀▀ █ ▄▀ █▀█ █▀▄ █▀▀",
+    "█ ▀█ █▀▀ █▀▄  █ █ █ █ █▀▀",
+    "▀  ▀ ▀▀▀ ▀  ▀ ▀▀▀ ▀▀  ▀▀▀",
 ];
 /// 标志、空行、工作区路径、空行。
 const LOGO_ROWS: u16 = LOGO.len() as u16 + 3;

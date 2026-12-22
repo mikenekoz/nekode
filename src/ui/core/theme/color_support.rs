@@ -15,7 +15,7 @@ pub struct TerminalColors {
 }
 
 /// 结合终端自己的回答：`true_color` 为真时至少是真彩色，但不越过用户用
-/// `ZCODE_COLOR_SUPPORT` 指定的值。
+/// `NEKODE_COLOR_SUPPORT` 指定的值。
 pub fn resolve_terminal_color_support(true_color: bool) -> TerminalColorSupport {
     if true_color && env_override().is_none() {
         return TerminalColorSupport::TrueColor;
@@ -24,7 +24,7 @@ pub fn resolve_terminal_color_support(true_color: bool) -> TerminalColorSupport 
 }
 
 fn env_override() -> Option<TerminalColorSupport> {
-    let value = std::env::var("ZCODE_COLOR_SUPPORT").ok()?;
+    let value = std::env::var("NEKODE_COLOR_SUPPORT").ok()?;
     match value.trim().to_ascii_lowercase().as_str() {
         "truecolor" | "24bit" | "rgb" => Some(TerminalColorSupport::TrueColor),
         "256" | "ansi256" => Some(TerminalColorSupport::Ansi256),

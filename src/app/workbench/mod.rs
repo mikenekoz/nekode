@@ -81,12 +81,12 @@ struct DefinitionJumpHighlight {
 }
 
 fn lsp_enabled() -> bool {
-    if env::flag("ZCODE_DISABLE_LSP") {
+    if env::flag("NEKODE_DISABLE_LSP") {
         return false;
     }
 
     if cfg!(test) {
-        return std::env::var("ZCODE_LSP_COMMAND")
+        return std::env::var("NEKODE_LSP_COMMAND")
             .ok()
             .as_deref()
             .map(str::trim)

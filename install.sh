@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Install zcode from this repository.
+# Install nekode from this repository.
 #
 # This is intended for source builds (requires Rust/cargo). For release binaries,
 # prefer a dedicated installer in the release pipeline.
@@ -11,22 +11,22 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [OPTIONS]
 
-Install zcode into a bin directory.
+Install nekode into a bin directory.
 
 Options:
   -u, --user           Install to ~/.local/bin (default when not root)
   -s, --system         Install to /usr/local/bin (default when running as root)
   --bin-dir DIR        Install to a custom bin directory (overrides --user/--system)
-  --debug              Install target/debug/zcode (default: release)
+  --debug              Install target/debug/nekode (default: release)
   --binary PATH        Install a specific binary (skips cargo build unless missing and --no-build is not set)
   --no-build           Do not run cargo build; require the binary to exist
-  -f, --force          Overwrite existing zcode without prompting
+  -f, --force          Overwrite existing nekode without prompting
   -h, --help           Show this help
 
 Examples:
   ./install.sh --user
   sudo ./install.sh --system
-  ./install.sh --bin-dir /tmp/bin --binary ./target/release/zcode --no-build --force
+  ./install.sh --bin-dir /tmp/bin --binary ./target/release/nekode --no-build --force
 EOF
 }
 
@@ -108,9 +108,9 @@ mkdir -p "${bin_dir}"
 
 if [[ -z "${binary_path}" ]]; then
   if [[ "${mode}" == "debug" ]]; then
-    binary_path="${script_dir}/target/debug/zcode"
+    binary_path="${script_dir}/target/debug/nekode"
   else
-    binary_path="${script_dir}/target/release/zcode"
+    binary_path="${script_dir}/target/release/nekode"
   fi
 fi
 
@@ -133,7 +133,7 @@ else
       exit 1
     fi
 
-    echo "building zcode (${mode})..."
+    echo "building nekode (${mode})..."
     (
       cd "${script_dir}"
       if [[ "${mode}" == "debug" ]]; then
@@ -150,10 +150,10 @@ if [[ ! -f "${binary_path}" ]]; then
   exit 1
 fi
 
-dest="${bin_dir}/zcode"
+dest="${bin_dir}/nekode"
 if [[ -e "${dest}" && "${force}" -ne 1 ]]; then
   if [[ -t 0 ]]; then
-    read -r -p "zcode already exists at ${dest}. Overwrite? [y/N] " ans
+    read -r -p "nekode already exists at ${dest}. Overwrite? [y/N] " ans
     if [[ "${ans}" != "y" && "${ans}" != "Y" ]]; then
       echo "aborted"
       exit 0

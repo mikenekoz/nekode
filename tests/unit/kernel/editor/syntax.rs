@@ -1128,7 +1128,7 @@ fn highlighting_from_the_middle_keeps_spans_sorted_and_apart() {
 
 #[test]
 fn test_highlight_json_string_number_keyword() {
-    let src = r#"{"name": "zcode", "version": 1, "active": true, "data": null}"#;
+    let src = r#"{"name": "nekode", "version": 1, "active": true, "data": null}"#;
     let rope = Rope::from_str(src);
     let doc = SyntaxDocument::for_path(Path::new("test.json"), &rope).expect("json syntax");
 
@@ -1149,7 +1149,7 @@ fn test_highlight_json_string_number_keyword() {
 
 #[test]
 fn test_highlight_yaml_string_keyword() {
-    let src = "name: zcode\nactive: true\ncount: 42\n# comment\n";
+    let src = "name: nekode\nactive: true\ncount: 42\n# comment\n";
     let rope = Rope::from_str(src);
     let doc = SyntaxDocument::for_path(Path::new("test.yaml"), &rope).expect("yaml syntax");
 
@@ -1274,15 +1274,15 @@ fn test_highlight_css_selectors_and_properties() {
 
 #[test]
 fn test_highlight_toml_string_and_number() {
-    let src = "[package]\nname = \"zcode\"\nversion = 1\nenabled = true\n";
+    let src = "[package]\nname = \"nekode\"\nversion = 1\nenabled = true\n";
     let rope = Rope::from_str(src);
     let doc = SyntaxDocument::for_path(Path::new("test.toml"), &rope).expect("toml syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, rope.len_lines());
 
     let line1_spans = &spans[1];
-    let line = "name = \"zcode\"";
-    let idx_str = line.find("\"zcode\"").unwrap();
+    let line = "name = \"nekode\"";
+    let idx_str = line.find("\"nekode\"").unwrap();
     assert!(line1_spans
         .iter()
         .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));

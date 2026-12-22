@@ -16,7 +16,7 @@ enum StubPositionEncoding {
 
 impl StubPositionEncoding {
     fn from_env() -> Self {
-        let raw = std::env::var("ZCODE_LSP_STUB_POSITION_ENCODING").unwrap_or_default();
+        let raw = std::env::var("NEKODE_LSP_STUB_POSITION_ENCODING").unwrap_or_default();
         match raw.trim().to_ascii_lowercase().as_str() {
             "utf-8" | "utf8" => Self::Utf8,
             "utf-32" | "utf32" => Self::Utf32,
@@ -47,7 +47,7 @@ struct Trace {
 
 impl Trace {
     fn from_env() -> Self {
-        let path = std::env::var_os("ZCODE_LSP_STUB_TRACE_PATH")
+        let path = std::env::var_os("NEKODE_LSP_STUB_TRACE_PATH")
             .filter(|p| !p.is_empty())
             .map(PathBuf::from);
         let file = path.and_then(|path| {
@@ -105,7 +105,7 @@ fn main() {
     let mut document = Rope::new();
     // 答完第一次行内提示的请求，才说索引好了。
     let mut has_progress =
-        std::env::var("ZCODE_LSP_STUB_SEND_PROGRESS").is_ok_and(|value| value == "1");
+        std::env::var("NEKODE_LSP_STUB_SEND_PROGRESS").is_ok_and(|value| value == "1");
 
     loop {
         let msg = match Message::read(&mut reader) {
@@ -235,7 +235,7 @@ fn handle_request(
     let position_encoding = StubPositionEncoding::from_env();
     match req.method.as_str() {
         m if m == lsp_types::request::Initialize::METHOD => {
-            let disable_optional = std::env::var("ZCODE_LSP_STUB_DISABLE_OPTIONAL")
+            let disable_optional = std::env::var("NEKODE_LSP_STUB_DISABLE_OPTIONAL")
                 .ok()
                 .is_some_and(|v| {
                     let v = v.trim();
@@ -287,7 +287,7 @@ fn handle_request(
             let result = lsp_types::InitializeResult {
                 capabilities,
                 server_info: Some(lsp_types::ServerInfo {
-                    name: "zcode-lsp-stub".to_string(),
+                    name: "nekode-lsp-stub".to_string(),
                     version: Some("0.1".to_string()),
                 }),
             };
@@ -306,7 +306,7 @@ fn handle_request(
                     work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
                 });
 
-            if let Ok(delay) = std::env::var("ZCODE_LSP_STUB_HOVER_DELAY_MS") {
+            if let Ok(delay) = std::env::var("NEKODE_LSP_STUB_HOVER_DELAY_MS") {
                 if let Ok(delay) = delay.trim().parse::<u64>() {
                     if delay > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(delay));
@@ -363,7 +363,7 @@ fn handle_request(
             (Response::new_ok(req.id, resp), None, Vec::new())
         }
         m if m == lsp_types::request::Completion::METHOD => {
-            let is_incomplete = std::env::var("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE")
+            let is_incomplete = std::env::var("NEKODE_LSP_STUB_COMPLETION_INCOMPLETE")
                 .ok()
                 .is_some_and(|v| {
                     let v = v.trim();
@@ -451,7 +451,7 @@ fn handle_request(
                     work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
                 });
 
-            if let Ok(delay) = std::env::var("ZCODE_LSP_STUB_SIGNATURE_HELP_DELAY_MS") {
+            if let Ok(delay) = std::env::var("NEKODE_LSP_STUB_SIGNATURE_HELP_DELAY_MS") {
                 if let Ok(delay) = delay.trim().parse::<u64>() {
                     if delay > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(delay));
@@ -1324,7 +1324,7 @@ fn publish_diagnostics(uri: lsp_types::Url, marker: &str) -> lsp_types::PublishD
         severity: Some(lsp_types::DiagnosticSeverity::WARNING),
         code: None,
         code_description: None,
-        source: Some("zcode-lsp-stub".to_string()),
+        source: Some("nekode-lsp-stub".to_string()),
         message: marker.to_string(),
         related_information: None,
         tags: None,

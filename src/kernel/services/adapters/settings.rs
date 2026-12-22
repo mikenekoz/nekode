@@ -1,14 +1,36 @@
+use super::recent_files::FILE_NAME as RECENT_FILES_FILE;
 use crate::core::event::Key;
 use crate::core::event::{KeyCode, KeyModifiers};
 use crate::kernel::services::ports::settings::Settings;
 use crate::kernel::store::CompletionRanker;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-const SETTINGS_DIR: &str = ".zcode";
+const SETTINGS_DIR: &str = ".nekode";
+/// 改名之前叫 zcode 时用的文件夹。
+const OLD_SETTINGS_DIR: &str = ".zcode";
 const SETTINGS_FILE: &str = "setting.json";
 const COMPLETION_RANK_FILE: &str = "completion_rank.json";
+
+/// 改名后第一次启动时，把旧文件夹里的设置、补全习惯和最近文件抄过来。旧的留着不动。
+pub fn adopt_old_files() -> std::io::Result<()> {
+    get_cache_dir().map_or(Ok(()), |cache| copy_old_files(&cache))
+}
+
+fn copy_old_files(cache: &Path) -> std::io::Result<()> {
+    let (old, new) = (cache.join(OLD_SETTINGS_DIR), cache.join(SETTINGS_DIR));
+    if new.exists() || !old.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&new)?;
+    for name in [SETTINGS_FILE, COMPLETION_RANK_FILE, RECENT_FILES_FILE] {
+        if old.join(name).exists() {
+            std::fs::copy(old.join(name), new.join(name))?;
+        }
+    }
+    Ok(())
+}
 
 pub fn get_settings_path() -> Option<PathBuf> {
     app_cache_dir().map(|dir| dir.join(SETTINGS_FILE))
@@ -88,7 +110,7 @@ fn parse_key_code(value: &str) -> Option<KeyCode> {
     Some(code)
 }
 
-/// zcode 自己的缓存目录，设置、补全排序、最近文件都放在这里。
+/// nekode 自己的缓存目录，设置、补全排序、最近文件都放在这里。
 pub fn app_cache_dir() -> Option<PathBuf> {
     get_cache_dir().map(|dir| dir.join(SETTINGS_DIR))
 }
@@ -162,3 +184,7 @@ fn get_cache_dir() -> Option<PathBuf> {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/kernel/services/adapters/settings.rs"]
+mod tests;

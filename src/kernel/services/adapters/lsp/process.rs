@@ -186,9 +186,9 @@ impl LspClient {
             exiting: self.exiting.clone(),
             workspace_folder: folder.clone(),
         };
-        spawn_thread("zcode-lsp-writer", move || write_loop(stdin, rx))?;
-        spawn_thread("zcode-lsp-reader", move || reader.run(stdout))?;
-        spawn_thread("zcode-lsp-stderr", move || log_stderr(stderr))?;
+        spawn_thread("nekode-lsp-writer", move || write_loop(stdin, rx))?;
+        spawn_thread("nekode-lsp-reader", move || reader.run(stdout))?;
+        spawn_thread("nekode-lsp-stderr", move || log_stderr(stderr))?;
 
         lock(&outbox).send_now(Message::Request(Request::new(
             init_id.into(),
@@ -207,7 +207,7 @@ impl LspClient {
             capabilities: client_capabilities(),
             workspace_folders: Some(vec![folder]),
             client_info: Some(lsp_types::ClientInfo {
-                name: "zcode".to_string(),
+                name: "nekode".to_string(),
                 version: Some(env!("CARGO_PKG_VERSION").to_string()),
             }),
             ..Default::default()

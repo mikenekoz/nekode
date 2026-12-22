@@ -240,8 +240,8 @@ fn tui_can_open_edit_save_and_quit_in_real_tty() {
     // This test requires a working PTY (/dev/ptmx) and enough permissions to create a
     // controlling TTY. In some CI/sandbox environments it will fail with EPERM/EACCES.
     // Run it explicitly when you have a real TTY environment available.
-    if std::env::var("ZCODE_RUN_TUI_E2E").ok().as_deref() != Some("1") {
-        eprintln!("skipping tui e2e; set ZCODE_RUN_TUI_E2E=1 to enable");
+    if std::env::var("NEKODE_RUN_TUI_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping tui e2e; set NEKODE_RUN_TUI_E2E=1 to enable");
         return;
     }
 
@@ -251,15 +251,15 @@ fn tui_can_open_edit_save_and_quit_in_real_tty() {
 
     let home_dir = tempdir().unwrap();
 
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_zcode"));
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_nekode"));
     let mut pty = PtyChild::spawn(
         &bin,
         &[workspace.path().to_path_buf()],
         &[
             ("HOME", home_dir.path()),
             ("TERM", Path::new("xterm-256color")),
-            ("ZCODE_DISABLE_SETTINGS", Path::new("1")),
-            ("ZCODE_DISABLE_LSP", Path::new("1")),
+            ("NEKODE_DISABLE_SETTINGS", Path::new("1")),
+            ("NEKODE_DISABLE_LSP", Path::new("1")),
         ],
     )
     .unwrap();

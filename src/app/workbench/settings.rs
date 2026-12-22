@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 const CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(super) fn settings_enabled() -> bool {
-    !cfg!(test) && !env::flag("ZCODE_DISABLE_SETTINGS")
+    !cfg!(test) && !env::flag("NEKODE_DISABLE_SETTINGS")
 }
 
 pub(super) struct SettingsFile {
@@ -116,12 +116,12 @@ impl Workbench {
 
 /// 环境变量指定了服务器命令时，它优先于设置里写的。
 pub(super) fn with_env_lsp_command(settings: LspLaunchSettings) -> LspLaunchSettings {
-    let command = std::env::var("ZCODE_LSP_COMMAND").unwrap_or_default();
+    let command = std::env::var("NEKODE_LSP_COMMAND").unwrap_or_default();
     let command = command.trim();
     if command.is_empty() {
         return settings;
     }
-    let args = std::env::var("ZCODE_LSP_ARGS").unwrap_or_default();
+    let args = std::env::var("NEKODE_LSP_ARGS").unwrap_or_default();
     let args = args.split_whitespace().map(str::to_string).collect();
     LspLaunchSettings {
         global: Some((command.to_string(), args)),

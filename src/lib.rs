@@ -1,4 +1,4 @@
-//! zcode - TUI 文本编辑器库
+//! nekode - TUI 文本编辑器库
 
 pub mod core;
 pub mod kernel;

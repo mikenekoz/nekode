@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const FILE_NAME: &str = "recent_files.json";
+pub(super) const FILE_NAME: &str = "recent_files.json";
 const MAX_FILES: usize = 20;
 const MAX_WORKSPACES: usize = 50;
 
@@ -73,7 +73,7 @@ impl RecentFiles {
         let Some(storage) = self.storage.as_deref() else {
             return;
         };
-        // 每次都重新读：别的 zcode 进程可能刚写过其他工作区的记录。
+        // 每次都重新读：别的 nekode 进程可能刚写过其他工作区的记录。
         let mut entries = read_entries(storage);
         entries.retain(|entry| entry.root != self.root);
         entries.insert(

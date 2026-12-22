@@ -1,9 +1,9 @@
 [package]
-name = "zcode"
+name = "nekode"
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
-default-run = "zcode"
+default-run = "nekode"
 
 [dependencies]
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "underline-color"], optional = true }
@@ -68,7 +68,7 @@ default = ["tui"]
 perf = []
 
 [[bin]]
-name = "zcode"
+name = "nekode"
 path = "src/main.rs"
 required-features = ["tui"]
 

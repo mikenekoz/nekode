@@ -1,14 +1,14 @@
+use nekode::app::Workbench;
+use nekode::core::event::InputEvent;
+use nekode::core::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use nekode::core::perf;
+use nekode::core::Command;
+use nekode::kernel::services::adapters::AsyncRuntime;
+use nekode::ui::backend::test::TestBackend;
+use nekode::ui::core::geom::Rect;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use zcode::app::Workbench;
-use zcode::core::event::InputEvent;
-use zcode::core::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use zcode::core::perf;
-use zcode::core::Command;
-use zcode::kernel::services::adapters::AsyncRuntime;
-use zcode::ui::backend::test::TestBackend;
-use zcode::ui::core::geom::Rect;
 
 fn main() -> std::io::Result<()> {
     let mut frames: usize = 300;
@@ -153,7 +153,7 @@ fn create_fixture_dir(src_files: usize) -> std::io::Result<PathBuf> {
         .unwrap_or_default()
         .as_nanos();
 
-    root.push(format!("zcode-ui-bench-{pid}-{nanos}"));
+    root.push(format!("nekode-ui-bench-{pid}-{nanos}"));
     std::fs::create_dir_all(&root)?;
 
     std::fs::create_dir_all(root.join("src"))?;

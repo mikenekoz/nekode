@@ -17,7 +17,7 @@ const CHUNK: usize = 4096;
 
 pub(super) struct ImageStore {
     transport: ImageTransport,
-    /// 图片编号的最高字节。同一个终端窗口里可能还有别的程序，或另一个 tmux 窗格里的 zcode
+    /// 图片编号的最高字节。同一个终端窗口里可能还有别的程序，或另一个 tmux 窗格里的 nekode
     /// 在用图片，靠它错开。
     namespace: u8,
     slots: Vec<Slot>,

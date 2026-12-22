@@ -5,15 +5,15 @@ use std::path::Path;
 use std::sync::{mpsc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tempfile::tempdir;
-use zcode::app::Workbench;
-use zcode::core::event::{
+use nekode::app::Workbench;
+use nekode::core::event::{
     InputEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
-use zcode::kernel::services::ports::{LspPositionEncoding, LspServerKind};
-use zcode::kernel::{FocusTarget, OverlayKind};
+use nekode::kernel::services::adapters::{get_settings_path, AppMessage, AsyncRuntime};
+use nekode::kernel::services::ports::{LspPositionEncoding, LspServerKind};
+use nekode::kernel::{FocusTarget, OverlayKind};
+use tempfile::tempdir;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -58,11 +58,11 @@ impl Drop for EnvGuard {
 /// 所有语言都连到假的语言服务器，它把收到的消息记在 `trace_path` 里。
 fn stub_env(trace_path: &Path) -> EnvGuard {
     EnvGuard::new()
-        .set("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", env!("CARGO_BIN_EXE_zcode_lsp_stub"))
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path)
+        .set("NEKODE_DISABLE_SETTINGS", "1")
+        .remove("NEKODE_DISABLE_LSP")
+        .set("NEKODE_LSP_COMMAND", env!("CARGO_BIN_EXE_nekode_lsp_stub"))
+        .remove("NEKODE_LSP_ARGS")
+        .set("NEKODE_LSP_STUB_TRACE_PATH", trace_path)
 }
 
 fn start(root: &Path) -> (Workbench, mpsc::Receiver<AppMessage>) {
@@ -131,7 +131,7 @@ fn drive_until(
             return;
         }
         if start.elapsed() > timeout {
-            let trace = std::env::var_os("ZCODE_LSP_STUB_TRACE_PATH")
+            let trace = std::env::var_os("NEKODE_LSP_STUB_TRACE_PATH")
                 .filter(|p| !p.is_empty())
                 .and_then(|p| std::fs::read_to_string(&p).ok());
             if let Some(trace) = trace {
@@ -144,10 +144,10 @@ fn drive_until(
 }
 
 fn render_once(workbench: &mut Workbench, width: u16, height: u16) {
-    let mut backend = zcode::ui::backend::test::TestBackend::new(width, height);
+    let mut backend = nekode::ui::backend::test::TestBackend::new(width, height);
     workbench.render(
         &mut backend,
-        zcode::ui::core::geom::Rect::new(0, 0, width, height),
+        nekode::ui::core::geom::Rect::new(0, 0, width, height),
     );
     let _ = workbench.flush_post_render_sync();
 }
@@ -158,10 +158,10 @@ fn find_text_position(
     height: u16,
     needle: &str,
 ) -> Option<(u16, u16)> {
-    let mut backend = zcode::ui::backend::test::TestBackend::new(width, height);
+    let mut backend = nekode::ui::backend::test::TestBackend::new(width, height);
     workbench.render(
         &mut backend,
-        zcode::ui::core::geom::Rect::new(0, 0, width, height),
+        nekode::ui::core::geom::Rect::new(0, 0, width, height),
     );
     let _ = workbench.flush_post_render_sync();
 
@@ -313,15 +313,18 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
 #[test]
 fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     let dir = tempdir().unwrap();
-    let cache_root = dir.path().join("cache");
-    let settings_dir = cache_root.join(".zcode");
-    let settings_path = settings_dir.join("setting.json");
     let a_path = dir.path().join("a.rs");
     let def_path = dir.path().join("definition_target.rs");
     let impl_path = dir.path().join("implementation_target.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    std::fs::create_dir_all(&settings_dir).unwrap();
+    // macOS 看 `HOME`，Linux 看 `XDG_CACHE_HOME`，都换成临时目录，免得碰到真实的设置。
+    let _env = stub_env(&trace_path)
+        .set("HOME", dir.path())
+        .set("XDG_CACHE_HOME", dir.path())
+        .remove("NEKODE_DISABLE_SETTINGS");
+    let settings_path = get_settings_path().unwrap();
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     std::fs::write(
         &settings_path,
         r#"{
@@ -333,10 +336,6 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
 }"#,
     )
     .unwrap();
-
-    let _env = stub_env(&trace_path)
-        .set("XDG_CACHE_HOME", &cache_root)
-        .remove("ZCODE_DISABLE_SETTINGS");
 
     std::fs::write(&a_path, "fn main() { target(); }\n").unwrap();
     std::fs::write(
@@ -551,7 +550,7 @@ fn test_completion_coalesces_inflight_requests_for_python() {
 fn test_real_pyright_hover_and_completion_smoke() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
-            "zcode::kernel::services::adapters::lsp=debug",
+            "nekode::kernel::services::adapters::lsp=debug",
         ))
         .with_test_writer()
         .try_init();
@@ -563,12 +562,12 @@ fn test_real_pyright_hover_and_completion_smoke() {
 
     // Ensure we use real discovery (not the stub override from other tests / user env).
     let _env = EnvGuard::new()
-        .set("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .remove("ZCODE_LSP_COMMAND")
-        .remove("ZCODE_LSP_ARGS")
-        .remove("ZCODE_LSP_STUB_TRACE_PATH")
-        .remove("ZCODE_LSP_STUB_DISABLE_OPTIONAL");
+        .set("NEKODE_DISABLE_SETTINGS", "1")
+        .remove("NEKODE_DISABLE_LSP")
+        .remove("NEKODE_LSP_COMMAND")
+        .remove("NEKODE_LSP_ARGS")
+        .remove("NEKODE_LSP_STUB_TRACE_PATH")
+        .remove("NEKODE_LSP_STUB_DISABLE_OPTIONAL");
 
     let dir = tempdir().unwrap();
     let hover_path = dir.path().join("hover.py");
@@ -640,7 +639,7 @@ fn test_real_pyright_hover_and_completion_smoke() {
 fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
-            "zcode::kernel::services::adapters::lsp=debug",
+            "nekode::kernel::services::adapters::lsp=debug",
         ))
         .with_test_writer()
         .try_init();
@@ -651,12 +650,12 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     }
 
     let _env = EnvGuard::new()
-        .set("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .remove("ZCODE_LSP_COMMAND")
-        .remove("ZCODE_LSP_ARGS")
-        .remove("ZCODE_LSP_STUB_TRACE_PATH")
-        .remove("ZCODE_LSP_STUB_DISABLE_OPTIONAL");
+        .set("NEKODE_DISABLE_SETTINGS", "1")
+        .remove("NEKODE_DISABLE_LSP")
+        .remove("NEKODE_LSP_COMMAND")
+        .remove("NEKODE_LSP_ARGS")
+        .remove("NEKODE_LSP_STUB_TRACE_PATH")
+        .remove("NEKODE_LSP_STUB_DISABLE_OPTIONAL");
 
     let dir = tempdir().unwrap();
     let cargo_toml = dir.path().join("Cargo.toml");
@@ -776,7 +775,7 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
 
         item.raw.label.contains("insert")
             && item.raw.insert_text_format
-                == zcode::kernel::services::ports::LspInsertTextFormat::Snippet
+                == nekode::kernel::services::ports::LspInsertTextFormat::Snippet
             && item.insertion.text.contains("insert(")
             && !item.insertion.text.contains("insert(, )")
     });
@@ -831,7 +830,7 @@ fn test_optional_lsp_requests_are_gated_by_capabilities() {
     let py_path = dir.path().join("a.py");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_DISABLE_OPTIONAL", "1");
+    let _env = stub_env(&trace_path).set("NEKODE_LSP_STUB_DISABLE_OPTIONAL", "1");
 
     std::fs::write(&py_path, "x = 1\n").unwrap();
 
@@ -1151,7 +1150,7 @@ fn test_lsp_utf8_position_encoding_applies_workspace_edit_to_unopened_file() {
     let trace_path = dir.path().join("lsp_trace.txt");
 
     let _env = stub_env(&trace_path).set(
-        "ZCODE_LSP_STUB_POSITION_ENCODING",
+        "NEKODE_LSP_STUB_POSITION_ENCODING",
         std::ffi::OsStr::new("utf-8"),
     );
 
@@ -1394,7 +1393,7 @@ fn test_lsp_completion_session_reuse_skips_extra_requests() {
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = stub_env(&trace_path).remove("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE");
+    let _env = stub_env(&trace_path).remove("NEKODE_LSP_STUB_COMPLETION_INCOMPLETE");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
@@ -1438,7 +1437,7 @@ fn test_lsp_completion_incomplete_disables_session_reuse() {
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE", "1");
+    let _env = stub_env(&trace_path).set("NEKODE_LSP_STUB_COMPLETION_INCOMPLETE", "1");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
@@ -1579,8 +1578,10 @@ fn test_hover_response_does_not_show_after_user_input() {
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env =
-        stub_env(&trace_path).set("ZCODE_LSP_STUB_HOVER_DELAY_MS", std::ffi::OsStr::new("200"));
+    let _env = stub_env(&trace_path).set(
+        "NEKODE_LSP_STUB_HOVER_DELAY_MS",
+        std::ffi::OsStr::new("200"),
+    );
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
@@ -1764,10 +1765,10 @@ fn test_inlay_hints_refresh_after_viewport_size_change() {
     // Render once so `SetViewportSize` is dispatched; the follow-up inlay-hints request should
     // expand beyond the default viewport height (20 lines).
     {
-        let mut backend = zcode::ui::backend::test::TestBackend::new(120, 80);
+        let mut backend = nekode::ui::backend::test::TestBackend::new(120, 80);
         workbench.render(
             &mut backend,
-            zcode::ui::core::geom::Rect::new(0, 0, 120, 80),
+            nekode::ui::core::geom::Rect::new(0, 0, 120, 80),
         );
         let _ = workbench.flush_post_render_sync();
     }
@@ -1801,10 +1802,10 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
 
     // Render once so editor mouse events have a hit-testable area.
     {
-        let mut backend = zcode::ui::backend::test::TestBackend::new(120, 50);
+        let mut backend = nekode::ui::backend::test::TestBackend::new(120, 50);
         workbench.render(
             &mut backend,
-            zcode::ui::core::geom::Rect::new(0, 0, 120, 50),
+            nekode::ui::core::geom::Rect::new(0, 0, 120, 50),
         );
         let _ = workbench.flush_post_render_sync();
     }
@@ -1998,7 +1999,7 @@ fn test_lsp_progress_end_triggers_inlay_hints_refresh() {
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_SEND_PROGRESS", "1");
+    let _env = stub_env(&trace_path).set("NEKODE_LSP_STUB_SEND_PROGRESS", "1");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 

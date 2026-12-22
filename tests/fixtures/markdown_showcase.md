@@ -82,7 +82,7 @@ cargo test kernel::editor:: -- --nocapture
 
 ~~~json
 {
-  "name": "zcode",
+  "name": "nekode",
   "features": ["markdown", "wysiwyg", "lsp"]
 }
 ~~~

@@ -7,17 +7,18 @@ use std::{
 
 mod logging;
 
-use zcode::app::{EventResult, Workbench};
-use zcode::core::env::flag;
-use zcode::core::isolate::is_isolated;
-use zcode::core::wakeup::{wakeup_pipe, WakeupSender};
-use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
-use zcode::tui::input::{read_pending_input, wait_for_input};
-use zcode::tui::osc52::Osc52Env;
-use zcode::tui::window::WindowStatus;
-use zcode::tui::{self, terminal_guard::TerminationSignal};
-use zcode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
-use zcode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
+use nekode::app::{EventResult, Workbench};
+use nekode::core::env::flag;
+use nekode::core::isolate::is_isolated;
+use nekode::core::wakeup::{wakeup_pipe, WakeupSender};
+use nekode::kernel::services::adapters::settings::adopt_old_files;
+use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
+use nekode::tui::input::{read_pending_input, wait_for_input};
+use nekode::tui::osc52::Osc52Env;
+use nekode::tui::window::WindowStatus;
+use nekode::tui::{self, terminal_guard::TerminationSignal};
+use nekode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
+use nekode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -37,15 +38,15 @@ fn main() -> io::Result<()> {
 
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("Usage: zcode [path]\n\nIf no path is provided, zcode opens the current directory.\nThe path can be a directory or a file.");
+        println!("Usage: nekode [path]\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file.");
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("zcode {}", env!("CARGO_PKG_VERSION"));
+        println!("nekode {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.len() > 1 {
-        eprintln!("error: too many arguments\n\nUsage: zcode [path]");
+        eprintln!("error: too many arguments\n\nUsage: nekode [path]");
         std::process::exit(2);
     }
 
@@ -53,6 +54,12 @@ fn main() -> io::Result<()> {
         eprintln!("error: cannot determine current directory: {e}");
         std::process::exit(1);
     });
+
+    if !flag("NEKODE_DISABLE_SETTINGS") {
+        if let Err(error) = adopt_old_files() {
+            tracing::warn!(%error, "could not copy the settings from before the rename");
+        }
+    }
 
     let startup =
         resolve_startup_paths(&cwd, args.first().map(String::as_str)).unwrap_or_else(|e| {
@@ -93,7 +100,7 @@ fn main() -> io::Result<()> {
         let _ = term_tx;
     }
 
-    let capabilities = if flag("ZCODE_DISABLE_TERM_PROBE") {
+    let capabilities = if flag("NEKODE_DISABLE_TERM_PROBE") {
         Default::default()
     } else {
         tui::probe::probe_terminal()
@@ -107,7 +114,7 @@ fn main() -> io::Result<()> {
     let images = tui::probe::select_image_transport(&capabilities);
     let features = TerminalFeatures {
         styled_underline: capabilities.styled_underline,
-        images: images.filter(|_| !flag("ZCODE_DISABLE_IMAGES")),
+        images: images.filter(|_| !flag("NEKODE_DISABLE_IMAGES")),
         is_remote: Osc52Env::detect().is_ssh,
     };
     let mut terminal = RatatuiTerminal::new(io::stdout(), features)

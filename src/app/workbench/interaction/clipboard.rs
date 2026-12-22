@@ -101,6 +101,6 @@ impl Workbench {
 
     /// 用户可能会来查原因的事（剪贴板不可用、拒绝越界的文件操作等），写进日志文件。
     pub(in super::super) fn push_log_line(&self, line: &str) {
-        tracing::warn!(target: "zcode::workbench", "{line}");
+        tracing::warn!(target: "nekode::workbench", "{line}");
     }
 }

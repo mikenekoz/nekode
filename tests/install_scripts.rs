@@ -22,13 +22,13 @@ fn install_and_uninstall_work_on_custom_bin_dir_without_touching_path() {
     let bin_dir = tempdir().unwrap();
     let other_bin = tempdir().unwrap();
 
-    // A different zcode elsewhere on PATH (must not be deleted by uninstall).
-    let other_zcode = other_bin.path().join("zcode");
-    std::fs::write(&other_zcode, "do-not-delete\n").unwrap();
+    // A different nekode elsewhere on PATH (must not be deleted by uninstall).
+    let other_nekode = other_bin.path().join("nekode");
+    std::fs::write(&other_nekode, "do-not-delete\n").unwrap();
 
     // Dummy binary to install.
     let dummy = tempdir().unwrap();
-    let dummy_bin = dummy.path().join("zcode-dummy");
+    let dummy_bin = dummy.path().join("nekode-dummy");
     std::fs::write(&dummy_bin, "hello-from-dummy\n").unwrap();
 
     // Install into custom bin dir.
@@ -53,7 +53,7 @@ fn install_and_uninstall_work_on_custom_bin_dir_without_touching_path() {
     let (code, _stdout, stderr) = run(&mut install);
     assert_eq!(code, 0, "install failed: {stderr}");
 
-    let installed = bin_dir.path().join("zcode");
+    let installed = bin_dir.path().join("nekode");
     assert!(installed.exists());
     assert_eq!(
         std::fs::read_to_string(&installed).unwrap(),
@@ -93,9 +93,9 @@ fn install_and_uninstall_work_on_custom_bin_dir_without_touching_path() {
     assert_eq!(code, 0, "uninstall failed: {stderr}");
 
     assert!(!installed.exists());
-    assert!(other_zcode.exists());
+    assert!(other_nekode.exists());
     assert_eq!(
-        std::fs::read_to_string(&other_zcode).unwrap(),
+        std::fs::read_to_string(&other_nekode).unwrap(),
         "do-not-delete\n"
     );
 }

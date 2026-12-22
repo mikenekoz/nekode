@@ -33,7 +33,7 @@ pub struct LspServerConfig {
     /// LSP server command override for this language server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Extra args override. When omitted, zcode uses server-specific defaults.
+    /// Extra args override. When omitted, nekode uses server-specific defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
     /// Optional initialization options forwarded to the server as-is.

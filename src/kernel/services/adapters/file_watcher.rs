@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn modify_name_events_are_normalized_as_modified() {
-        let path = PathBuf::from("/tmp/zcode-file-watcher-name-modified.rs");
+        let path = PathBuf::from("/tmp/nekode-file-watcher-name-modified.rs");
         let event = notify::Event {
             kind: EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
             paths: vec![path.clone()],

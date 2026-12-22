@@ -4,7 +4,7 @@ use crate::test_support::TestEnv;
 /// 只留下给定的变量，其余与颜色有关的都去掉。
 fn env_with(vars: &[(&'static str, &str)]) -> TestEnv {
     let mut env = TestEnv::lock();
-    for name in ["ZCODE_COLOR_SUPPORT", "COLORTERM", "TERM"] {
+    for name in ["NEKODE_COLOR_SUPPORT", "COLORTERM", "TERM"] {
         env.remove(name);
     }
     for (name, value) in vars {
@@ -36,7 +36,7 @@ fn explicit_override_takes_precedence() {
         ("ansi256", TerminalColorSupport::Ansi256),
         ("truecolor", TerminalColorSupport::TrueColor),
     ] {
-        env.set("ZCODE_COLOR_SUPPORT", value);
+        env.set("NEKODE_COLOR_SUPPORT", value);
         assert_eq!(detect_terminal_color_support(), expected, "{value}");
     }
 }
@@ -53,7 +53,7 @@ fn terminal_answer_upgrades_env_guess_but_not_explicit_override() {
         TerminalColorSupport::Ansi256
     );
 
-    env.set("ZCODE_COLOR_SUPPORT", "16");
+    env.set("NEKODE_COLOR_SUPPORT", "16");
     assert_eq!(
         resolve_terminal_color_support(true),
         TerminalColorSupport::Ansi16

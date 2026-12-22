@@ -1,6 +1,6 @@
 <div align="center">
 
-# zcode
+# nekode
 
 [![Rust](https://img.shields.io/badge/Language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -9,7 +9,7 @@
 
 </div>
 
-`zcode` 是一个基于 Rust 开发的现代化、高性能 TUI（终端用户界面）文本编辑器。
+`nekode`（neko 猫 + code）是一个基于 Rust 开发的现代化、高性能 TUI（终端用户界面）文本编辑器。它原来叫 `zcode`。
 
 ![main_UI.png](img/main_UI.png)
 
@@ -66,7 +66,7 @@ cargo run --release -- .
 
 ```bash
 cargo install --path . --locked
-zcode
+nekode
 ```
 
 也可以使用辅助脚本：
@@ -232,7 +232,7 @@ zcode
 | `h` / `l` | 左右滚动 |
 | `Esc` / `q` | 关闭 |
 
-zcode 只读取 git，不会暂存、提交或切换分支。
+nekode 只读取 git，不会暂存、提交或切换分支。
 
 ### 鼠标操作
 
@@ -261,7 +261,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
 ## 核心功能
 
 * **现代化 TUI 编辑器**：基于 `ratatui` 和 `crossterm` 构建，界面由侧栏、多标签页编辑区、状态栏、底部 `:` 命令行和居中浮层（telescope 风格）组成。
-  * **启动页**：没有打开文件时列出最近文件（按 `1`–`9` 或点击打开）和常用操作，右侧是一张像素画。自带的角色会跟着终端配色换发梢和眼睛的颜色；也可以在设置里换成自己的图片，zcode 会抠掉纯色背景，自动画成像素画。窗口太小时不显示图片。
+  * **启动页**：没有打开文件时列出最近文件（按 `1`–`9` 或点击打开）和常用操作，右侧是一张像素画。自带的角色会跟着终端配色换发梢和眼睛的颜色；也可以在设置里换成自己的图片，nekode 会抠掉纯色背景，自动画成像素画。窗口太小时不显示图片。
   * **侧栏大纲**：文件列表下方显示当前文件的函数、类型或 Markdown 标题，跟随光标或眼前的代码，点击跳转。直接由语法树得出，不需要语言服务器。
   * **小地图**：编辑区右侧显示整个文件的缩略图，标出有错误和警告的行。Ghostty 和 kitty 里用真像素绘制，其他终端用点阵字符。编辑区不足 90 列时自动隐藏。
   * **图片**：打开 PNG、JPEG、GIF、WebP、BMP、ICO 时用查看器显示，`←` / `→` 切换同目录的图片，`Esc` 关闭；快速打开里选中图片也有预览。Ghostty 和 kitty 里显示原图，其他终端用色块近似。
@@ -270,7 +270,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
   * **固定函数头**：滚进很长的函数里时，它的第一行留在顶部（最多三层，比如 `impl` 和 `fn`），点一下跳回去。
   * **行内诊断**：出错的代码画波浪线，行尾显示消息，行号随严重程度变色，文件列表标出有问题的文件和目录。鼠标悬停或按 `F2` 看全文。终端不支持波浪线时改用普通下划线。
   * **改动标记**：行号旁标出和上次提交相比的改动：绿色是加上的，蓝色是改过的，红色是删掉的，小地图左边也有。展开后能看到旧内容，改过的词单独加深。
-  * **状态栏**：语言、语言服务器状态与索引进度、错误和警告数、缩进方式、光标位置。文件用空格缩进时会提示，因为 zcode 插入的是 Tab。
+  * **状态栏**：语言、语言服务器状态与索引进度、错误和警告数、缩进方式、光标位置。文件用空格缩进时会提示，因为 nekode 插入的是 Tab。
   * **出错提示**：保存失败、文件打不开、设置文件格式有误、命令不存在时，状态栏会说明原因。
   * **窗口标题**：显示当前文件和工作区名。在 Ghostty 1.2 及以上版本里，建立索引等后台任务还会显示原生进度条。
 * **配色跟随终端**：启动时读取终端的前景色、背景色和 16 色调色板，据此推算整套界面和语法高亮的颜色，深色浅色都适用；对比度不够的颜色会自动调整。运行中换了终端主题，执行一次 `Settings: Reload` 即可跟上。
@@ -287,17 +287,19 @@ zcode 只读取 git，不会暂存、提交或切换分支。
 * **文件监听**：文件被外部修改时，没有未保存修改的标签页会自动重新加载；有未保存修改的标签页会标记为冲突，再保存时由你选择覆盖磁盘上的版本还是重新加载；文件被删除时也会标记出来。也可以通过命令行手动从磁盘重新加载。
 * **键位映射**：所有快捷键都可以在 `setting.json` 中按上下文重新绑定或解绑。
 * **剪贴板集成**：与系统剪贴板互通；通过 SSH 或在 tmux 里使用时，复制还会用 OSC 52 送到你面前这台机器的剪贴板。
-* **终端能力自动探测**：启动时直接询问终端的配色、是否支持真彩色和增强键盘协议，不依赖环境变量，SSH 下同样有效。设置 `ZCODE_DISABLE_TERM_PROBE=1` 可跳过，`ZCODE_DISABLE_IMAGES=1` 只关掉像素图形，用 `ZCODE_COLOR_SUPPORT=truecolor|256|16` 可手动指定颜色。
+* **终端能力自动探测**：启动时直接询问终端的配色、是否支持真彩色和增强键盘协议，不依赖环境变量，SSH 下同样有效。设置 `NEKODE_DISABLE_TERM_PROBE=1` 可跳过，`NEKODE_DISABLE_IMAGES=1` 只关掉像素图形，用 `NEKODE_COLOR_SUPPORT=truecolor|256|16` 可手动指定颜色。
 * **设置热重载**：修改并保存 `setting.json` 后会自动生效，无需重启。
 
 ## 配置
 
 配置文件位置：
 
-* Linux: `~/.cache/.zcode/setting.json`（如果设置了 `$XDG_CACHE_HOME`，则为 `$XDG_CACHE_HOME/.zcode/setting.json`）
-* macOS: `~/Library/Caches/.zcode/setting.json`
+* Linux: `~/.cache/.nekode/setting.json`（如果设置了 `$XDG_CACHE_HOME`，则为 `$XDG_CACHE_HOME/.nekode/setting.json`）
+* macOS: `~/Library/Caches/.nekode/setting.json`
 
 首次启动时会自动生成默认配置。按 `Ctrl + ,` 可以直接在编辑器里打开它，保存后自动生效。
+
+从 `zcode` 升级时，第一次启动会把旧文件夹 `.zcode` 里的设置、补全习惯和最近文件抄过来，旧文件夹保持原样。以 `ZCODE_` 开头的环境变量要改成 `NEKODE_`；旧的 `zcode` 程序不会自动删除。
 
 ### 编辑器配置
 
@@ -413,7 +415,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
 
 ### 部分组合键没有反应
 
-* **Ghostty**：默认占用了 `Ctrl + Tab` / `Ctrl + Shift + Tab` 来切换它自己的标签页。想在 zcode 里使用，请在 Ghostty 配置中加入：
+* **Ghostty**：默认占用了 `Ctrl + Tab` / `Ctrl + Shift + Tab` 来切换它自己的标签页。想在 nekode 里使用，请在 Ghostty 配置中加入：
 
   ```
   keybind = ctrl+tab=unbind
@@ -429,7 +431,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
   set -as terminal-features 'xterm*:extkeys:clipboard'
   ```
 
-  想让小地图、图片和公式在 tmux 里也用真像素绘制（外层终端得是 Ghostty 或 kitty），再加一行，然后重启 zcode：
+  想让小地图、图片和公式在 tmux 里也用真像素绘制（外层终端得是 Ghostty 或 kitty），再加一行，然后重启 nekode：
 
   ```tmux
   set -g allow-passthrough on
@@ -437,7 +439,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
 
 ### LSP server 找不到
 
-`zcode` 默认会启用 LSP，但具体语言 server 是可选的。按需安装：
+`nekode` 默认会启用 LSP，但具体语言 server 是可选的。按需安装：
 
 * Rust（`rust-analyzer`）：
   
@@ -473,7 +475,7 @@ zcode 只读取 git，不会暂存、提交或切换分支。
 
   安装 Eclipse JDT Language Server，并确保 `jdtls` 可通过 `PATH` 访问。
 
-如果 JS/TS 按项目安装，`zcode` 会自动向上查找并使用 `node_modules/.bin`。
+如果 JS/TS 按项目安装，`nekode` 会自动向上查找并使用 `node_modules/.bin`。
 
 ### macOS 默认终端鼠标偶尔不响应
 
@@ -501,7 +503,7 @@ src/
 ├── ui/            UI 基础层（布局、绘制、主题）与 ratatui / 测试后端
 ├── views/         编辑区渲染、点击定位、Markdown 与公式渲染、审阅视图、资源管理器
 ├── app/workbench/ 连接 kernel 与界面：输入和鼠标分发、渲染、定时任务
-└── bin/           ui_bench（性能测试）、zcode_lsp_stub（集成测试用的模拟 LSP）
+└── bin/           ui_bench（性能测试）、nekode_lsp_stub（集成测试用的模拟 LSP）
 ```
 
 ## License

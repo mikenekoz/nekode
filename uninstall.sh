@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Uninstall zcode from a bin directory.
+# Uninstall nekode from a bin directory.
 #
-# Safety rule: only remove the exact target path we manage; never `which zcode`
+# Safety rule: only remove the exact target path we manage; never `which nekode`
 # and remove that, to avoid deleting unrelated binaries.
 
 set -euo pipefail
@@ -11,14 +11,14 @@ usage() {
   cat <<'EOF'
 Usage: ./uninstall.sh [OPTIONS]
 
-Remove zcode from a bin directory.
+Remove nekode from a bin directory.
 
 Options:
   -u, --user           Uninstall from ~/.local/bin (default when not root)
   -s, --system         Uninstall from /usr/local/bin (default when running as root)
   --bin-dir DIR        Uninstall from a custom bin directory (overrides --user/--system)
   -f, --force          Do not prompt
-  --remove-config      Also remove config/cache directories (~/.cache/.zcode or ~/Library/Caches/.zcode)
+  --remove-config      Also remove config/cache directories (~/.cache/.nekode or ~/Library/Caches/.nekode)
   -h, --help           Show this help
 
 Examples:
@@ -86,7 +86,7 @@ if [[ "${bin_dir}" == "/usr/local/bin" ]] && [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-dest="${bin_dir}/zcode"
+dest="${bin_dir}/nekode"
 
 if [[ ! -e "${dest}" ]]; then
   echo "not installed: ${dest}"
@@ -111,9 +111,9 @@ echo "removed: ${dest}"
 
 if [[ "${remove_config}" -eq 1 ]]; then
   if [[ "${OSTYPE}" == "darwin"* ]]; then
-    cfg_dir="${HOME}/Library/Caches/.zcode"
+    cfg_dir="${HOME}/Library/Caches/.nekode"
   else
-    cfg_dir="${HOME}/.cache/.zcode"
+    cfg_dir="${HOME}/.cache/.nekode"
   fi
 
   if [[ -d "${cfg_dir}" ]]; then

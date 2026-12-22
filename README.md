@@ -1,6 +1,6 @@
 <div align="center">
 
-# zcode
+# nekode
 
 [![Rust](https://img.shields.io/badge/Language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -9,7 +9,7 @@
 
 </div>
 
-`zcode` is a modern, high-performance TUI (Terminal User Interface) text editor written in Rust.
+`nekode` (neko, "cat" in Japanese, + code) is a modern, high-performance TUI (Terminal User Interface) text editor written in Rust. It used to be called `zcode`.
 
 ![main_UI.png](img/main_UI.png)
 
@@ -62,11 +62,11 @@ cargo run --release -- .
 
 ## Install
 
-Build and install `zcode` to your Cargo bin directory (usually `~/.cargo/bin`):
+Build and install `nekode` to your Cargo bin directory (usually `~/.cargo/bin`):
 
 ```bash
 cargo install --path . --locked
-zcode
+nekode
 ```
 
 Alternatively, use the helper script:
@@ -232,7 +232,7 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `h` / `l` | Scroll sideways |
 | `Esc` / `q` | Close |
 
-zcode only reads from git: it never stages, commits, or switches branches.
+nekode only reads from git: it never stages, commits, or switches branches.
 
 ### Mouse Support
 
@@ -261,7 +261,7 @@ zcode only reads from git: it never stages, commits, or switches branches.
 ## Core Features
 
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
-  * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions. On the right is a piece of pixel art. The built-in character takes its hair-tip and eye color from your terminal theme; set your own picture in the settings and zcode cuts out a plain background and turns it into pixel art. The picture is hidden when the window is too small.
+  * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions. On the right is a piece of pixel art. The built-in character takes its hair-tip and eye color from your terminal theme; set your own picture in the settings and nekode cuts out a plain background and turns it into pixel art. The picture is hidden when the window is too small.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor or the code on screen, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
   * **Minimap**: A thumbnail of the whole file on the right, with error and warning lines marked. Ghostty and kitty draw it with real pixels, other terminals with dot characters. It hides itself when the editor is narrower than 90 columns.
   * **Pictures**: PNG, JPEG, GIF, WebP, BMP, and ICO files open in a viewer. `←` / `→` moves through the pictures in the same folder and `Esc` closes it. Quick open previews them too. Ghostty and kitty show the real picture; other terminals approximate it with colored blocks.
@@ -270,10 +270,10 @@ zcode only reads from git: it never stages, commits, or switches branches.
   * **Sticky function header**: Scroll into a long function and its first line stays at the top (up to three levels, such as `impl` and `fn`). Click it to jump back there.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Change marks**: Lines that differ from the last commit are marked next to the line numbers: green for added, blue for modified, red for deleted, and the same along the left edge of the minimap. Expanding one shows the old code, with the changed words emphasized.
-  * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
+  * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because nekode inserts tabs.
   * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.
   * **Window title**: Shows the current file and workspace. In Ghostty 1.2 or later, background work such as indexing also gets a native progress bar.
-* **Colors follow your terminal**: At startup zcode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while zcode is running, run `Settings: Reload` to pick up the new one.
+* **Colors follow your terminal**: At startup nekode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while nekode is running, run `Settings: Reload` to pick up the new one.
 * **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
 * **WYSIWYG Markdown**: Lines without the cursor are shown rendered (markers hidden, formatting applied); the cursor line shows the source. The file itself always stays plain Markdown. Fenced code is highlighted in its own language, and tables are aligned. A picture on its own line (`![caption](path)` or `<img src="path">`) is shown right below it; online pictures are not downloaded.
 * **Math formulas**: In Markdown, `$…$`, `$$…$$`, and `math` code blocks are shown as typeset LaTeX. Ghostty and kitty get real pictures; other terminals get formulas built from characters, and so do inline formulas that would be too small to read on one row. Moving the cursor into a formula shows its source, with a preview below that updates as you type; a formula with a mistake turns red and says what is wrong. The usual KaTeX commands are supported, typeset by [RaTeX](https://crates.io/crates/ratex-parser).
@@ -287,17 +287,19 @@ zcode only reads from git: it never stages, commits, or switches branches.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
-* **Terminal capability detection**: At startup zcode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `ZCODE_DISABLE_TERM_PROBE=1` to skip this, `ZCODE_DISABLE_IMAGES=1` to turn off only pixel graphics, or `ZCODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
+* **Terminal capability detection**: At startup nekode asks the terminal itself about its colors, true color support, and the enhanced keyboard protocol instead of relying on environment variables, so it also works over SSH. Set `NEKODE_DISABLE_TERM_PROBE=1` to skip this, `NEKODE_DISABLE_IMAGES=1` to turn off only pixel graphics, or `NEKODE_COLOR_SUPPORT=truecolor|256|16` to choose the color depth yourself.
 * **Live settings reload**: Changes to `setting.json` take effect as soon as you save, without restarting.
 
 ## Configuration
 
 Settings are stored in:
 
-* Linux: `~/.cache/.zcode/setting.json` (or `$XDG_CACHE_HOME/.zcode/setting.json` if `$XDG_CACHE_HOME` is set)
-* macOS: `~/Library/Caches/.zcode/setting.json`
+* Linux: `~/.cache/.nekode/setting.json` (or `$XDG_CACHE_HOME/.nekode/setting.json` if `$XDG_CACHE_HOME` is set)
+* macOS: `~/Library/Caches/.nekode/setting.json`
 
 A default file is created on first launch. Press `Ctrl + ,` to open it in the editor; changes apply when you save.
+
+When you upgrade from `zcode`, the first start copies your settings, completion habits, and recent files from the old `.zcode` folder and leaves that folder as it is. Rename environment variables that start with `ZCODE_` to `NEKODE_`; the old `zcode` program is not removed automatically.
 
 ### Editor configuration
 
@@ -413,7 +415,7 @@ Install one of the following:
 
 ### Some key combinations do nothing
 
-* **Ghostty** uses `Ctrl + Tab` / `Ctrl + Shift + Tab` for its own tabs by default. To use them in zcode, add this to your Ghostty config:
+* **Ghostty** uses `Ctrl + Tab` / `Ctrl + Shift + Tab` for its own tabs by default. To use them in nekode, add this to your Ghostty config:
 
   ```
   keybind = ctrl+tab=unbind
@@ -429,7 +431,7 @@ Install one of the following:
   set -as terminal-features 'xterm*:extkeys:clipboard'
   ```
 
-  To have the minimap, pictures, and formulas drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart zcode:
+  To have the minimap, pictures, and formulas drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart nekode:
 
   ```tmux
   set -g allow-passthrough on
@@ -437,7 +439,7 @@ Install one of the following:
 
 ### LSP server not found
 
-`zcode` enables LSP by default, but the language servers are optional. Install the servers you want:
+`nekode` enables LSP by default, but the language servers are optional. Install the servers you want:
 
 * Rust (`rust-analyzer`):
   
@@ -473,7 +475,7 @@ Install one of the following:
 
   Install Eclipse JDT Language Server and ensure `jdtls` is available in `PATH`.
 
-If you install JS/TS servers per-project, `zcode` will auto-detect `node_modules/.bin` (searching upwards from the detected project root).
+If you install JS/TS servers per-project, `nekode` will auto-detect `node_modules/.bin` (searching upwards from the detected project root).
 
 ### macOS Terminal mouse occasionally unresponsive
 
@@ -501,7 +503,7 @@ src/
 ├── ui/            UI foundation (layout, painting, theme) with ratatui and test backends
 ├── views/         Editor rendering, hit testing, Markdown and formulas, change review, Explorer
 ├── app/workbench/ Glue between kernel and UI: input / mouse routing, rendering, ticks
-└── bin/           ui_bench (performance bench), zcode_lsp_stub (fake LSP for integration tests)
+└── bin/           ui_bench (performance bench), nekode_lsp_stub (fake LSP for integration tests)
 ```
 
 ## License
