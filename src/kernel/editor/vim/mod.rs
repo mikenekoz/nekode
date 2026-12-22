@@ -69,21 +69,57 @@ pub(super) struct TabVim {
     pub tab_size: Option<u8>,
     pub failed: bool,
     marks: FxHashMap<char, usize>,
-    last_visual: Option<Cursor>,
+    last_visual: Option<LastVisual>,
+    /// 上次选中的内容被删掉时，怎样改就是恢复它，恢复之后选中的又是什么。
+    deleted_visual: Option<(TextChange, LastVisual)>,
     last_insert: Option<usize>,
     last_change: Option<usize>,
+}
+
+/// 上次选中了什么：从哪个字选到哪个字。
+#[derive(Debug, Clone, Copy)]
+struct LastVisual {
+    from: usize,
+    to: usize,
+    granularity: Granularity,
 }
 
 impl TabVim {
     /// 正文改了，记下的位置跟着走。
     pub fn follow_changes(&mut self, changes: &[TextChange]) {
         for change in changes {
-            let marks = self.marks.values_mut().chain(self.last_insert.as_mut());
-            for mark in marks {
-                *mark = change.shift(*mark);
+            let deleted = self.last_visual.filter(|visual| {
+                let (start, end) = (visual.from.min(visual.to), visual.from.max(visual.to));
+                !change.deleted.is_empty() && start < change.end() && end >= change.start
+            });
+            match self.deleted_visual.take_if(|(undo, _)| undo == change) {
+                Some((_, visual)) => {
+                    self.move_text_marks(|at| change.shift(at));
+                    self.last_visual = Some(visual);
+                }
+                None => self.move_marks(|at| change.shift(at)),
+            }
+            if let Some(visual) = deleted {
+                self.deleted_visual = Some((change.inverse(), visual));
             }
         }
         self.last_change = changed_span(changes).map(|span| span.start);
+    }
+
+    /// 正文整个换过了，`moved` 给出每个位置现在在哪里。
+    pub fn move_marks(&mut self, moved: impl Fn(usize) -> usize) {
+        if let Some(visual) = &mut self.last_visual {
+            visual.from = moved(visual.from);
+            visual.to = moved(visual.to);
+        }
+        self.move_text_marks(moved);
+    }
+
+    fn move_text_marks(&mut self, moved: impl Fn(usize) -> usize) {
+        let marks = self.marks.values_mut().chain(self.last_insert.as_mut());
+        for mark in marks {
+            *mark = moved(*mark);
+        }
     }
 }
 
@@ -127,7 +163,13 @@ impl EditorState {
             tab.vim.failed = false;
             let cursor = tab.cursors().swap_remove(0);
             if on_char && cursor.selected().is_some() {
-                tab.vim.last_visual = Some(tab.as_visual(&cursor));
+                let visual = tab.as_visual(&cursor);
+                let at = |pos| tab.buffer.pos_to_char(pos);
+                tab.vim.last_visual = visual.selection.map(|selection| LastVisual {
+                    from: at(selection.origin()),
+                    to: at(visual.pos),
+                    granularity: selection.granularity(),
+                });
             }
         }
     }
@@ -657,21 +699,24 @@ impl EditorTabState {
     }
 
     pub(super) fn mark(&self, name: char) -> Option<usize> {
-        let visual = |end: bool| {
-            let cursor = self.vim.last_visual.as_ref()?;
-            let (from, to) = cursor.selection.as_ref()?.range();
-            let last = self.buffer.pos_to_char(to).saturating_sub(1);
-            let last_row = self.buffer.len_lines() - 1;
-            let pos = if end {
-                self.buffer.char_to_pos(last)
-            } else {
-                from
-            };
-            Some(self.buffer.pos_to_char((pos.0.min(last_row), pos.1)))
-        };
+        let visual = self.vim.last_visual;
+        let by_row = visual.is_some_and(|visual| visual.granularity == Granularity::Row);
+        let row = |at: usize| self.buffer.char_to_pos(at.min(self.buffer.len_chars())).0;
         let at = match name {
-            '<' => visual(false),
-            '>' => visual(true),
+            '<' => visual.map(|visual| visual.from.min(visual.to)).map(|at| {
+                if by_row {
+                    self.buffer.rope().line_to_char(row(at))
+                } else {
+                    at
+                }
+            }),
+            '>' => visual.map(|visual| visual.from.max(visual.to)).map(|at| {
+                if by_row {
+                    self.line_end(row(at))
+                } else {
+                    at
+                }
+            }),
             '.' => self.vim.last_change,
             '^' => self.vim.last_insert,
             name => self.vim.marks.get(&name).copied(),
@@ -735,19 +780,11 @@ impl EditorTabState {
     }
 
     fn reselect(&mut self) -> bool {
-        let Some(last) = self.vim.last_visual.clone() else {
+        let Some(last) = self.vim.last_visual else {
             return false;
         };
-        let Some(selection) = &last.selection else {
-            return false;
-        };
-        let last_row = self.buffer.len_lines() - 1;
-        let within = |(row, col): Pos| {
-            let row = row.min(last_row);
-            (row, col.min(self.buffer.line_grapheme_len(row)))
-        };
-        let granularity = selection.granularity();
-        let cursor = self.visual(within(selection.origin()), within(last.pos), granularity);
+        let pos = |at: usize| self.buffer.char_to_pos(at.min(self.buffer.len_chars()));
+        let cursor = self.visual(pos(last.from), pos(last.to), last.granularity);
         self.set_cursors(vec![cursor]);
         true
     }

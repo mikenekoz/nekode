@@ -263,6 +263,20 @@ fn marks_remember_a_place_while_text_moves() {
 }
 
 #[test]
+fn the_last_selection_follows_the_text() {
+    check(
+        "a\nb\n|c\nd\ne\n",
+        "Vj<Esc>ggOnew<Esc>gvd",
+        "new\na\nb\n|e\n",
+    );
+    check("a\n|b\nc\nd", "Vj<Esc>ggdd'>x", "b\n|\nd");
+    // 选中的都删掉了，也还有个地方可去。
+    check("a\nb\n|c\nd", "VGdgg'<", "a\n|b");
+    // 撤销之后又回来了。
+    check("a\n|b\nc\nd\n", "VjdugvJ", "a\nb| c\nd\n");
+}
+
+#[test]
 fn carets_that_end_up_together_are_one() {
     for (keys, expected) in [
         ("d0", "|baz end\n"),
