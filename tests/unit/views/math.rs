@@ -57,7 +57,7 @@ fn text_wider_than_the_page_stays_source() {
 fn pictures_fill_whole_cells() {
     const CELL: (u16, u16) = (16, 34);
     let formulas = Formulas::default();
-    formulas.set_cell(Some(CELL));
+    formulas.begin_frame(Some(CELL));
     let latex = r"\sum_{i=1}^{n} \frac{x_i}{2}";
     let FormulaView::Pixels(wide) = formulas.display(latex, 80) else {
         panic!("not a picture");
@@ -77,7 +77,7 @@ fn pictures_fill_whole_cells() {
 fn formulas_too_small_to_read_use_characters() {
     let formulas = Formulas::default();
     let shape = |cell, latex: &str| {
-        formulas.set_cell(Some(cell));
+        formulas.begin_frame(Some(cell));
         match formulas.inline(latex) {
             FormulaView::Pixels(formula) => Some(formula.place.rows),
             FormulaView::Text(_) => None,
@@ -88,7 +88,7 @@ fn formulas_too_small_to_read_use_characters() {
     assert_eq!(shape((16, 34), r"\frac{\frac{a}{b}}{c}"), None);
     assert_eq!(shape((8, 17), "E = mc^2"), None);
 
-    formulas.set_cell(Some((16, 34)));
+    formulas.begin_frame(Some((16, 34)));
     let FormulaView::Pixels(formula) = formulas.inline("x") else {
         panic!("not a picture");
     };
@@ -100,7 +100,7 @@ fn formulas_too_small_to_read_use_characters() {
 fn nesting_without_end_is_survived() {
     // 后台线程的栈比主线程小，测试也跑在这样的线程上。
     let formulas = Formulas::default();
-    formulas.set_cell(Some((16, 34)));
+    formulas.begin_frame(Some((16, 34)));
     let patterns = [
         (r"\sqrt{", "}"),
         ("{", "}"),
@@ -118,4 +118,25 @@ fn nesting_without_end_is_survived() {
             }
         }
     }
+}
+
+#[test]
+fn a_page_with_very_many_formulas_is_laid_out_once() {
+    let formulas = Formulas::default();
+    let frame = |count: usize| -> Vec<Arc<Formula>> {
+        formulas.begin_frame(Some((16, 34)));
+        let shown = (0..count).map(|n| match formulas.display(&format!("x_{{{n}}}"), 80) {
+            FormulaView::Pixels(shown) => shown.formula,
+            view => panic!("{view:?}"),
+        });
+        shown.collect()
+    };
+    let first = frame(MAX_KNOWN * 2);
+    let second = frame(MAX_KNOWN * 2);
+    assert!(first.iter().zip(&second).all(|(a, b)| Arc::ptr_eq(a, b)));
+
+    // 换了一篇，前一篇的就不留了。
+    frame(3);
+    frame(3);
+    assert_eq!(formulas.known.borrow().len(), 3);
 }

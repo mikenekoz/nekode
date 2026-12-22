@@ -60,7 +60,7 @@ impl FormulaState {
 
     /// 每一帧画正文之前调用。返回公式的大小是否可能变了。
     pub(in crate::app::workbench) fn begin_frame(&mut self, cell: Option<(u16, u16)>) -> bool {
-        let has_new_cell = self.shared.set_cell(cell);
+        let has_new_cell = self.shared.begin_frame(cell);
         self.clock += 1;
         if self.images.len() > MAX_IMAGES {
             let mut shown: Vec<u64> = self.images.values().map(|slot| slot.last_shown).collect();

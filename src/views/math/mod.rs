@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, OnceLock};
 
 /// 记住这么多个公式，再多就从头来过。
-const MAX_KNOWN: usize = 4000;
+const MAX_KNOWN: usize = if cfg!(test) { 20 } else { 4000 };
 /// 长过这么多字节的不排版，免得卡住界面。
 const MAX_LEN: usize = 8 * 1024;
 
@@ -64,12 +64,16 @@ pub struct Formulas {
     /// 一格的宽和高是多少像素；终端不能显示图片时没有。
     cell: Cell<Option<(u16, u16)>>,
     known: RefCell<FxHashMap<FormulaSource, Known>>,
+    /// 画到第几帧了。
+    frame: Cell<u64>,
 }
 
 #[derive(Debug, Clone)]
 struct Known {
     formula: Result<Arc<Formula>, String>,
     can_draw: bool,
+    /// 最近在第几帧用过。
+    last_used: u64,
 }
 
 impl FormulaView {
@@ -123,8 +127,15 @@ fn lay_out(nodes: &[ParseNode], is_display: bool, options: LayoutOptions) -> Dis
 }
 
 impl Formulas {
-    /// 画之前告诉它一格多少像素。返回和以前是否不同。
-    pub fn set_cell(&self, cell: Option<(u16, u16)>) -> bool {
+    /// 每一帧画之前告诉它一格多少像素。返回和以前是否不同。
+    pub fn begin_frame(&self, cell: Option<(u16, u16)>) -> bool {
+        let last = self.frame.get();
+        self.frame.set(last + 1);
+        // 只丢上一帧没用到的：一篇文档里的公式再多，也不会每一帧都重新排版。
+        let mut known = self.known.borrow_mut();
+        if known.len() > MAX_KNOWN {
+            known.retain(|_, formula| formula.last_used >= last);
+        }
         self.cell.replace(cell) != cell
     }
 
@@ -145,14 +156,14 @@ impl Formulas {
             is_display,
         };
         let mut known = self.known.borrow_mut();
-        if known.len() >= MAX_KNOWN && !known.contains_key(&source) {
-            known.clear();
-        }
         let new = |source: &FormulaSource| Known {
             formula: Formula::new(source.clone()).map(Arc::new),
             can_draw: true,
+            last_used: 0,
         };
-        known.entry(source).or_insert_with_key(new).clone()
+        let known = known.entry(source).or_insert_with_key(new);
+        known.last_used = self.frame.get();
+        known.clone()
     }
 
     /// 自己占几行的公式，最多 `max_cols` 列宽。

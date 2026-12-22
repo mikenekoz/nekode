@@ -399,7 +399,7 @@ fn tables_leave_room_for_what_formulas_look_like() {
     assert_eq!(doc.render_line(3, &rope, 80).text, "long │ 2  ");
 
     // 换成很大的格子，公式画成图片，只占一两格。
-    doc.formulas.as_ref().unwrap().set_cell(Some((60, 120)));
+    doc.formulas.as_ref().unwrap().begin_frame(Some((60, 120)));
     doc.measure_again();
     let line = doc.render_line(2, &rope, 80);
     let columns: Vec<u32> = line
