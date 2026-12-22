@@ -46,6 +46,12 @@ impl SearchState {
         if self.query.is_empty() {
             return None;
         }
+        let matcher = self.matcher();
+        self.searching = matcher.is_ok();
+        matcher.map_err(|error| self.last_error = Some(error)).ok()
+    }
+
+    pub fn matcher(&self) -> Result<Matcher, String> {
         // 界面上没有这两个开关：固定按字面量搜索，不分大小写。
         let query = SearchQuery {
             pattern: self.query.clone(),
@@ -53,9 +59,7 @@ impl SearchState {
             is_regex: false,
             whole_word: false,
         };
-        let matcher = query.compile();
-        self.searching = matcher.is_ok();
-        matcher.map_err(|error| self.last_error = Some(error)).ok()
+        query.compile()
     }
 
     pub fn total_matches(&self) -> usize {

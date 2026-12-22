@@ -1,5 +1,5 @@
 use crate::core::Command;
-use crate::kernel::state::EditorTarget;
+use crate::kernel::state::{EditorTarget, FoundPlace};
 use crate::kernel::{Effect, FocusTarget, OverlayKind, SearchResultItem};
 use std::path::PathBuf;
 
@@ -141,7 +141,13 @@ impl super::Store {
         };
         let file = search.files.get(file_index)?;
         let found = file.matches.get(match_index)?;
-        Some((file.path.clone(), EditorTarget::ByteOffset(found.at.start)))
+        let place = FoundPlace {
+            matcher: search.matcher().ok()?,
+            found: found.clone(),
+            index: match_index,
+            count: file.matches.len(),
+        };
+        Some((file.path.clone(), EditorTarget::Found(Box::new(place))))
     }
 
     fn apply_selected_code_action(&mut self) -> DispatchResult {

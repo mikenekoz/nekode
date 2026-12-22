@@ -108,6 +108,7 @@ impl super::Store {
         let rope = tab.buffer.rope();
         let byte_offset = match target {
             EditorTarget::ByteOffset(offset) => offset,
+            EditorTarget::Found(place) => place.locate(&rope.to_string()),
             EditorTarget::Line { line, column } => {
                 // 文件可能已经比记下位置的时候短了。
                 let line = line.min(rope.len_lines() - 1);

@@ -3,7 +3,7 @@
 use super::walk::list_files;
 use crate::kernel::services::adapters::runtime::Reporter;
 use crate::kernel::services::ports::{FileMatches, FoundLine, GlobalSearchMessage};
-use crate::models::{Match, Matcher};
+use crate::models::Matcher;
 use std::path::Path;
 use std::thread;
 
@@ -15,9 +15,6 @@ const MAX_FILE_MATCHES: usize = 500;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// 每搜完这么多文件送一次结果。
 const BATCH_FILES: usize = 256;
-/// 匹配之前最多留多少字节，以及一行总共留多少。列表很窄，留多了就看不到匹配本身。
-const LEAD_BYTES: usize = 24;
-const LINE_BYTES: usize = 256;
 
 pub fn search_workspace(root: &Path, matcher: &Matcher, report: &Reporter<GlobalSearchMessage>) {
     let mut remaining = MAX_MATCHES;
@@ -78,33 +75,11 @@ fn search_file(path: &Path, matcher: &Matcher) -> Option<FileMatches> {
     }
     let text = String::from_utf8(content).ok()?;
     let matches = matcher.find(&text).take(MAX_FILE_MATCHES + 1);
-    let matches: Vec<FoundLine> = matches.map(|at| found_line(&text, at)).collect();
+    let matches: Vec<FoundLine> = matches.map(|at| FoundLine::new(&text, at)).collect();
     (!matches.is_empty()).then(|| FileMatches {
         path: path.to_path_buf(),
         matches,
     })
-}
-
-fn found_line(text: &str, at: Match) -> FoundLine {
-    let before = &text[at.start - at.col..at.start];
-    let text_start = at.start - before.trim_start().len();
-    let line_end = text[at.start..].find('\n');
-    let line_end = line_end.map_or(text.len(), |length| at.start + length);
-
-    let first_shown = text.ceil_char_boundary(at.start.saturating_sub(LEAD_BYTES));
-    let (cut_mark, start) = match first_shown > text_start {
-        true => ("…", first_shown),
-        false => ("", text_start),
-    };
-    let end = text.floor_char_boundary(line_end.min(start + LINE_BYTES));
-    let shown = text[start..end].trim_end_matches('\r');
-    let highlight_end = (at.end - start).min(shown.len());
-    let highlight_start = (at.start - start).min(highlight_end);
-    FoundLine {
-        at,
-        highlight: cut_mark.len() + highlight_start..cut_mark.len() + highlight_end,
-        text: format!("{cut_mark}{shown}"),
-    }
 }
 
 #[cfg(test)]

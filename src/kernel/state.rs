@@ -8,11 +8,13 @@ use crate::core::Command;
 use crate::kernel::completion::CompletionItem;
 use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{
-    DirEntryInfo, EditorConfig, LspClientKey, LspCodeAction, LspPosition, LspPositionEncoding,
-    LspServerCapabilities, LspServerKind,
+    DirEntryInfo, EditorConfig, FoundLine, LspClientKey, LspCodeAction, LspPosition,
+    LspPositionEncoding, LspServerCapabilities, LspServerKind,
 };
 use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
-use crate::models::{should_ignore, FileTree, FileTreeRow, LoadState, NodeId, NodeKind};
+use crate::models::{
+    should_ignore, FileTree, FileTreeRow, LoadState, Match, Matcher, NodeId, NodeKind,
+};
 
 use super::command_line::CommandLineState;
 use super::editor::{EditorState, EditorTabState, TabId};
@@ -112,9 +114,10 @@ impl OverlayState {
 }
 
 /// 跳转到文件里的哪个位置。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum EditorTarget {
     ByteOffset(usize),
+    Found(Box<FoundPlace>),
     /// 行列都从 0 数起。没有给列时去这一行的第一个非空白字符。
     Line {
         line: usize,
@@ -125,6 +128,33 @@ pub enum EditorTarget {
         line: u32,
         column: u32,
     },
+}
+
+/// 搜索时在磁盘上的文件里找到的一处。文件后来可能改过，跳过去之前要重新找。
+#[derive(Debug, Clone)]
+pub struct FoundPlace {
+    pub matcher: Matcher,
+    pub found: FoundLine,
+    /// 当时是这个文件里的第几处，一共几处。
+    pub index: usize,
+    pub count: usize,
+}
+
+impl FoundPlace {
+    /// 这一处现在在 `text` 的哪个字节。
+    pub fn locate(&self, text: &str) -> usize {
+        let now: Vec<Match> = self.matcher.find(text).collect();
+        let is_same = |at: &&Match| FoundLine::new(text, **at).text == self.found.text;
+        let distance = |at: &&Match| at.line.abs_diff(self.found.at.line);
+        // 一处不多一处不少，那就还是第几处；同一行在别处也有时，光看内容分不清。
+        let nth = now.get(self.index).filter(|_| now.len() == self.count);
+        let place = nth
+            .filter(is_same)
+            .or_else(|| now.iter().filter(is_same).min_by_key(distance))
+            .or(nth)
+            .or_else(|| now.iter().min_by_key(distance));
+        place.map_or(self.found.at.start, |at| at.start)
+    }
 }
 
 #[derive(Debug, Clone)]

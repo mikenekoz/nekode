@@ -1,7 +1,11 @@
 use crate::core::edit::Motion;
 use crate::core::Command;
-use crate::kernel::services::ports::{EditorConfig, LspCodeAction};
-use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, LocationItem, Store};
+use crate::kernel::services::ports::{
+    EditorConfig, FileMatches, FoundLine, GlobalSearchMessage, LspCodeAction,
+};
+use crate::kernel::{
+    Action, AppState, EditorAction, Effect, FocusTarget, LocationItem, OverlayKind, Store,
+};
 use crate::models::FileTree;
 use std::path::PathBuf;
 
@@ -110,6 +114,10 @@ fn a_list_closes_as_soon_as_something_else_has_the_focus() {
             column: 0,
         }],
     };
+    let opens = |list: &Action| match list {
+        Action::LspCodeActions { .. } => OverlayKind::CodeActions,
+        _ => OverlayKind::Locations,
+    };
     let leaving = [
         (
             actions,
@@ -129,6 +137,7 @@ fn a_list_closes_as_soon_as_something_else_has_the_focus() {
         (places, Command::FocusEditor, FocusTarget::Editor),
     ];
     for (list, command, focus) in leaving {
+        store.open_overlay(opens(&list));
         let _ = store.dispatch(list);
         assert!(store.state().ui.overlay.is_visible());
         let name = format!("{command:?}");
@@ -137,4 +146,62 @@ fn a_list_closes_as_soon_as_something_else_has_the_focus() {
         assert_eq!(store.state().ui.focus, focus, "{name}");
         run(&mut store, Command::Escape);
     }
+}
+
+#[test]
+fn a_late_answer_does_not_bring_a_closed_list_back() {
+    let mut store = store();
+    store.open_overlay(OverlayKind::Locations);
+    run(&mut store, Command::CloseOverlay);
+    let items = vec![LocationItem {
+        path: PathBuf::from("/ws/a.rs"),
+        line: 1,
+        column: 0,
+    }];
+    let _ = store.dispatch(Action::LspReferences { items });
+    assert!(!store.state().ui.overlay.is_visible());
+    assert_eq!(store.state().ui.focus, FocusTarget::Editor);
+    assert_eq!(store.state().locations.items().len(), 1);
+}
+
+#[test]
+fn a_search_result_is_found_again_after_edits() {
+    const TEXT: &str = "one\nfoo\nlet foo\nx\nfoo\n";
+    // 改成 `now` 之后打开第 `nth` 处，光标到哪一行。
+    let row_after = |now: &str, nth: usize| {
+        let mut store = store();
+        run(&mut store, Command::FocusSearch);
+        input(&mut store, "foo");
+        let matcher = store.state().search.matcher().unwrap();
+        let found = matcher.find(TEXT).map(|at| FoundLine::new(TEXT, at));
+        let files = vec![FileMatches {
+            path: PathBuf::from("/ws/a.txt"),
+            matches: found.collect(),
+        }];
+        let message = GlobalSearchMessage::Found {
+            files,
+            files_searched: 1,
+        };
+        let _ = store.dispatch(Action::SearchMessage(message));
+        for _ in 0..=nth {
+            run(&mut store, Command::SearchResultsMoveDown);
+        }
+        run(&mut store, Command::SearchResultsOpenSelected);
+        // 文件读好了才知道在哪里。
+        let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+            pane: 0,
+            path: PathBuf::from("/ws/a.txt"),
+            content: now.to_string(),
+        }));
+        store.state().active_tab().unwrap().buffer.cursor().0
+    };
+    assert_eq!([0, 1, 2].map(|nth| row_after(TEXT, nth)), [1, 2, 4]);
+    let pushed = format!("a\nb\n{TEXT}");
+    assert_eq!([0, 1, 2].map(|nth| row_after(&pushed, nth)), [3, 4, 6]);
+    // 多了一处：按那一行的内容找，一样的就取近的。
+    let more = "foo()\none\nfoo\nlet foo\nx\nfoo\n";
+    assert_eq!([0, 1, 2].map(|nth| row_after(more, nth)), [2, 3, 5]);
+    // 那一行没了，就去最近的；一处都没有了，也别出错。
+    assert_eq!(row_after("one\nx\nfoo", 1), 2);
+    row_after("", 2);
 }

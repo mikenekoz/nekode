@@ -2200,6 +2200,7 @@ fn references_overlay_shows_code_around_the_selected_location() {
     let (dir, mut workbench) = workbench_with_rust_file("fn main() {}\n");
     let other = dir.path().join("other.rs");
     std::fs::write(&other, "// top\nfn target() { body(); }\n").unwrap();
+    workbench.run_command(Command::LspReferences);
     workbench.dispatch_kernel(KernelAction::LspReferences {
         items: vec![LocationItem {
             path: other,

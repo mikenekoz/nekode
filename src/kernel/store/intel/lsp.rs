@@ -8,7 +8,7 @@ use crate::kernel::services::ports::{
     LspServerKind, LspSignatureHelpPayload, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
 use crate::kernel::state::{EditorTarget, HoverPopupState, HoverSection};
-use crate::kernel::{Action, EditorAction, Effect, OverlayKind};
+use crate::kernel::{Action, EditorAction, Effect};
 use ropey::Rope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -562,19 +562,14 @@ impl super::super::Store {
             Action::LspDefinition { path, line, column } => {
                 self.jump_to(path, Some(EditorTarget::Lsp { line, column }))
             }
+            // 列表是提问时打开的。等答复时用户可能已经关掉它，不要再弹出来。
             Action::LspReferences { mut items } => {
                 items.sort();
                 items.dedup();
-                let mut changed = self.state.locations.set_items(items);
-                changed |= self.open_overlay(OverlayKind::Locations);
-
-                DispatchResult::changed(changed)
+                DispatchResult::changed(self.state.locations.set_items(items))
             }
             Action::LspCodeActions { items } => {
-                let mut changed = self.state.code_actions.set_items(items);
-                changed |= self.open_overlay(OverlayKind::CodeActions);
-
-                DispatchResult::changed(changed)
+                DispatchResult::changed(self.state.code_actions.set_items(items))
             }
             Action::LspWorkspaceSymbols { items } => {
                 // 等答复的时候又去看别的列表了，就不要了。
@@ -588,10 +583,7 @@ impl super::super::Store {
                 DispatchResult::changed(false)
             }
             Action::LspSymbols { items } => {
-                let mut changed = self.state.symbols.set_items(items);
-                changed |= self.open_overlay(OverlayKind::Symbols);
-
-                DispatchResult::changed(changed)
+                DispatchResult::changed(self.state.symbols.set_items(items))
             }
             Action::LspServerCapabilities {
                 server,
