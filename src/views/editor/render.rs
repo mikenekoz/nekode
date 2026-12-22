@@ -1,7 +1,7 @@
 use crate::core::grapheme::graphemes;
 use crate::core::text_window::{self, cells, column_of};
 use crate::kernel::editor::{
-    clamp_and_follow, cursor_column, EditorPaneState, EditorTabState, HighlightSpan,
+    clamp_and_follow, cursor_column, EditorPaneState, EditorTabState, HighlightSpan, OutlineItem,
     SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::services::ports::EditorConfig;
@@ -22,6 +22,7 @@ use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScroll
 use super::search_bar_layout::{
     search_bar_match_info, search_bar_nav_origin, windowed_search_text, SEARCH_NAV_BUTTONS_WIDTH,
 };
+use super::sticky::ScreenLines;
 
 // U+250A "BOX DRAWINGS LIGHT QUADRUPLE DASH VERTICAL" keeps guides subtle.
 const INDENT_GUIDE_SYMBOL: &str = "\u{250A}";
@@ -37,9 +38,11 @@ pub struct TransientRowHighlight {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EditorPaneRenderOptions {
+pub struct EditorPaneRenderOptions<'a> {
     pub show_vertical_scrollbar: bool,
     pub transient_row_highlight: Option<TransientRowHighlight>,
+    /// 用来把滚过去的函数头固定在顶部；空的就不固定。
+    pub outline: &'a [OutlineItem],
 }
 
 /// 正文、滚动条和搜索栏。标签栏由 `TabRow::paint` 画。
@@ -49,7 +52,7 @@ pub fn paint_editor_pane(
     pane: &EditorPaneState,
     config: &EditorConfig,
     theme: &Theme,
-    options: EditorPaneRenderOptions,
+    options: EditorPaneRenderOptions<'_>,
     markdown: Option<&MarkdownDocument>,
 ) {
     if layout.area.is_empty() {
@@ -264,7 +267,7 @@ fn paint_editor_body(
     pane: &EditorPaneState,
     config: &EditorConfig,
     theme: &Theme,
-    options: EditorPaneRenderOptions,
+    options: EditorPaneRenderOptions<'_>,
     markdown: Option<&MarkdownDocument>,
 ) {
     if layout.editor_area.is_empty() {
@@ -289,7 +292,8 @@ fn paint_editor_body(
         )
     });
     let height = layout.editor_area.h as usize;
-    let visible_lines = tab.visible_lines_in_viewport(line_offset, height.max(1));
+    let screen = ScreenLines::new(tab, options.outline, line_offset, height);
+    let visible_lines = screen.lines;
 
     let diagnostics = LineDiagnostics::collect(tab, &visible_lines);
 
@@ -331,6 +335,15 @@ fn paint_editor_body(
             tabstop: tab.active_tabstop(),
         },
     );
+
+    // 固定住的函数头换个底色，和下面滚动的正文分开。
+    let header = Rect::new(
+        layout.editor_area.x,
+        layout.editor_area.y,
+        layout.content_area.right() - layout.editor_area.x,
+        screen.sticky as u16,
+    );
+    painter.style_rect(header, Style::default().bg(theme.sticky_header_bg()));
 
     if let Some(metrics) = scrollbar_metrics.flatten() {
         paint_vertical_scrollbar(painter, &metrics, theme);

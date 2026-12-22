@@ -10,7 +10,9 @@ use crate::ui::core::style::{Color, Mod};
 use crate::ui::core::theme::Theme;
 use std::path::PathBuf;
 
-fn default_render_options(show_vertical_scrollbar: bool) -> crate::views::EditorPaneRenderOptions {
+fn default_render_options(
+    show_vertical_scrollbar: bool,
+) -> crate::views::EditorPaneRenderOptions<'static> {
     crate::views::EditorPaneRenderOptions {
         show_vertical_scrollbar,
         ..Default::default()

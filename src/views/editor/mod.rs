@@ -7,6 +7,7 @@ mod layout;
 mod minimap;
 mod render;
 mod search_bar_layout;
+mod sticky;
 mod tab_row;
 
 pub use hit_test::{
@@ -24,4 +25,5 @@ pub use minimap::{
 pub use render::{
     cursor_position_editor, paint_editor_pane, EditorPaneRenderOptions, TransientRowHighlight,
 };
+pub use sticky::ScreenLines;
 pub use tab_row::{TabRow, TabRowHit, TabSlot};

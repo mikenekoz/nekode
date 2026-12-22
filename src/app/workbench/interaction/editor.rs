@@ -19,7 +19,7 @@ use crate::views::markdown::MarkdownDocument;
 use crate::views::{
     compute_editor_pane_layout, hit_test_editor_mouse, hit_test_editor_mouse_drag,
     hit_test_editor_vertical_scrollbar, hit_test_search_bar, vertical_scrollbar_metrics,
-    EditorPaneLayout, EditorVerticalScrollbarHitResult, SearchBarHitResult, TabRowHit,
+    EditorPaneLayout, EditorVerticalScrollbarHitResult, ScreenLines, SearchBarHitResult, TabRowHit,
     VerticalScrollbarMetrics,
 };
 use std::time::Instant;
@@ -93,12 +93,22 @@ impl Workbench {
         Some((pane, index))
     }
 
+    fn screen_lines(&self) -> Option<ScreenLines> {
+        let tab = self.active_editor_tab()?;
+        let view = &tab.viewport;
+        let outline = self.sticky_outline();
+        Some(ScreenLines::new(
+            tab,
+            outline,
+            view.line_offset,
+            view.height,
+        ))
+    }
+
     /// 内容区第 `y` 行、第 `x` 列显示的是源码的哪个位置。
     fn source_pos(&self, x: u16, y: u16) -> Option<(usize, usize)> {
         let tab = self.active_editor_tab()?;
-        let viewport = &tab.viewport;
-        let visible = tab.visible_lines_in_viewport(viewport.line_offset, viewport.height.max(1));
-        let row = *visible.get(y as usize)?;
+        let row = *self.screen_lines()?.lines.get(y as usize)?;
         let tab_size = self.store.state().editor.config.tab_size;
         let col = coord::resolve_source_col(tab, self.active_markdown(), row, x, tab_size)?;
         Some((row, col))
@@ -243,7 +253,9 @@ impl Workbench {
                 self.scroll_editor_to(target.min(last));
             }
         }
-        if let Some((row, mut col)) = self.source_pos(hit.x, hit.y) {
+        // 固定住的函数头盖着正文，不能选到它那里去。
+        let sticky = self.screen_lines().map_or(0, |screen| screen.sticky);
+        if let Some((row, mut col)) = self.source_pos(hit.x, hit.y.max(sticky as u16)) {
             if hit.past_right {
                 let tab = self.active_editor_tab();
                 col = tab.map_or(col, |tab| tab.buffer.line_grapheme_len(row));

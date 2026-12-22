@@ -56,6 +56,15 @@ impl Theme {
         }
     }
 
+    /// 固定在顶部的函数头的底色。
+    pub fn sticky_header_bg(&self) -> Color {
+        if self.is_layered() {
+            self.tab_bar_bg
+        } else {
+            self.palette_selected_bg
+        }
+    }
+
     /// 小地图上标出当前可见范围的底色。
     pub fn minimap_slider_bg(&self) -> Color {
         if self.is_layered() {

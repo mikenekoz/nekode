@@ -245,6 +245,7 @@ zcode
   * **图片**：打开 PNG、JPEG、GIF、WebP、BMP、ICO 时用查看器显示，`←` / `→` 切换同目录的图片，`Esc` 关闭；快速打开里选中图片也有预览。Ghostty 和 kitty 里显示原图，其他终端用色块近似。
   * **标签栏**：`●` 表示有未保存的修改，文件名变红表示有错误；同名文件会带上所在的目录，例如 `mod.rs store` 和 `mod.rs editor`。
   * **面包屑**：标签栏下方显示文件路径，以及光标所在的类型和函数，光标滚出屏幕后改为眼前的代码；窗口很矮时自动隐藏。
+  * **固定函数头**：滚进很长的函数里时，它的第一行留在顶部（最多三层，比如 `impl` 和 `fn`），点一下跳回去。
   * **行内诊断**：出错的代码画波浪线，行尾显示消息，行号随严重程度变色，文件列表标出有问题的文件和目录。鼠标悬停或按 `F2` 看全文。终端不支持波浪线时改用普通下划线。
   * **状态栏**：语言、语言服务器状态与索引进度、错误和警告数、缩进方式、光标位置。文件用空格缩进时会提示，因为 zcode 插入的是 Tab。
   * **出错提示**：保存失败、文件打不开、设置文件格式有误、命令不存在时，状态栏会说明原因。
@@ -282,6 +283,7 @@ zcode
     "tab_size": 4,
     "show_line_numbers": true,
     "breadcrumbs": true,
+    "sticky_header": true,
     "minimap": true,
     "auto_indent": true,
     "show_indent_guides": true,
@@ -295,6 +297,7 @@ zcode
 | `tab_size` | `4` | Tab 字符的显示宽度（缩进本身始终使用硬 Tab） |
 | `show_line_numbers` | `true` | 是否显示行号 |
 | `breadcrumbs` | `true` | 是否在标签栏下方显示文件路径和光标所在的函数 |
+| `sticky_header` | `true` | 滚进很长的函数里时，是否把它的第一行固定在顶部 |
 | `minimap` | `true` | 是否在右侧显示小地图；也可以在命令行用 `View: Toggle Minimap` 临时切换 |
 | `auto_indent` | `true` | 换行时是否自动缩进 |
 | `show_indent_guides` | `true` | 是否显示缩进引导线（也兼容 `showIndentGuides` 写法） |

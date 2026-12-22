@@ -2399,3 +2399,29 @@ fn outline_and_breadcrumbs_follow_what_is_on_screen() {
     let tab = app.workbench.active_editor_tab().unwrap();
     assert_eq!(tab.line_in_view(), tab.buffer.cursor().0);
 }
+
+#[test]
+fn the_function_header_stays_on_top_and_jumps_on_click() {
+    let body = "    work();\n".repeat(60);
+    let (_dir, mut workbench) = workbench_with_rust_file(&format!("fn long() {{\n{body}}}\n"));
+    render_once(&mut workbench, 100, 30);
+    let lines = 20;
+    let scroll = |delta_lines| EditorAction::Scroll {
+        pane: 0,
+        delta_lines,
+    };
+    workbench.dispatch_editor(scroll(lines));
+    let rows = screen(&mut workbench, 100, 30);
+    let (x, y) = find_on_screen(&rows, "fn long() {").expect("header is pinned");
+    assert!(rows[y as usize].contains(" 1"), "with its own line number");
+    assert!(
+        rows[y as usize + 1].contains("22 "),
+        "{}",
+        rows[y as usize + 1]
+    );
+
+    click(&mut workbench, (x + 3, y));
+    let tab = workbench.active_editor_tab().unwrap();
+    assert_eq!(tab.buffer.cursor(), (0, 3));
+    assert_eq!(tab.viewport.line_offset, 0);
+}

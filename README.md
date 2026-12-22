@@ -245,6 +245,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * **Pictures**: PNG, JPEG, GIF, WebP, BMP, and ICO files open in a viewer. `←` / `→` moves through the pictures in the same folder and `Esc` closes it. Quick open previews them too. Ghostty and kitty show the real picture; other terminals approximate it with colored blocks.
   * **Tab bar**: `●` marks unsaved changes and a red name marks errors. Files with the same name also show their folder, such as `mod.rs store` and `mod.rs editor`.
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor, or around the code on screen once the cursor has scrolled out of view. It hides itself in very short windows.
+  * **Sticky function header**: Scroll into a long function and its first line stays at the top (up to three levels, such as `impl` and `fn`). Click it to jump back there.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
   * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.
@@ -282,6 +283,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
     "tab_size": 4,
     "show_line_numbers": true,
     "breadcrumbs": true,
+    "sticky_header": true,
     "minimap": true,
     "auto_indent": true,
     "show_indent_guides": true,
@@ -295,6 +297,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
 | `tab_size` | `4` | Display width of a tab character (indentation always uses hard tabs) |
 | `show_line_numbers` | `true` | Show line numbers |
 | `breadcrumbs` | `true` | Show the file path and the function around the cursor below the tabs |
+| `sticky_header` | `true` | Keep the first line of the enclosing function at the top after it scrolls away |
 | `minimap` | `true` | Show the minimap on the right; `View: Toggle Minimap` in the command line toggles it for the session |
 | `auto_indent` | `true` | Auto-indent on newline |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |

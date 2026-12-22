@@ -1,5 +1,5 @@
 use super::super::Workbench;
-use crate::kernel::editor::EditorPaneState;
+use crate::kernel::editor::{EditorPaneState, OutlineItem};
 use crate::kernel::FocusTarget;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect as UiRect;
@@ -24,6 +24,14 @@ impl Workbench {
         let is_visible = tab.id == highlight.tab_id
             && highlight.started_at.elapsed() < super::super::DEFINITION_JUMP_HIGHLIGHT_DURATION;
         is_visible.then_some(TransientRowHighlight { row: highlight.row })
+    }
+
+    /// 从哪些声明里挑固定在顶部的函数头；关掉了就是空的。
+    pub(in super::super) fn sticky_outline(&self) -> &[OutlineItem] {
+        match self.store.state().editor.config.sticky_header {
+            true => self.outline.items(),
+            false => &[],
+        }
     }
 
     /// 编辑区：标签栏、面包屑、正文、滚动条。
@@ -60,6 +68,7 @@ impl Workbench {
             EditorPaneRenderOptions {
                 show_vertical_scrollbar: self.show_editor_vertical_scrollbar(&layout),
                 transient_row_highlight: self.definition_jump_row(),
+                outline: self.sticky_outline(),
             },
             self.active_markdown(),
         );
