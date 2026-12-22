@@ -1,17 +1,20 @@
+use super::answers::action_for;
+use super::process::Outbox;
+use super::requests::LspRequestKind;
 use super::*;
 use crate::kernel::services::ports::{
-    LspHoverBlock, LspMarkup, LspParameterLabel, LspSignatureHelpPayload, LspSignatureInfo,
+    LspCommand, LspHoverBlock, LspInsertTextFormat, LspMarkup, LspParameterLabel, LspPosition,
+    LspRange, LspSignatureHelpPayload, LspSignatureInfo,
 };
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::HoverSection;
-use crate::kernel::Action;
 #[cfg(unix)]
 use crate::test_support::{write_executable, TestEnv};
+use convert::{definition_target, hover_blocks, resolved_completion};
 use lsp_server::Message;
-#[cfg(unix)]
-use std::collections::VecDeque;
-use std::sync::mpsc::TryRecvError;
-use std::sync::Arc;
+use serde_json::json;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
 /// 找语言服务器用的临时工作区。查找范围全部限制在其中，不受本机装了什么影响。
 #[cfg(unix)]
@@ -49,202 +52,418 @@ impl LaunchFixture {
         launch_plan(self.dir.path(), &LspClientKey { server, root })
     }
 
-    /// `main.go` 实际会用的命令、参数和初始化选项。
-    fn go_command(
-        &self,
-        configure: impl FnOnce(LspService) -> LspService,
-    ) -> (String, Vec<String>, Option<serde_json::Value>) {
+    fn service(&self, launch: LspLaunchSettings) -> (LspService, KernelServiceHost) {
         let host = KernelServiceHost::new(None);
-        let service = LspService::new(self.dir.path().to_path_buf(), host.context());
-        let service = configure(service);
-        let key = service
-            .roots
-            .client_key(self.dir.path(), &self.path("main.go"));
-        let command = service.resolve_server_command(&key.unwrap());
-        command.unwrap()
+        let service = LspService::new(self.dir.path().to_path_buf(), launch, host.context());
+        (service, host)
+    }
+
+    /// 打开 `main.go` 时实际会用的命令。
+    fn go_command(&self, launch: LspLaunchSettings) -> LaunchCommand {
+        let (service, _host) = self.service(launch);
+        let root = self.dir.path().to_path_buf();
+        let server = LspServerKind::Gopls;
+        let command = service.launch_command(&LspClientKey { server, root });
+        command.expect("gopls is installed")
     }
 }
 
+fn client() -> LspClient {
+    let key = LspClientKey {
+        server: LspServerKind::RustAnalyzer,
+        root: PathBuf::from("."),
+    };
+    let ctx = KernelServiceHost::new(None).context();
+    LspClient::new(key, LaunchCommand::default(), ctx)
+}
+
+const FILE: &str = "/tmp/a.rs";
+
+/// 已经连上、打开了 `FILE` 的客户端，和它发出去的消息。
 #[cfg(unix)]
-fn ready_lsp_client_for_request_tests(
-    server: LspServerKind,
-) -> (LspClient, std::sync::mpsc::Receiver<Message>) {
-    let host = KernelServiceHost::new(None);
-    let mut client = LspClient::new(PathBuf::from("."), server, host.context());
-
-    let (tx, rx) = std::sync::mpsc::channel::<Message>();
-    let pending = Arc::new(std::sync::Mutex::new(super::wire::LspPending {
-        state: super::wire::InitState::Ready,
-        queue: VecDeque::new(),
-    }));
-    let child = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg("sleep 30")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn stub child process");
-    client.process = Some(super::wire::LspProcess {
-        tx,
-        pending,
-        child: Arc::new(std::sync::Mutex::new(child)),
+fn connected_client() -> (LspClient, Receiver<Message>) {
+    let (tx, rx) = channel();
+    let mut outbox = Outbox::new(tx);
+    outbox.finish_handshake();
+    rx.try_recv().expect("initialized");
+    let child = std::process::Command::new("/bin/sleep").arg("30").spawn();
+    let mut client = client();
+    client.process = Some(LspProcess {
+        outbox: Arc::new(Mutex::new(outbox)),
+        child: child.expect("spawn a process"),
     });
-
+    client.doc_versions.insert(PathBuf::from(FILE), 1);
     (client, rx)
 }
 
-#[test]
-fn lsp_restart_backoff_blocks_ensure_started() {
-    let host = KernelServiceHost::new(None);
-    let mut client = LspClient::new(
-        PathBuf::from("."),
-        LspServerKind::RustAnalyzer,
-        host.context(),
-    );
-
-    client.schedule_restart_backoff();
-    assert_eq!(client.restart_attempts, 1);
-    assert!(client.restart_backoff_until.is_some());
-    assert!(!client.ensure_started());
-    assert!(client.restart_backoff_until.is_some());
+/// 发出去的消息：请求写成“编号 方法”，撤销写成“cancel 编号”。
+fn sent(rx: &Receiver<Message>) -> Vec<String> {
+    let messages = rx.try_iter().map(|msg| match msg {
+        Message::Request(request) => format!("{} {}", request.id, request.method),
+        Message::Notification(notification) if notification.method == "$/cancelRequest" => {
+            format!("cancel {}", notification.params["id"])
+        }
+        Message::Notification(notification) => notification.method,
+        Message::Response(response) => format!("answer {}", response.id),
+    });
+    messages.collect()
 }
 
 #[test]
-fn lsp_restart_backoff_is_capped() {
-    let host = KernelServiceHost::new(None);
-    let mut client = LspClient::new(
-        PathBuf::from("."),
-        LspServerKind::RustAnalyzer,
-        host.context(),
-    );
+fn a_failed_server_is_not_restarted_right_away() {
+    let mut client = client();
+    client.schedule_restart_backoff();
+    assert!(!client.ensure_started());
+    assert!(client.process.is_none());
 
     for _ in 0..16 {
         client.schedule_restart_backoff();
     }
-
-    let until = client.restart_backoff_until.expect("backoff set");
+    let until = client.restart_backoff_until.unwrap();
     let delay = until.saturating_duration_since(Instant::now());
-    assert!(delay <= Duration::from_secs(5));
+    assert!(delay > Duration::from_secs(4) && delay <= Duration::from_secs(5));
 }
 
 #[test]
-fn language_id_for_path_matches_expected() {
-    let cases = [
-        ("a.rs", "rust"),
-        ("a.go", "go"),
-        ("a.py", "python"),
-        ("a.pyi", "python"),
-        ("a.js", "javascript"),
-        ("a.jsx", "javascriptreact"),
-        ("a.ts", "typescript"),
-        ("a.tsx", "typescriptreact"),
-        ("a.c", "c"),
-        ("a.cpp", "cpp"),
-        ("a.h", "cpp"),
-        ("a.java", "java"),
-        ("a.txt", "plaintext"),
-    ];
+fn messages_wait_for_the_handshake_and_keep_their_order() {
+    let notification = |method: &str| {
+        let method = method.to_string();
+        Message::Notification(lsp_server::Notification::new(method, ()))
+    };
+    let (tx, rx) = channel();
+    let mut outbox = Outbox::new(tx);
+    outbox.send_now(notification("handshake"));
+    outbox.send(notification("open"));
+    outbox.send(notification("change"));
+    assert_eq!(sent(&rx), ["handshake"]);
 
-    for (path, expected) in cases {
-        assert_eq!(
-            super::convert::language_id_for_path(std::path::Path::new(path)),
-            expected
-        );
+    outbox.finish_handshake();
+    outbox.send(notification("save"));
+    assert_eq!(sent(&rx), ["initialized", "open", "change", "save"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn only_the_latest_request_of_a_kind_is_waited_for() {
+    let (mut client, rx) = connected_client();
+    let path = Path::new(FILE);
+    let at = LspPosition {
+        line: 3,
+        character: 5,
+    };
+
+    client.request_references(path, at);
+    client.request_folding_range(path, 1);
+    client.request_references(path, at);
+    assert_eq!(
+        sent(&rx),
+        [
+            "1 textDocument/references",
+            "2 textDocument/foldingRange",
+            "cancel 1",
+            "3 textDocument/references",
+        ]
+    );
+    let answer = |id: i32| lock(&client.in_flight).remove(&id.into());
+    assert!(answer(1).is_none());
+    assert!(matches!(answer(3), Some(LspRequestKind::References)));
+    assert!(answer(3).is_none());
+
+    // 命令有副作用，不能互相顶替。
+    let command = |command: &str| LspCommand {
+        command: command.to_string(),
+        arguments: Vec::new(),
+    };
+    client.execute_command(command("a"));
+    client.execute_command(command("b"));
+    let execute = "workspace/executeCommand";
+    assert_eq!(sent(&rx), [format!("4 {execute}"), format!("5 {execute}")]);
+
+    // 服务器还不知道的文档，问了也没有用。
+    client.request_references(Path::new("/tmp/other.rs"), at);
+    assert_eq!(sent(&rx), [""; 0]);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
+    let (mut client, rx) = connected_client();
+    let path = Path::new(FILE);
+    let at = LspPosition {
+        line: 3,
+        character: 5,
+    };
+
+    client.request_hover(path, at, Some(400));
+    assert_eq!(
+        sent(&rx),
+        [
+            "1 textDocument/hover",
+            "2 textDocument/implementation",
+            "3 textDocument/definition",
+        ]
+    );
+    client.request_hover(path, at, None);
+    assert_eq!(
+        sent(&rx),
+        ["cancel 1", "cancel 2", "cancel 3", "4 textDocument/hover"]
+    );
+    client.cancel_hover();
+    assert_eq!(sent(&rx), ["cancel 4"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn changes_are_incremental_only_right_after_the_known_version() {
+    let (mut client, rx) = connected_client();
+    let path = Path::new(FILE);
+    let at = LspPosition {
+        line: 0,
+        character: 0,
+    };
+    let change = LspTextChange {
+        range: Some(LspRange { start: at, end: at }),
+        text: "a".to_string(),
+    };
+    let mut content = |version, change| {
+        client.sync_document(path, version, change, || "full".to_string());
+        rx.try_iter().next().map(|msg| match msg {
+            Message::Notification(msg) => msg.params["contentChanges"][0]["text"].clone(),
+            other => panic!("unexpected {other:?}"),
+        })
+    };
+    assert_eq!(content(1, Some(change.clone())), None);
+    assert_eq!(content(2, Some(change.clone())), Some(json!("a")));
+    assert_eq!(content(4, Some(change)), Some(json!("full")));
+    assert_eq!(content(5, None), Some(json!("full")));
+}
+
+#[test]
+fn an_empty_answer_clears_lists_but_does_not_act() {
+    use LspRequestKind as Kind;
+    let null = || serde_json::Value::Null;
+    assert!(matches!(
+        action_for(Kind::References, null()),
+        Some(Action::LspReferences { items }) if items.is_empty()
+    ));
+    assert!(matches!(
+        action_for(Kind::Completion, null()),
+        Some(Action::LspCompletion { items, is_incomplete: false }) if items.is_empty()
+    ));
+    assert!(matches!(
+        action_for(Kind::Hover { session: 7 }, null()),
+        Some(Action::LspHover { session: 7, blocks, .. }) if blocks.is_empty()
+    ));
+    let path = PathBuf::from(FILE);
+    let nothing_to_do = [
+        Kind::Definition,
+        Kind::Rename,
+        Kind::Format { path },
+        Kind::CompletionResolve { item_id: 1 },
+        Kind::ExecuteCommand,
+    ];
+    for kind in nothing_to_do {
+        assert!(action_for(kind.clone(), null()).is_none(), "{kind:?}");
     }
 }
 
 #[test]
 fn hover_and_signature_help_are_converted() {
-    let hover = lsp_types::Hover {
-        contents: lsp_types::HoverContents::Array(vec![
-            lsp_types::MarkedString::String("signature".to_string()),
-            lsp_types::MarkedString::LanguageString(lsp_types::LanguageString {
-                language: "rust".to_string(),
-                value: "fn demo()".to_string(),
-            }),
-        ]),
-        range: None,
+    let hover = json!([
+        "signature",
+        { "language": "rust", "value": "fn demo()" },
+        { "language": "", "value": "plain" },
+    ]);
+    let hover = json!({ "contents": hover });
+    let code = |language: Option<&str>, code: &str| LspHoverBlock::Code {
+        language: language.map(str::to_string),
+        code: code.to_string(),
     };
     let expected = [
         LspHoverBlock::Markdown("signature".to_string()),
-        LspHoverBlock::Code {
-            language: Some("rust".to_string()),
-            code: "fn demo()".to_string(),
-        },
+        code(Some("rust"), "fn demo()"),
+        code(None, "plain"),
     ];
-    assert_eq!(convert::hover_blocks(&hover), expected);
+    assert_eq!(
+        hover_blocks(serde_json::from_value(hover).unwrap()),
+        expected
+    );
 
-    let help = lsp_types::SignatureHelp {
-        signatures: vec![lsp_types::SignatureInformation {
-            label: "demo(arg: i32)".to_string(),
-            documentation: Some(lsp_types::Documentation::String("docs".to_string())),
-            parameters: Some(vec![lsp_types::ParameterInformation {
-                label: lsp_types::ParameterLabel::LabelOffsets([5, 8]),
-                documentation: None,
-            }]),
-            active_parameter: None,
+    let help = json!({
+        "signatures": [{
+            "label": "demo(arg: i32)",
+            "documentation": "docs",
+            "parameters": [{ "label": [5, 8] }, { "label": "arg" }],
         }],
-        active_signature: Some(0),
-        active_parameter: Some(0),
-    };
+        "activeSignature": 0,
+        "activeParameter": 1,
+    });
     let expected = LspSignatureHelpPayload {
         signatures: vec![LspSignatureInfo {
             label: "demo(arg: i32)".to_string(),
             documentation: Some(LspMarkup::PlainText("docs".to_string())),
-            parameters: vec![LspParameterLabel::Offsets { start: 5, end: 8 }],
+            parameters: vec![
+                LspParameterLabel::Offsets { start: 5, end: 8 },
+                LspParameterLabel::Simple("arg".to_string()),
+            ],
         }],
         active_signature: Some(0),
-        active_parameter: Some(0),
+        active_parameter: Some(1),
     };
-    assert_eq!(convert::signature_help_payload(&help), Some(expected));
+    let help = serde_json::from_value(help).unwrap();
+    assert_eq!(convert::signature_help_payload(help), expected);
 }
 
 #[test]
-fn client_capabilities_enable_definition_link_support() {
-    let caps = super::convert::client_capabilities();
-    let text_document = caps.text_document.expect("textDocument capabilities");
-    let definition = text_document.definition.expect("definition capability");
-    assert_eq!(definition.link_support, Some(true));
-    let implementation = text_document
-        .implementation
-        .expect("implementation capability");
-    assert_eq!(implementation.link_support, Some(true));
+fn symbols_are_flattened_with_their_level_and_kind() {
+    let range = |line: u32| {
+        json!({
+            "start": { "line": line, "character": 2 },
+            "end": { "line": line, "character": 9 },
+        })
+    };
+    let symbol = |name: &str, kind: u32, line: u32, children: Vec<serde_json::Value>| {
+        json!({
+            "name": name,
+            "kind": kind,
+            "range": range(line),
+            "selectionRange": range(line),
+            "children": children,
+        })
+    };
+    let field = symbol("field", 8, 2, vec![]);
+    let nested = json!([
+        symbol("Type", 23, 1, vec![field]),
+        symbol("run", 12, 5, vec![])
+    ]);
+    let summary = |result| {
+        let kind = LspRequestKind::DocumentSymbols { path: FILE.into() };
+        let Some(Action::LspSymbols { items }) = action_for(kind, result) else {
+            panic!("expected symbols");
+        };
+        assert!(items.iter().all(|item| item.path == Path::new(FILE)));
+        let items = items.into_iter();
+        items
+            .map(|item| (item.name, item.kind, item.level, item.line, item.column))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        summary(nested),
+        [
+            ("Type".to_string(), 23, 0, 1, 2),
+            ("field".to_string(), 8, 1, 2, 2),
+            ("run".to_string(), 12, 0, 5, 2),
+        ]
+    );
+
+    let location = json!({ "uri": format!("file://{FILE}"), "range": range(4) });
+    let flat = json!([{ "name": "run", "kind": 12, "location": location }]);
+    assert_eq!(summary(flat), [("run".to_string(), 12, 0, 4, 2)]);
 }
 
 #[test]
-fn documentation_text_preserves_markup_content_payload() {
-    let doc = lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
-        kind: lsp_types::MarkupKind::Markdown,
-        value: "**bold**\n\n`code`".to_string(),
+fn a_completion_item_survives_the_round_trip_to_the_server() {
+    let range = json!({
+        "start": { "line": 1, "character": 2 },
+        "end": { "line": 1, "character": 4 },
     });
+    let item = json!({
+        "label": "push",
+        "kind": 2,
+        "insertTextFormat": 2,
+        "textEdit": { "range": range, "newText": "push($0)" },
+        "sortText": "0001",
+        "data": { "id": 9 },
+    });
+    let list = json!({ "isIncomplete": true, "items": [item, { "label": " " }] });
+    let Some(Action::LspCompletion {
+        items,
+        is_incomplete: true,
+    }) = action_for(LspRequestKind::Completion, list)
+    else {
+        panic!("expected an incomplete list");
+    };
+    let [item] = &items[..] else {
+        panic!("blank items are dropped: {items:?}");
+    };
+    assert_eq!(
+        (item.kind, item.insert_text.as_str()),
+        (Some(2), "push($0)")
+    );
+    assert_eq!(item.insert_text_format, LspInsertTextFormat::Snippet);
 
-    let text = super::convert::documentation_text(&doc).expect("documentation");
-    assert_eq!(text, "**bold**\n\n`code`");
+    let sent = serde_json::to_value(convert::completion_item_to_lsp(item)).unwrap();
+    assert_eq!(sent["kind"], 2);
+    assert_eq!(sent["data"], json!({ "id": 9 }));
+    assert_eq!(sent["textEdit"]["range"], range);
 }
 
 #[test]
-fn definition_preview_target_uses_location_link_target_range() {
-    let uri = lsp_types::Url::parse("file:///tmp/demo.rs").expect("uri");
-    let response = lsp_types::GotoDefinitionResponse::Link(vec![lsp_types::LocationLink {
-        origin_selection_range: None,
-        target_uri: uri,
-        target_range: lsp_types::Range::new(
-            lsp_types::Position::new(10, 0),
-            lsp_types::Position::new(14, 1),
-        ),
-        target_selection_range: lsp_types::Range::new(
-            lsp_types::Position::new(10, 7),
-            lsp_types::Position::new(10, 13),
-        ),
-    }]);
+fn a_resolved_completion_reports_only_what_the_server_sent() {
+    let resolve = |item| resolved_completion(serde_json::from_value(item).unwrap());
+    let docs = json!({ "kind": "markdown", "value": "**bold**\n\n`code`\n" });
+    let resolved = resolve(json!({ "label": "push", "documentation": docs }));
+    assert_eq!(
+        resolved.documentation.as_deref(),
+        Some("**bold**\n\n`code`")
+    );
+    assert_eq!((resolved.detail, resolved.insert_text), (None, None));
+    assert_eq!(resolved.insert_text_format, None);
 
-    let target = super::convert::definition_preview_target(response).expect("target");
-    assert_eq!(target.anchor_line, 10);
-    assert_eq!(target.anchor_column, 7);
-    let range = target.range.expect("range");
-    assert_eq!(range.start.line, 10);
-    assert_eq!(range.end.line, 14);
+    let resolved = resolve(json!({ "label": "push", "insertText": "push" }));
+    let plain = LspInsertTextFormat::PlainText;
+    assert_eq!(resolved.insert_text_format, Some(plain));
+}
+
+#[test]
+fn edits_given_in_both_forms_are_applied_once() {
+    let edit = json!({
+        "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 0, "character": 0 },
+        },
+        "newText": "a",
+    });
+    let uri = format!("file://{FILE}");
+    let document = json!({ "uri": uri, "version": 1 });
+    let result = json!({
+        "changes": { uri: [edit] },
+        "documentChanges": [
+            { "textDocument": document, "edits": [edit] },
+            { "kind": "create", "uri": "file:///tmp/b.rs", "options": { "overwrite": true } },
+        ],
+    });
+    let Some(Action::LspApplyWorkspaceEdit { edit }) = action_for(LspRequestKind::Rename, result)
+    else {
+        panic!("expected an edit");
+    };
+    assert_eq!(edit.changes.len(), 1);
+    assert_eq!(edit.changes[0].edits.len(), 1);
+    assert_eq!(edit.resource_ops.len(), 1);
+}
+
+#[test]
+fn definition_links_are_supported() {
+    let caps = convert::client_capabilities().text_document.unwrap();
+    for capability in [caps.definition, caps.implementation] {
+        assert_eq!(capability.unwrap().link_support, Some(true));
+    }
+
+    let link = json!([{
+        "targetUri": format!("file://{FILE}"),
+        "targetRange": {
+            "start": { "line": 10, "character": 0 },
+            "end": { "line": 14, "character": 1 },
+        },
+        "targetSelectionRange": {
+            "start": { "line": 10, "character": 7 },
+            "end": { "line": 10, "character": 13 },
+        },
+    }]);
+    let target = definition_target(serde_json::from_value(link).unwrap()).unwrap();
+    assert_eq!(target.path, Path::new(FILE));
+    assert_eq!((target.anchor.line, target.anchor.character), (10, 7));
+    assert_eq!((target.range.start.line, target.range.end.line), (10, 14));
 }
 
 /// 服务器说定义在 `source` 的 `range`（行、列）时，悬浮窗里显示的源码。
@@ -259,16 +478,11 @@ fn definition_preview(file: &str, source: &str, range: [(u32, u32); 2]) -> Strin
         target_range: lsp_types::Range::new(start, end),
         target_selection_range: lsp_types::Range::new(start, start),
     };
-    let host = KernelServiceHost::new(None);
     let kind = LspRequestKind::HoverDefinition {
         session: 42,
         max_lines: 400,
     };
-    let link = lsp_types::GotoDefinitionResponse::Link(vec![link]);
-    let response = lsp_server::Response::new_ok(99.into(), link);
-    handle_response(kind, response, &host.context());
-
-    let action = host.next_action();
+    let action = action_for(kind, json!([link]));
     let Some(Action::LspHover {
         session: 42,
         section: HoverSection::Definition,
@@ -277,7 +491,6 @@ fn definition_preview(file: &str, source: &str, range: [(u32, u32); 2]) -> Strin
     else {
         panic!("expected a definition preview, got {action:?}");
     };
-    assert!(host.next_action().is_none());
     let [LspHoverBlock::PlainText(title), LspHoverBlock::Code { code, .. }] = &blocks[..] else {
         panic!("expected a title and code, got {blocks:?}");
     };
@@ -295,30 +508,6 @@ fn definition_previews_show_exactly_the_definition() {
     let python = "@trace\ndef f(\n    x: int,\n) -> int:\n    return x\n\nclass Next:\n    pass\n";
     let code = definition_preview("a.py", python, [(1, 0), (4, 12)]);
     assert_eq!(code, "@trace\ndef f(\n    x: int,\n) -> int:\n    return x");
-}
-
-#[test]
-fn lsp_server_kind_from_settings_key_includes_c_cpp_java() {
-    assert_eq!(
-        LspServerKind::from_settings_key("clangd"),
-        Some(LspServerKind::Clangd)
-    );
-    assert_eq!(
-        LspServerKind::from_settings_key("cpp"),
-        Some(LspServerKind::Clangd)
-    );
-    assert_eq!(
-        LspServerKind::from_settings_key("c++"),
-        Some(LspServerKind::Clangd)
-    );
-    assert_eq!(
-        LspServerKind::from_settings_key("jdtls"),
-        Some(LspServerKind::Jdtls)
-    );
-    assert_eq!(
-        LspServerKind::from_settings_key("java"),
-        Some(LspServerKind::Jdtls)
-    );
 }
 
 #[test]
@@ -394,30 +583,28 @@ fn clangd_and_jdtls_are_found_in_path() {
 fn settings_override_the_default_server_command() {
     let fixture = LaunchFixture::new();
     fixture.install("home/go/bin/gopls");
+    let default = fixture.go_command(LspLaunchSettings::default());
 
-    let (_, _, options) = fixture.go_command(|service| service);
-    assert_eq!(options, None);
-
-    let user = Some(serde_json::json!({ "staticcheck": true }));
-    let per_server = LspServerCommandOverride {
-        command: None,
-        args: None,
-        initialization_options: user.clone(),
+    let options = Some(json!({ "staticcheck": true }));
+    let gopls = LspServerSettings {
+        initialization_options: options.clone(),
+        ..Default::default()
     };
-    let (_, _, options) = fixture.go_command(|service| {
-        service.with_server_command_overrides(
-            [(LspServerKind::Gopls, per_server)].into_iter().collect(),
-        )
-    });
-    assert_eq!(options, user);
+    let mut launch = LspLaunchSettings::default();
+    launch.servers.insert(LspServerKind::Gopls, gopls);
+    let expected = LaunchCommand {
+        initialization_options: options,
+        ..default
+    };
+    assert_eq!(fixture.go_command(launch.clone()), expected);
 
-    let global = fixture.go_command(|service| {
-        service.with_command("custom-lsp".to_string(), vec!["--custom".to_string()])
-    });
-    assert_eq!(
-        global,
-        ("custom-lsp".to_string(), vec!["--custom".to_string()], None)
-    );
+    launch.global = Some(("custom-lsp".to_string(), vec!["--custom".to_string()]));
+    let expected = LaunchCommand {
+        command: "custom-lsp".to_string(),
+        args: vec!["--custom".to_string()],
+        initialization_options: None,
+    };
+    assert_eq!(fixture.go_command(launch), expected);
 }
 
 #[test]
@@ -425,93 +612,15 @@ fn settings_override_the_default_server_command() {
 fn missing_server_is_looked_up_once_until_settings_are_reloaded() {
     let fixture = LaunchFixture::new();
     let file = fixture.path("main.go");
-    let host = KernelServiceHost::new(None);
-    let mut service = LspService::new(fixture.dir.path().to_path_buf(), host.context());
-    assert!(service.client_for_path_mut(&file).is_none());
+    let (mut service, host) = fixture.service(LspLaunchSettings::default());
+    assert!(service.client_for(&file).is_none());
     assert!(host.next_action().is_some());
 
     // 之后才装上：不会每次按键都去找，重新加载设置后才生效。
     fixture.install("home/go/bin/gopls");
-    assert!(service.client_for_path_mut(&file).is_none());
+    assert!(service.client_for(&file).is_none());
     assert!(host.next_action().is_none());
 
-    service.reconfigure(None, Default::default());
-    assert!(service.client_for_path_mut(&file).is_some());
-}
-
-#[test]
-#[cfg(unix)]
-fn hover_request_without_definition_preview_sends_only_hover_request() {
-    let (mut client, rx) = ready_lsp_client_for_request_tests(LspServerKind::Jdtls);
-    let path = PathBuf::from("/tmp/AuthServiceApplication.java");
-    client.doc_versions.insert(path.clone(), 1);
-
-    client.request_hover(
-        &path,
-        crate::kernel::services::ports::LspPosition {
-            line: 3,
-            character: 5,
-        },
-        super::HoverRequestOptions {
-            include_definition_source: false,
-            definition_max_lines: 400,
-        },
-    );
-
-    let first = rx.recv().expect("first message");
-    match first {
-        Message::Request(req) => {
-            assert_eq!(req.id, lsp_server::RequestId::from(1));
-            assert_eq!(req.method, "textDocument/hover");
-        }
-        other => panic!("expected hover request, got {other:?}"),
-    }
-    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
-}
-
-#[test]
-#[cfg(unix)]
-fn hover_request_with_definition_preview_sends_hover_and_definition_requests() {
-    let (mut client, rx) = ready_lsp_client_for_request_tests(LspServerKind::Jdtls);
-    let path = PathBuf::from("/tmp/AuthServiceApplication.java");
-    client.doc_versions.insert(path.clone(), 1);
-
-    client.request_hover(
-        &path,
-        crate::kernel::services::ports::LspPosition {
-            line: 3,
-            character: 5,
-        },
-        super::HoverRequestOptions {
-            include_definition_source: true,
-            definition_max_lines: 400,
-        },
-    );
-
-    let first = rx.recv().expect("first message");
-    let second = rx.recv().expect("second message");
-    let third = rx.recv().expect("third message");
-
-    match first {
-        Message::Request(req) => {
-            assert_eq!(req.id, lsp_server::RequestId::from(1));
-            assert_eq!(req.method, "textDocument/hover");
-        }
-        other => panic!("expected hover request, got {other:?}"),
-    }
-    match second {
-        Message::Request(req) => {
-            assert_eq!(req.id, lsp_server::RequestId::from(2));
-            assert_eq!(req.method, "textDocument/implementation");
-        }
-        other => panic!("expected implementation preview request, got {other:?}"),
-    }
-    match third {
-        Message::Request(req) => {
-            assert_eq!(req.id, lsp_server::RequestId::from(3));
-            assert_eq!(req.method, "textDocument/definition");
-        }
-        other => panic!("expected definition preview request, got {other:?}"),
-    }
-    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    service.reconfigure(LspLaunchSettings::default());
+    assert!(service.client_for(&file).is_some());
 }

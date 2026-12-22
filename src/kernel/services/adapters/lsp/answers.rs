@@ -1,0 +1,130 @@
+//! 服务器的答复变成要派发的动作。
+
+use super::convert::{
+    code_actions_from_lsp, completion_items, definition_target, document_symbols, folding_ranges,
+    hover_blocks, inlay_hints_from_lsp, language_id_for_path, locations_from_lsp,
+    resolved_completion, signature_help_payload, text_edits_from_lsp, workspace_edit_from_lsp,
+    workspace_symbols, DefinitionTarget,
+};
+use super::definition_preview::definition_window;
+use super::reader::parse;
+use super::requests::LspRequestKind;
+use crate::kernel::services::ports::{LspHoverBlock, LspWorkspaceEdit, LspWorkspaceFileEdit};
+use crate::kernel::state::HoverSection;
+use crate::kernel::Action;
+use serde_json::Value;
+
+/// 请求出错时 `result` 是 `Null`，和“什么都没有”一样处理：该清空的清空。
+pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> {
+    let result = Some(result);
+    Some(match kind {
+        LspRequestKind::Hover { session } => Action::LspHover {
+            session,
+            section: HoverSection::Description,
+            blocks: parse(result).map(hover_blocks).unwrap_or_default(),
+        },
+        LspRequestKind::HoverImplementation { session, max_lines } => Action::LspHover {
+            session,
+            section: HoverSection::Implementation,
+            blocks: source_preview("Implementation", result, max_lines).unwrap_or_default(),
+        },
+        LspRequestKind::HoverDefinition { session, max_lines } => Action::LspHover {
+            session,
+            section: HoverSection::Definition,
+            blocks: source_preview("Definition", result, max_lines).unwrap_or_default(),
+        },
+        LspRequestKind::Definition => {
+            let DefinitionTarget { path, anchor, .. } = definition_target(parse(result)?)?;
+            Action::LspDefinition {
+                path,
+                line: anchor.line,
+                column: anchor.character,
+            }
+        }
+        LspRequestKind::References => Action::LspReferences {
+            items: parse(result).map(locations_from_lsp).unwrap_or_default(),
+        },
+        LspRequestKind::DocumentSymbols { path } => Action::LspSymbols {
+            items: parse(result)
+                .map(|symbols| document_symbols(&path, symbols))
+                .unwrap_or_default(),
+        },
+        LspRequestKind::WorkspaceSymbols => Action::LspSymbols {
+            items: parse(result).map(workspace_symbols).unwrap_or_default(),
+        },
+        LspRequestKind::CodeAction => Action::LspCodeActions {
+            items: parse(result).map(code_actions_from_lsp).unwrap_or_default(),
+        },
+        LspRequestKind::Completion => {
+            let (items, is_incomplete) = parse(result).map(completion_items).unwrap_or_default();
+            Action::LspCompletion {
+                items,
+                is_incomplete,
+            }
+        }
+        LspRequestKind::CompletionResolve { item_id } => Action::LspCompletionResolved {
+            id: item_id,
+            resolved: Box::new(resolved_completion(parse(result)?)),
+        },
+        LspRequestKind::InlayHints {
+            path,
+            version,
+            range,
+        } => Action::LspInlayHints {
+            path,
+            version,
+            range,
+            hints: inlay_hints_from_lsp(parse(result)?),
+        },
+        LspRequestKind::FoldingRange { path, version } => Action::LspFoldingRanges {
+            path,
+            version,
+            ranges: parse(result).map(folding_ranges).unwrap_or_default(),
+        },
+        LspRequestKind::SignatureHelp => Action::LspSignatureHelp {
+            payload: parse(result)
+                .map(signature_help_payload)
+                .unwrap_or_default(),
+        },
+        LspRequestKind::Rename => apply_edit(workspace_edit_from_lsp(parse(result)?))?,
+        LspRequestKind::Format { path } => {
+            let edits = text_edits_from_lsp(parse(result)?);
+            let changes = match edits.is_empty() {
+                true => Vec::new(),
+                false => vec![LspWorkspaceFileEdit { path, edits }],
+            };
+            apply_edit(LspWorkspaceEdit {
+                changes,
+                ..Default::default()
+            })?
+        }
+        LspRequestKind::ExecuteCommand | LspRequestKind::Shutdown => return None,
+    })
+}
+
+fn apply_edit(edit: LspWorkspaceEdit) -> Option<Action> {
+    (!edit.is_empty()).then_some(Action::LspApplyWorkspaceEdit { edit })
+}
+
+/// 标题和那段源码；读不到文件时为空。
+fn source_preview(
+    label: &str,
+    result: Option<Value>,
+    max_lines: usize,
+) -> Option<Vec<LspHoverBlock>> {
+    let target = definition_target(parse(result)?)?;
+    let content = std::fs::read_to_string(&target.path).ok()?;
+    let lines = content.lines().collect::<Vec<_>>();
+    let (start, end) = definition_window(&lines, target.range, max_lines)?;
+    let code = lines[start..=end].join("\n").trim_end().to_string();
+    if code.trim().is_empty() {
+        return None;
+    }
+    Some(vec![
+        LspHoverBlock::PlainText(format!("{label}: {}:{}", target.path.display(), start + 1)),
+        LspHoverBlock::Code {
+            language: Some(language_id_for_path(&target.path).to_string()),
+            code,
+        },
+    ])
+}

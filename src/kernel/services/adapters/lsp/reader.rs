@@ -1,0 +1,201 @@
+//! 读服务器发来的消息，变成动作派发出去。每个服务器一个线程。
+
+use super::answers::action_for;
+use super::convert::{diagnostics_from_params, server_capabilities_from_lsp};
+use super::process::Outbox;
+use super::requests::{InFlightRequests, LspRequestKind};
+use super::{convert, lock};
+use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
+use crate::kernel::services::ports::LspServerKind;
+use crate::kernel::services::KernelServiceContext;
+use crate::kernel::Action;
+use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::notification::{self, Notification as _};
+use lsp_types::request::{self, Request as _};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::process::ChildStdout;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub(super) struct Reader {
+    pub(super) server: LspServerKind,
+    pub(super) root: PathBuf,
+    pub(super) ctx: KernelServiceContext,
+    pub(super) init_id: RequestId,
+    pub(super) outbox: Arc<Mutex<Outbox>>,
+    pub(super) in_flight: Arc<Mutex<InFlightRequests>>,
+    pub(super) exiting: Arc<AtomicBool>,
+    pub(super) workspace_folder: lsp_types::WorkspaceFolder,
+}
+
+impl Reader {
+    pub(super) fn run(self, stdout: ChildStdout) {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            match Message::read(&mut stdout) {
+                Ok(Some(Message::Request(request))) => {
+                    let response = self.answer_server(request);
+                    lock(&self.outbox).send_now(Message::Response(response));
+                }
+                Ok(Some(Message::Notification(notification))) => self.on_notification(notification),
+                Ok(Some(Message::Response(response))) => self.on_response(response),
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!(%err, "lsp read failed");
+                    break;
+                }
+            }
+        }
+        self.fail();
+    }
+
+    fn fail(&self) {
+        lock(&self.outbox).fail();
+        // 我们自己要求关闭的不算：重新配置时新进程已经在启动，旧进程的退出不能盖掉它的状态。
+        if !self.exiting.load(Ordering::Relaxed) {
+            self.report_phase(LspServerPhase::Stopped);
+        }
+    }
+
+    fn report_phase(&self, phase: LspServerPhase) {
+        self.ctx.dispatch(Action::LspServerPhase {
+            server: self.server,
+            root: self.root.clone(),
+            phase,
+        });
+    }
+
+    fn on_response(&self, response: Response) {
+        if response.id == self.init_id {
+            return self.on_initialized(response);
+        }
+        // 被新请求顶替的已经不在表里，它的答复就不用管了。
+        let Some(kind) = lock(&self.in_flight).remove(&response.id) else {
+            return;
+        };
+        if matches!(kind, LspRequestKind::Shutdown) {
+            let exit = Notification::new(notification::Exit::METHOD.to_string(), ());
+            return lock(&self.outbox).send_now(Message::Notification(exit));
+        }
+        if let Some(err) = &response.error {
+            tracing::warn!(?kind, code = err.code, error = %err.message, "lsp request failed");
+        }
+        if let Some(action) = action_for(kind, response.result.unwrap_or_default()) {
+            self.ctx.dispatch(action);
+        }
+    }
+
+    fn on_initialized(&self, response: Response) {
+        if let Some(err) = response.error {
+            tracing::error!(code = err.code, error = %err.message, "lsp initialize failed");
+            return self.fail();
+        }
+        self.report_phase(LspServerPhase::Ready);
+        if let Some(result) = parse::<lsp_types::InitializeResult>(response.result) {
+            self.ctx.dispatch(Action::LspServerCapabilities {
+                server: self.server,
+                root: self.root.clone(),
+                capabilities: server_capabilities_from_lsp(&result.capabilities),
+            });
+        }
+        lock(&self.outbox).finish_handshake();
+    }
+
+    fn on_notification(&self, notification: Notification) {
+        let params = Some(notification.params);
+        match notification.method.as_str() {
+            notification::PublishDiagnostics::METHOD => {
+                if let Some((path, items)) = parse(params).and_then(diagnostics_from_params) {
+                    self.ctx.dispatch(Action::LspDiagnostics { path, items });
+                }
+            }
+            notification::Progress::METHOD => {
+                if let Some(progress) = parse::<lsp_types::ProgressParams>(params) {
+                    self.on_progress(progress);
+                }
+            }
+            notification::LogMessage::METHOD => {
+                if let Some(log) = parse::<lsp_types::LogMessageParams>(params) {
+                    tracing::debug!(message = %log.message, "lsp log message");
+                }
+            }
+            method => tracing::debug!(method, "lsp notification ignored"),
+        }
+    }
+
+    fn on_progress(&self, progress: lsp_types::ProgressParams) {
+        let token = match progress.token {
+            lsp_types::NumberOrString::Number(number) => number.to_string(),
+            lsp_types::NumberOrString::String(text) => text,
+        };
+        let lsp_types::ProgressParamsValue::WorkDone(progress) = progress.value;
+        let update = match progress {
+            lsp_types::WorkDoneProgress::Begin(begin) => LspProgressUpdate::Begin {
+                title: begin.title,
+                message: begin.message,
+                percentage: begin.percentage,
+            },
+            lsp_types::WorkDoneProgress::Report(report) => LspProgressUpdate::Report {
+                message: report.message,
+                percentage: report.percentage,
+            },
+            lsp_types::WorkDoneProgress::End(_) => LspProgressUpdate::End,
+        };
+        self.ctx.dispatch(Action::LspProgress {
+            server: self.server,
+            root: self.root.clone(),
+            token,
+            update,
+        });
+    }
+
+    /// 服务器反过来问我们的，都要答复，不然有的服务器会一直等。
+    fn answer_server(&self, request: Request) -> Response {
+        let Request { id, method, params } = request;
+        match method.as_str() {
+            request::WorkspaceConfiguration::METHOD => {
+                let asked = parse::<lsp_types::ConfigurationParams>(Some(params));
+                let items = asked.map_or(0, |asked| asked.items.len());
+                Response::new_ok(id, vec![Value::Null; items])
+            }
+            request::ApplyWorkspaceEdit::METHOD => {
+                let Some(asked) = parse::<lsp_types::ApplyWorkspaceEditParams>(Some(params)) else {
+                    let code = ErrorCode::InvalidParams as i32;
+                    return Response::new_err(id, code, "Invalid params".to_string());
+                };
+                let edit = convert::workspace_edit_from_lsp(asked.edit);
+                if !edit.is_empty() {
+                    self.ctx.dispatch(Action::LspApplyWorkspaceEdit { edit });
+                }
+                let applied = lsp_types::ApplyWorkspaceEditResponse {
+                    applied: true,
+                    failure_reason: None,
+                    failed_change: None,
+                };
+                Response::new_ok(id, applied)
+            }
+            request::WorkspaceFoldersRequest::METHOD => {
+                Response::new_ok(id, [&self.workspace_folder])
+            }
+            request::WorkDoneProgressCreate::METHOD
+            | request::RegisterCapability::METHOD
+            | request::UnregisterCapability::METHOD
+            | request::ShowMessageRequest::METHOD => Response::new_ok(id, Value::Null),
+            _ => {
+                let code = ErrorCode::MethodNotFound as i32;
+                Response::new_err(id, code, "Method not found".to_string())
+            }
+        }
+    }
+}
+
+/// 内容不合规范时记一条日志，当作没有。
+pub(super) fn parse<T: DeserializeOwned>(value: Option<Value>) -> Option<T> {
+    serde_json::from_value::<Option<T>>(value?)
+        .inspect_err(|err| tracing::warn!(%err, "malformed lsp message"))
+        .ok()
+        .flatten()
+}

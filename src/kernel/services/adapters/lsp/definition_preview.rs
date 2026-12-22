@@ -2,71 +2,26 @@
 
 use crate::kernel::services::ports::LspRange;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct DefinitionPreviewContext<'a> {
-    pub lines: &'a [&'a str],
-    pub anchor_line: usize,
-    pub range: Option<LspRange>,
-    pub max_lines: usize,
-}
-
-/// 起止行（都包含在内）。
-pub(super) fn definition_window(ctx: &DefinitionPreviewContext<'_>) -> Option<(usize, usize)> {
-    if ctx.lines.is_empty() {
-        return None;
-    }
-
-    let line_count = ctx.lines.len();
-    let anchor = ctx.anchor_line.min(line_count.saturating_sub(1));
-    let range_window = ctx
-        .range
-        .and_then(|range| line_window_from_range(range, line_count));
-    let seed = range_window.map(|(start, _)| start).unwrap_or(anchor);
-    let start = adjust_start_line(ctx.lines, seed);
-
-    if let Some((_, range_end)) = range_window {
-        if range_end > seed {
-            return Some(clamp_window(start, range_end, ctx.max_lines, line_count));
-        }
-    }
-
-    if let Some(end) = brace_scoped_end(ctx.lines, seed, ctx.max_lines) {
-        return Some(clamp_window(start, end, ctx.max_lines, line_count));
-    }
-
-    let end = indentation_end(ctx.lines, seed, ctx.max_lines);
-    Some(clamp_window(start, end, ctx.max_lines, line_count))
-}
-
-fn line_window_from_range(range: LspRange, line_count: usize) -> Option<(usize, usize)> {
-    if line_count == 0 {
-        return None;
-    }
-
-    let start = (range.start.line as usize).min(line_count.saturating_sub(1));
-    let mut end = (range.end.line as usize).min(line_count.saturating_sub(1));
-    if range.end.line > range.start.line && range.end.character == 0 {
-        end = end.saturating_sub(1);
-    }
-    if end < start {
-        end = start;
-    }
-    Some((start, end))
-}
-
-fn clamp_window(start: usize, end: usize, max_lines: usize, line_count: usize) -> (usize, usize) {
-    let start = start.min(line_count.saturating_sub(1));
-    let mut end = end.min(line_count.saturating_sub(1));
-    if end < start {
-        end = start;
-    }
-    let max_end = start
-        .saturating_add(max_lines.saturating_sub(1))
-        .min(line_count.saturating_sub(1));
-    if end > max_end {
-        end = max_end;
-    }
-    (start, end)
+/// 起止行，都包含在内。有的服务器只说定义从哪里开始，那就按括号或缩进往下找。
+pub(super) fn definition_window(
+    lines: &[&str],
+    range: LspRange,
+    max_lines: usize,
+) -> Option<(usize, usize)> {
+    let last_line = lines.len().checked_sub(1)?;
+    let start = (range.start.line as usize).min(last_line);
+    // 停在一行的开头，那一行就不算。
+    let ends_before_line = range.end.character == 0 && range.end.line > range.start.line;
+    let given_end = (range.end.line - u32::from(ends_before_line)) as usize;
+    let end = if given_end > start {
+        given_end
+    } else {
+        brace_scoped_end(lines, start, max_lines)
+            .unwrap_or_else(|| indentation_end(lines, start, max_lines))
+    };
+    let start = adjust_start_line(lines, start);
+    let last_shown = start + max_lines.max(1) - 1;
+    Some((start, end.min(last_shown).min(last_line)))
 }
 
 fn leading_indent(line: &str) -> usize {

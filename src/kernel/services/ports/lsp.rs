@@ -3,6 +3,7 @@
 use ropey::{Rope, RopeSlice};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LspServerKind {
@@ -334,7 +335,6 @@ pub struct LspCompletionItem {
     pub documentation: Option<String>,
     pub insert_text: String,
     pub insert_text_format: LspInsertTextFormat,
-    pub insert_range: Option<LspRange>,
     pub replace_range: Option<LspRange>,
     pub sort_text: Option<String>,
     pub filter_text: Option<String>,
@@ -350,13 +350,18 @@ pub struct LspResolvedCompletion {
     pub documentation: Option<String>,
     pub insert_text: Option<String>,
     pub insert_text_format: Option<LspInsertTextFormat>,
-    pub insert_range: Option<LspRange>,
     pub replace_range: Option<LspRange>,
     pub additional_text_edits: Vec<LspTextEdit>,
     pub command: Option<LspCommand>,
 }
 
 impl LspCompletionItem {
+    /// 每一项的编号都不同，旧列表迟到的详情不会落到新列表的某一项上。
+    pub fn next_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// 并入详情；没给的部分保持原样。
     pub fn apply_resolved(&mut self, resolved: LspResolvedCompletion) {
         // `data` 是取详情用的凭据，用过就不需要了。
@@ -369,7 +374,6 @@ impl LspCompletionItem {
         if let Some(format) = resolved.insert_text_format {
             self.insert_text_format = format;
         }
-        self.insert_range = resolved.insert_range.or(self.insert_range);
         self.replace_range = resolved.replace_range.or(self.replace_range);
         if self.additional_text_edits.is_empty() {
             self.additional_text_edits = resolved.additional_text_edits;

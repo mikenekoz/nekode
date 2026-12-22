@@ -1,370 +1,244 @@
-use super::convert::{completion_item_to_lsp, path_to_url};
-use super::{HoverRequestOptions, LspClient, LspRequestKind};
+//! 发给语言服务器的请求。同类请求只认最后一个，前面还没答复的会撤掉。
+
+use super::convert::{completion_item_to_lsp, path_to_url, position_to_lsp, range_to_lsp};
+use super::{lock, LspClient};
 use crate::kernel::services::ports::{
-    LspCompletionItem, LspCompletionTriggerContext, LspCompletionTriggerKind, LspPosition, LspRange,
+    LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspCompletionTriggerKind,
+    LspPosition, LspRange,
 };
-use lsp_server::{Message, Notification, Request, RequestId};
-use lsp_types::notification::Notification as _;
-use lsp_types::request::Request as _;
-use serde_json::Value;
-use std::path::Path;
+use lsp_server::{Message, Request, RequestId};
+use lsp_types::notification::Cancel;
+use lsp_types::request;
+use lsp_types::{TextDocumentIdentifier, TextDocumentPositionParams};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+/// 请求的种类，连同处理答复时要用的信息。
+#[derive(Debug, Clone)]
+pub(super) enum LspRequestKind {
+    Hover {
+        session: i32,
+    },
+    HoverImplementation {
+        session: i32,
+        max_lines: usize,
+    },
+    HoverDefinition {
+        session: i32,
+        max_lines: usize,
+    },
+    Definition,
+    References,
+    DocumentSymbols {
+        path: PathBuf,
+    },
+    WorkspaceSymbols,
+    CodeAction,
+    Completion,
+    CompletionResolve {
+        item_id: u64,
+    },
+    InlayHints {
+        path: PathBuf,
+        version: u64,
+        range: LspRange,
+    },
+    FoldingRange {
+        path: PathBuf,
+        version: u64,
+    },
+    SignatureHelp,
+    Rename,
+    Format {
+        path: PathBuf,
+    },
+    ExecuteCommand,
+    Shutdown,
+}
+
+impl LspRequestKind {
+    fn replaces(&self, older: &Self) -> bool {
+        // 命令有副作用，每一条都要执行完。
+        std::mem::discriminant(self) == std::mem::discriminant(older)
+            && !matches!(self, Self::ExecuteCommand)
+    }
+
+    fn is_hover(&self) -> bool {
+        matches!(
+            self,
+            Self::Hover { .. } | Self::HoverImplementation { .. } | Self::HoverDefinition { .. }
+        )
+    }
+}
+
+/// 已经发出、还在等答复的请求。
+#[derive(Default)]
+pub(super) struct InFlightRequests(Vec<(i32, LspRequestKind)>);
+
+impl InFlightRequests {
+    pub(super) fn remove(&mut self, id: &RequestId) -> Option<LspRequestKind> {
+        let index = self
+            .0
+            .iter()
+            .position(|(sent, _)| RequestId::from(*sent) == *id)?;
+        Some(self.0.swap_remove(index).1)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn insert(&mut self, id: i32, kind: LspRequestKind) {
+        self.0.push((id, kind));
+    }
+
+    /// 不再等这些请求，返回它们的编号。
+    fn withdraw(&mut self, unwanted: impl Fn(&LspRequestKind) -> bool) -> Vec<i32> {
+        let withdrawn = self.0.extract_if(.., |(_, kind)| unwanted(kind));
+        withdrawn.map(|(id, _)| id).collect()
+    }
+}
+
 impl LspClient {
+    fn request<R: request::Request>(&mut self, kind: LspRequestKind, params: R::Params) {
+        self.cancel(|older| kind.replaces(older));
+        let id = self.next_id();
+        tracing::debug!(id, ?kind, "lsp request");
+        lock(&self.in_flight).insert(id, kind);
+        let request = Request::new(id.into(), R::METHOD.to_string(), params);
+        self.send(Message::Request(request));
+    }
+
+    fn cancel(&mut self, unwanted: impl Fn(&LspRequestKind) -> bool) {
+        let withdrawn = lock(&self.in_flight).withdraw(unwanted);
+        for id in withdrawn {
+            self.notify::<Cancel>(lsp_types::CancelParams {
+                id: lsp_types::NumberOrString::Number(id),
+            });
+        }
+    }
+
+    /// 服务器已经知道的文档。
+    fn document(&mut self, path: &Path) -> Option<TextDocumentIdentifier> {
+        if !self.ensure_started() || !self.doc_versions.contains_key(path) {
+            tracing::debug!(path = %path.display(), "lsp request skipped, document is not open");
+            return None;
+        }
+        path_to_url(path).map(TextDocumentIdentifier::new)
+    }
+
+    fn document_position(
+        &mut self,
+        path: &Path,
+        position: LspPosition,
+    ) -> Option<TextDocumentPositionParams> {
+        let document = self.document(path)?;
+        let position = position_to_lsp(position);
+        Some(TextDocumentPositionParams::new(document, position))
+    }
+
+    /// `preview_lines` 不为空时，把定义和实现的源码也取来，各自最多这么多行。
     pub fn request_hover(
         &mut self,
         path: &Path,
         position: LspPosition,
-        options: HoverRequestOptions,
+        preview_lines: Option<usize>,
     ) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            tracing::debug!(path = %path.display(), "skip hover request (document not opened)");
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(at) = self.document_position(path, position) else {
             return;
         };
-
-        let options = options.sanitized();
-
-        let id = self.next_id();
-        let prev = self.latest_hover.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::Hover { session: id });
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::HoverParams {
-            text_document_position_params: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
-                },
+        self.cancel_hover();
+        // 三个答复拼成一个弹窗，用第一个请求的编号认领。
+        let session = self.next_id;
+        self.request::<request::HoverRequest>(
+            LspRequestKind::Hover { session },
+            lsp_types::HoverParams {
+                text_document_position_params: at.clone(),
+                work_done_progress_params: Default::default(),
             },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::HoverRequest::METHOD.to_string(),
-            params,
-        ));
-        tracing::debug!(
-            id,
-            path = %path.display(),
-            line = position.line,
-            character = position.character,
-            target = "lsp.pipeline",
-            "lsp request hover"
         );
-        self.send_message(msg, true);
-
-        if options.include_definition_source {
-            let impl_id = self.next_id();
-            let prev = self
-                .latest_hover_implementation
-                .swap(impl_id, Ordering::Relaxed);
-            self.track_request(
-                impl_id,
-                LspRequestKind::HoverImplementation {
-                    session: id,
-                    max_lines: options.definition_max_lines,
-                },
+        if let Some(max_lines) = preview_lines {
+            self.request::<request::GotoImplementation>(
+                LspRequestKind::HoverImplementation { session, max_lines },
+                definition_params(at.clone()),
             );
-            if prev != 0 && prev != impl_id {
-                self.cancel_request(prev);
-                self.untrack_request(prev);
-            }
-
-            let impl_params = lsp_types::GotoDefinitionParams {
-                text_document_position_params: lsp_types::TextDocumentPositionParams {
-                    text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
-                    position: lsp_types::Position {
-                        line: position.line,
-                        character: position.character,
-                    },
-                },
-                work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-                partial_result_params: lsp_types::PartialResultParams::default(),
-            };
-
-            let msg = Message::Request(Request::new(
-                RequestId::from(impl_id),
-                lsp_types::request::GotoImplementation::METHOD.to_string(),
-                impl_params,
-            ));
-            self.send_message(msg, true);
-
-            let def_id = self.next_id();
-            let prev = self.latest_hover_definition.swap(def_id, Ordering::Relaxed);
-            self.track_request(
-                def_id,
-                LspRequestKind::HoverDefinition {
-                    session: id,
-                    max_lines: options.definition_max_lines,
-                },
+            self.request::<request::GotoDefinition>(
+                LspRequestKind::HoverDefinition { session, max_lines },
+                definition_params(at),
             );
-            if prev != 0 && prev != def_id {
-                self.cancel_request(prev);
-                self.untrack_request(prev);
-            }
-
-            let def_params = lsp_types::GotoDefinitionParams {
-                text_document_position_params: lsp_types::TextDocumentPositionParams {
-                    text_document: lsp_types::TextDocumentIdentifier { uri },
-                    position: lsp_types::Position {
-                        line: position.line,
-                        character: position.character,
-                    },
-                },
-                work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-                partial_result_params: lsp_types::PartialResultParams::default(),
-            };
-
-            let msg = Message::Request(Request::new(
-                RequestId::from(def_id),
-                lsp_types::request::GotoDefinition::METHOD.to_string(),
-                def_params,
-            ));
-            self.send_message(msg, true);
-        } else {
-            let prev = self.latest_hover_implementation.swap(0, Ordering::Relaxed);
-            if prev != 0 {
-                self.cancel_request(prev);
-                self.untrack_request(prev);
-            }
-            let prev = self.latest_hover_definition.swap(0, Ordering::Relaxed);
-            if prev != 0 {
-                self.cancel_request(prev);
-                self.untrack_request(prev);
-            }
         }
     }
 
     pub fn cancel_hover(&mut self) {
-        let prev = self.latest_hover.swap(0, Ordering::Relaxed);
-        if prev != 0 {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-        let prev = self.latest_hover_implementation.swap(0, Ordering::Relaxed);
-        if prev != 0 {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-        let prev = self.latest_hover_definition.swap(0, Ordering::Relaxed);
-        if prev != 0 {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
+        self.cancel(LspRequestKind::is_hover);
     }
 
     pub fn request_definition(&mut self, path: &Path, position: LspPosition) {
-        if !self.ensure_started() {
-            return;
+        if let Some(at) = self.document_position(path, position) {
+            let kind = LspRequestKind::Definition;
+            self.request::<request::GotoDefinition>(kind, definition_params(at));
         }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
-            return;
-        };
-
-        let id = self.next_id();
-        let prev = self.latest_definition.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::Definition);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::GotoDefinitionParams {
-            text_document_position_params: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
-                },
-            },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::GotoDefinition::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
     pub fn request_references(&mut self, path: &Path, position: LspPosition) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(at) = self.document_position(path, position) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_references.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::References);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::ReferenceParams {
-            text_document_position: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
+        self.request::<request::References>(
+            LspRequestKind::References,
+            lsp_types::ReferenceParams {
+                text_document_position: at,
+                context: lsp_types::ReferenceContext {
+                    include_declaration: true,
                 },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
             },
-            context: lsp_types::ReferenceContext {
-                include_declaration: true,
-            },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::References::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        );
     }
 
     pub fn request_document_symbols(&mut self, path: &Path) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_document_symbols.swap(id, Ordering::Relaxed);
-        self.track_request(
-            id,
-            LspRequestKind::DocumentSymbols {
-                path: path.to_path_buf(),
+        self.request::<request::DocumentSymbolRequest>(
+            LspRequestKind::DocumentSymbols { path: path.into() },
+            lsp_types::DocumentSymbolParams {
+                text_document,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
             },
         );
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::DocumentSymbolParams {
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::DocumentSymbolRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
     pub fn request_workspace_symbols(&mut self, query: String) {
         if !self.ensure_started() {
             return;
         }
-
-        let id = self.next_id();
-        let prev = self.latest_workspace_symbols.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::WorkspaceSymbols);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::WorkspaceSymbolParams {
-            partial_result_params: lsp_types::PartialResultParams::default(),
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            query,
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::WorkspaceSymbolRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        self.request::<request::WorkspaceSymbolRequest>(
+            LspRequestKind::WorkspaceSymbols,
+            lsp_types::WorkspaceSymbolParams {
+                query,
+                ..Default::default()
+            },
+        );
     }
 
     pub fn request_code_action(&mut self, path: &Path, position: LspPosition) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_code_action.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::CodeAction);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let pos = lsp_types::Position {
-            line: position.line,
-            character: position.character,
-        };
-
-        let params = lsp_types::CodeActionParams {
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            range: lsp_types::Range {
-                start: pos,
-                end: pos,
+        let at = position_to_lsp(position);
+        self.request::<request::CodeActionRequest>(
+            LspRequestKind::CodeAction,
+            lsp_types::CodeActionParams {
+                text_document,
+                range: lsp_types::Range::new(at, at),
+                context: Default::default(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
             },
-            context: lsp_types::CodeActionContext {
-                diagnostics: Vec::new(),
-                only: None,
-                trigger_kind: None,
-            },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::CodeActionRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        );
     }
 
     pub fn request_completion(
@@ -373,431 +247,162 @@ impl LspClient {
         position: LspPosition,
         trigger: LspCompletionTriggerContext,
     ) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            tracing::debug!(
-                path = %path.display(),
-                "skip completion request (document not opened)"
-            );
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(at) = self.document_position(path, position) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_completion.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::Completion);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::CompletionParams {
-            text_document_position: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
-                },
+        let context = lsp_types::CompletionContext {
+            trigger_kind: match trigger.kind {
+                LspCompletionTriggerKind::Invoked => lsp_types::CompletionTriggerKind::INVOKED,
+                LspCompletionTriggerKind::TriggerCharacter => {
+                    lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER
+                }
             },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-            context: Some(lsp_types::CompletionContext {
-                trigger_kind: match trigger.kind {
-                    LspCompletionTriggerKind::Invoked => lsp_types::CompletionTriggerKind::INVOKED,
-                    LspCompletionTriggerKind::TriggerCharacter => {
-                        lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER
-                    }
-                },
-                trigger_character: trigger.character.map(|ch| ch.to_string()),
-            }),
+            trigger_character: trigger.character.map(String::from),
         };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::Completion::METHOD.to_string(),
-            params,
-        ));
-        tracing::debug!(
-            id,
-            path = %path.display(),
-            line = position.line,
-            character = position.character,
-            target = "lsp.pipeline",
-            "lsp request completion"
+        self.request::<request::Completion>(
+            LspRequestKind::Completion,
+            lsp_types::CompletionParams {
+                text_document_position: at,
+                context: Some(context),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
         );
-        self.send_message(msg, true);
     }
 
-    pub fn request_completion_resolve(&mut self, item: LspCompletionItem) {
+    pub fn request_completion_resolve(&mut self, item: &LspCompletionItem) {
         if !self.ensure_started() {
             return;
         }
-
-        if item.data.is_none() {
-            return;
-        }
-
-        let id = self.next_id();
-        let prev = self.latest_completion_resolve.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::CompletionResolve { item_id: item.id });
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = completion_item_to_lsp(&item);
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::ResolveCompletionItem::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        let kind = LspRequestKind::CompletionResolve { item_id: item.id };
+        self.request::<request::ResolveCompletionItem>(kind, completion_item_to_lsp(item));
     }
 
     pub fn request_inlay_hints(&mut self, path: &Path, range: LspRange, version: u64) {
-        if !self.ensure_started() {
-            tracing::debug!(
-                path = %path.display(),
-                version,
-                "lsp inlay hints skipped (server not ready)"
-            );
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            tracing::debug!(
-                path = %path.display(),
-                version,
-                "lsp inlay hints skipped (document not synced)"
-            );
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_inlay_hints.swap(id, Ordering::Relaxed);
-
-        tracing::debug!(
-            id,
-            path = %path.display(),
-            version,
-            start_line = range.start.line,
-            start_char = range.start.character,
-            end_line = range.end.line,
-            end_char = range.end.character,
-            "lsp inlay hints request"
-        );
-
-        self.track_request(
-            id,
+        self.request::<request::InlayHintRequest>(
             LspRequestKind::InlayHints {
-                path: path.to_path_buf(),
+                path: path.into(),
                 version,
                 range,
             },
+            lsp_types::InlayHintParams {
+                text_document,
+                range: range_to_lsp(range),
+                work_done_progress_params: Default::default(),
+            },
         );
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::InlayHintParams {
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            range: lsp_types::Range::new(
-                lsp_types::Position::new(range.start.line, range.start.character),
-                lsp_types::Position::new(range.end.line, range.end.character),
-            ),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::InlayHintRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
     pub fn request_folding_range(&mut self, path: &Path, version: u64) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_folding_range.swap(id, Ordering::Relaxed);
-        self.track_request(
-            id,
+        self.request::<request::FoldingRangeRequest>(
             LspRequestKind::FoldingRange {
-                path: path.to_path_buf(),
+                path: path.into(),
                 version,
             },
+            lsp_types::FoldingRangeParams {
+                text_document,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
         );
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::FoldingRangeParams {
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-            partial_result_params: lsp_types::PartialResultParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::FoldingRangeRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
     pub fn request_signature_help(&mut self, path: &Path, position: LspPosition) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(at) = self.document_position(path, position) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_signature_help.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::SignatureHelp);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::SignatureHelpParams {
-            context: None,
-            text_document_position_params: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
-                },
+        self.request::<request::SignatureHelpRequest>(
+            LspRequestKind::SignatureHelp,
+            lsp_types::SignatureHelpParams {
+                context: None,
+                text_document_position_params: at,
+                work_done_progress_params: Default::default(),
             },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::SignatureHelpRequest::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        );
     }
 
     pub fn request_rename(&mut self, path: &Path, position: LspPosition, new_name: String) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(at) = self.document_position(path, position) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_rename.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::Rename);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::RenameParams {
-            text_document_position: lsp_types::TextDocumentPositionParams {
-                text_document: lsp_types::TextDocumentIdentifier { uri },
-                position: lsp_types::Position {
-                    line: position.line,
-                    character: position.character,
-                },
+        self.request::<request::Rename>(
+            LspRequestKind::Rename,
+            lsp_types::RenameParams {
+                text_document_position: at,
+                new_name,
+                work_done_progress_params: Default::default(),
             },
-            new_name,
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::Rename::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        );
     }
 
     pub fn request_format(&mut self, path: &Path) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_format.swap(id, Ordering::Relaxed);
-        self.track_request(
-            id,
-            LspRequestKind::Format {
-                path: path.to_path_buf(),
+        self.request::<request::Formatting>(
+            LspRequestKind::Format { path: path.into() },
+            lsp_types::DocumentFormattingParams {
+                text_document,
+                options: formatting_options(),
+                work_done_progress_params: Default::default(),
             },
         );
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::DocumentFormattingParams {
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            options: lsp_types::FormattingOptions {
-                tab_size: 4,
-                insert_spaces: true,
-                ..Default::default()
-            },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::Formatting::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
     pub fn request_range_format(&mut self, path: &Path, range: LspRange) {
-        if !self.ensure_started() {
-            return;
-        }
-
-        if !self.doc_versions.contains_key(path) {
-            return;
-        }
-
-        let Some(uri) = path_to_url(path) else {
+        let Some(text_document) = self.document(path) else {
             return;
         };
-
-        let id = self.next_id();
-        let prev = self.latest_format.swap(id, Ordering::Relaxed);
-        self.track_request(
-            id,
-            LspRequestKind::Format {
-                path: path.to_path_buf(),
+        self.request::<request::RangeFormatting>(
+            LspRequestKind::Format { path: path.into() },
+            lsp_types::DocumentRangeFormattingParams {
+                text_document,
+                range: range_to_lsp(range),
+                options: formatting_options(),
+                work_done_progress_params: Default::default(),
             },
         );
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let params = lsp_types::DocumentRangeFormattingParams {
-            text_document: lsp_types::TextDocumentIdentifier { uri },
-            range: lsp_types::Range::new(
-                lsp_types::Position::new(range.start.line, range.start.character),
-                lsp_types::Position::new(range.end.line, range.end.character),
-            ),
-            options: lsp_types::FormattingOptions {
-                tab_size: 4,
-                insert_spaces: true,
-                ..Default::default()
-            },
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::RangeFormatting::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
     }
 
-    pub fn execute_command(&mut self, command: String, arguments: Vec<Value>) {
+    pub fn execute_command(&mut self, command: LspCommand) {
         if !self.ensure_started() {
             return;
         }
-
-        let id = self.next_id();
-        self.track_request(id, LspRequestKind::ExecuteCommand);
-
-        let params = lsp_types::ExecuteCommandParams {
-            command,
-            arguments,
-            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
-        };
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::ExecuteCommand::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+        self.request::<request::ExecuteCommand>(
+            LspRequestKind::ExecuteCommand,
+            lsp_types::ExecuteCommandParams {
+                command: command.command,
+                arguments: command.arguments,
+                work_done_progress_params: Default::default(),
+            },
+        );
     }
 
     pub fn shutdown(&mut self) {
-        let Some(_) = self.process.as_ref() else {
-            return;
-        };
-        if self.exiting {
-            return;
+        if self.process.is_some() && !self.exiting.swap(true, Ordering::Relaxed) {
+            self.request::<request::Shutdown>(LspRequestKind::Shutdown, ());
         }
-        self.exiting = true;
-
-        let id = self.next_id();
-        let prev = self.latest_shutdown.swap(id, Ordering::Relaxed);
-        self.track_request(id, LspRequestKind::Shutdown);
-        if prev != 0 && prev != id {
-            self.cancel_request(prev);
-            self.untrack_request(prev);
-        }
-
-        let msg = Message::Request(Request::new(
-            RequestId::from(id),
-            lsp_types::request::Shutdown::METHOD.to_string(),
-            (),
-        ));
-        self.send_message(msg, true);
     }
+}
 
-    fn cancel_request(&mut self, id: i32) {
-        let params = lsp_types::CancelParams {
-            id: lsp_types::NumberOrString::Number(id),
-        };
-        let msg = Message::Notification(Notification::new(
-            lsp_types::notification::Cancel::METHOD.to_string(),
-            params,
-        ));
-        self.send_message(msg, true);
+fn definition_params(at: TextDocumentPositionParams) -> lsp_types::GotoDefinitionParams {
+    lsp_types::GotoDefinitionParams {
+        text_document_position_params: at,
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    }
+}
+
+fn formatting_options() -> lsp_types::FormattingOptions {
+    lsp_types::FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        ..Default::default()
     }
 }

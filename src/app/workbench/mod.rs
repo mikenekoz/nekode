@@ -5,12 +5,11 @@ use crate::core::Command;
 use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
-use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
 use crate::kernel::services::adapters::{
     AppMessage, AsyncRuntime, ClipboardService, FileOp, FileWatcherService, KeybindingService,
-    LspService, RecentFiles, Task,
+    LspLaunchSettings, LspService, RecentFiles, Task,
 };
-use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage, LspServerKind};
+use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
@@ -20,7 +19,7 @@ use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColo
 use crate::ui::core::geom::Rect;
 use crate::views::markdown::MarkdownDocument;
 use crate::views::{ExplorerView, TabRow};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -99,21 +98,19 @@ fn lsp_enabled() -> bool {
     true
 }
 
-fn lsp_command_override() -> Option<(String, Vec<String>)> {
-    let command = std::env::var("ZCODE_LSP_COMMAND")
-        .ok()
-        .map(|s| s.trim().to_string())?;
+/// 环境变量指定了服务器命令时，它优先于设置里写的。
+fn with_env_lsp_command(settings: LspLaunchSettings) -> LspLaunchSettings {
+    let command = std::env::var("ZCODE_LSP_COMMAND").unwrap_or_default();
+    let command = command.trim();
     if command.is_empty() {
-        return None;
+        return settings;
     }
-    let args = std::env::var("ZCODE_LSP_ARGS")
-        .ok()
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
-    Some((command, args))
+    let args = std::env::var("ZCODE_LSP_ARGS").unwrap_or_default();
+    let args = args.split_whitespace().map(str::to_string).collect();
+    LspLaunchSettings {
+        global: Some((command.to_string(), args)),
+        ..settings
+    }
 }
 
 pub struct Workbench {
@@ -157,10 +154,7 @@ impl Workbench {
         let absolute_root = file_tree.absolute_root().to_path_buf();
         let mut keybindings = KeybindingService::new();
         let mut editor_config = EditorConfig::default();
-        let mut lsp_settings_override: Option<(String, Vec<String>, Option<serde_json::Value>)> =
-            None;
-        let mut lsp_server_overrides: FxHashMap<LspServerKind, LspServerCommandOverride> =
-            FxHashMap::default();
+        let mut lsp_launch = LspLaunchSettings::default();
         let mut outline_visible = true;
 
         let settings_path = if !settings_enabled() {
@@ -181,8 +175,7 @@ impl Workbench {
                     let parsed = settings_parse::parse_settings(settings);
                     keybindings = parsed.keybindings;
                     editor_config = parsed.editor_config;
-                    lsp_settings_override = parsed.lsp_settings_override;
-                    lsp_server_overrides = parsed.lsp_server_overrides;
+                    lsp_launch = parsed.lsp_launch;
                     outline_visible = parsed.outline_visible;
                 }
                 Err(error) => settings_error = Some(error),
@@ -201,15 +194,8 @@ impl Workbench {
         let _ = kernel_services.register(keybindings);
         if lsp_enabled() {
             let ctx = kernel_services.context();
-            let mut service = LspService::new(absolute_root.clone(), ctx);
-            if let Some((command, args)) = lsp_command_override() {
-                service = service.with_command(command, args);
-            } else if let Some((command, args, initialization_options)) = lsp_settings_override {
-                service =
-                    service.with_command_and_init_options(command, args, initialization_options);
-            } else if !lsp_server_overrides.is_empty() {
-                service = service.with_server_command_overrides(lsp_server_overrides);
-            }
+            let service =
+                LspService::new(absolute_root.clone(), with_env_lsp_command(lsp_launch), ctx);
             let _ = kernel_services.register(service);
         }
 

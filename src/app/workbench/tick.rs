@@ -157,8 +157,7 @@ impl Workbench {
         let ParsedSettings {
             keybindings,
             editor_config,
-            lsp_settings_override,
-            lsp_server_overrides,
+            lsp_launch,
             outline_visible,
         } = parse_settings(settings);
 
@@ -176,12 +175,7 @@ impl Workbench {
             let _ = self.kernel_services.register(keybindings);
         }
         if let Some(service) = self.kernel_services.get_mut::<LspService>() {
-            let mut global_override = None;
-            if super::lsp_command_override().is_none() {
-                global_override = lsp_settings_override;
-            }
-
-            if service.reconfigure(global_override, lsp_server_overrides) {
+            if service.reconfigure(super::with_env_lsp_command(lsp_launch)) {
                 self.lsp_sync.open_paths.clear();
                 self.lsp_sync.open_paths_version = 0;
             }

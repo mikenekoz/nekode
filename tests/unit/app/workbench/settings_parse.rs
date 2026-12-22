@@ -14,8 +14,8 @@ fn parses_global_lsp_override_trimming_whitespace() {
     };
     let parsed = parse_settings(settings);
     assert_eq!(
-        parsed.lsp_settings_override,
-        Some(("rust-analyzer".to_string(), vec!["--foo".to_string()], None))
+        parsed.lsp_launch.global,
+        Some(("rust-analyzer".to_string(), vec!["--foo".to_string()]))
     );
 }
 
@@ -28,7 +28,7 @@ fn blank_global_lsp_command_yields_no_override() {
         },
         ..Default::default()
     };
-    assert!(parse_settings(settings).lsp_settings_override.is_none());
+    assert_eq!(parse_settings(settings).lsp_launch.global, None);
 }
 
 #[test]
@@ -59,18 +59,12 @@ fn parses_per_server_override_by_kind_and_ignores_unknown() {
 
     let parsed = parse_settings(settings);
     let gopls = parsed
-        .lsp_server_overrides
+        .lsp_launch
+        .servers
         .get(&LspServerKind::Gopls)
         .expect("gopls override present");
     assert_eq!(gopls.command.as_deref(), Some("/bin/gopls"));
     assert_eq!(gopls.args.as_deref(), Some(&["-x".to_string()][..]));
     // Unknown server keys are dropped, so only gopls remains.
-    assert_eq!(parsed.lsp_server_overrides.len(), 1);
-}
-
-#[test]
-fn empty_settings_produce_no_overrides() {
-    let parsed = parse_settings(Settings::default());
-    assert!(parsed.lsp_settings_override.is_none());
-    assert!(parsed.lsp_server_overrides.is_empty());
+    assert_eq!(parsed.lsp_launch.servers.len(), 1);
 }

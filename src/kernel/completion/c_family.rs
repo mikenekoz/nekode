@@ -175,7 +175,7 @@ fn include_items() -> Vec<LspCompletionItem> {
 /// 自己造的第 `order` 个候选，按这个顺序显示。
 fn item(order: usize, label: &str, insert_text: &str) -> LspCompletionItem {
     LspCompletionItem {
-        id: order as u64,
+        id: LspCompletionItem::next_id(),
         label: label.to_string(),
         insert_text: insert_text.to_string(),
         sort_text: Some(format!("{order:02}")),

@@ -150,15 +150,13 @@ impl super::Store {
         self.state.code_actions.clear();
         self.state.ui.focus = FocusTarget::Editor;
 
+        let path = self.state.active_tab().and_then(|tab| tab.path.clone());
         let mut effects = Vec::new();
         if let Some(edit) = action.edit {
             self.apply_workspace_edit(edit, &mut effects);
         }
-        if let Some(command) = action.command {
-            effects.push(Effect::LspExecuteCommand {
-                command: command.command,
-                arguments: command.arguments,
-            });
+        if let (Some(command), Some(path)) = (action.command, path) {
+            effects.push(Effect::LspExecuteCommand { path, command });
         }
         DispatchResult {
             effects,

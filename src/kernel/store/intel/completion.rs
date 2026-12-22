@@ -43,9 +43,12 @@ pub(in crate::kernel::store) fn sort_completion_items(
 }
 
 /// 用户自己挑过的那一项，候选变了也要尽量停在它上面。
-pub(in crate::kernel::store) fn chosen_item_id(completion: &CompletionPopupState) -> Option<u64> {
-    let item = completion.selected_item()?;
-    completion.selection_locked.then_some(item.raw.id)
+pub(in crate::kernel::store) fn chosen_item(
+    completion: &CompletionPopupState,
+) -> Option<&CompletionItem> {
+    completion
+        .selected_item()
+        .filter(|_| completion.selection_locked)
 }
 
 /// 按光标前的内容重新筛选候选，并尽量停在 `selected_id` 上。
@@ -91,7 +94,7 @@ pub(in crate::kernel::store) fn refresh_completion_items(
     if completion.all_items.is_empty() {
         return false;
     }
-    let selected_id = chosen_item_id(completion);
+    let selected_id = chosen_item(completion).map(|item| item.raw.id);
     let changed = filter_completion_items(completion, at, selected_id);
     effects.extend(completion.resolve_selected());
     changed
@@ -124,7 +127,6 @@ pub(in crate::kernel::store) fn completion_replace_range(
     let char_at = |position| char_at_position(rope, position, encoding);
     let (start, end) = item
         .replace_range
-        .or(item.insert_range)
         .filter(|_| tab.edit_version == requested_version)
         .map(|range| (char_at(range.start), char_at(range.end)))
         .filter(|(start, end)| start <= end && *end >= cursor)

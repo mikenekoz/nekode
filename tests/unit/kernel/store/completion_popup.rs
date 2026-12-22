@@ -153,7 +153,8 @@ fn a_new_answer_keeps_only_a_choice_made_by_hand() {
         }
         // 候选不全时，再要一次会真的去问服务器。
         store.state.ui.completion.is_incomplete = true;
-        let items = vec![item(9, "prefix"), item(1, "print"), item(2, "private")];
+        // 新列表的编号和旧的没有关系，要按名字找。
+        let items = vec![item(2, "prefix"), item(8, "print"), item(9, "private")];
         complete(&mut store, items);
         assert_eq!(selected(&store), Some(expected));
     }
@@ -170,7 +171,7 @@ fn details_are_fetched_once_and_merged_into_the_item() {
     };
     let effects = complete(&mut store, vec![unresolved]);
     assert!(
-        matches!(&effects[..], [Effect::LspCompletionResolveRequest { item }] if item.id == 7),
+        matches!(&effects[..], [Effect::LspCompletionResolveRequest { item, .. }] if item.id == 7),
         "{effects:?}"
     );
     assert!(run(&mut store, Command::InsertChar('i')).is_empty());

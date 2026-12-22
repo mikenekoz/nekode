@@ -202,52 +202,54 @@ impl Workbench {
 
             KernelEffect::LspHoverRequest { path, position } => self.request_hover(&path, position),
             KernelEffect::LspDefinitionRequest { path, position } => {
-                self.with_lsp(|lsp| lsp.request_definition(&path, position))
+                self.with_lsp_client(&path, |lsp| lsp.request_definition(&path, position))
             }
             KernelEffect::LspReferencesRequest { path, position } => {
-                self.with_lsp(|lsp| lsp.request_references(&path, position))
+                self.with_lsp_client(&path, |lsp| lsp.request_references(&path, position))
             }
             KernelEffect::LspCodeActionRequest { path, position } => {
-                self.with_lsp(|lsp| lsp.request_code_action(&path, position))
+                self.with_lsp_client(&path, |lsp| lsp.request_code_action(&path, position))
             }
             KernelEffect::LspCompletionRequest {
                 path,
                 position,
                 trigger,
-            } => self.with_lsp(|lsp| lsp.request_completion(&path, position, trigger)),
-            KernelEffect::LspCompletionResolveRequest { item } => {
-                self.with_lsp(|lsp| lsp.request_completion_resolve(*item))
+            } => self.with_lsp_client(&path, |lsp| {
+                lsp.request_completion(&path, position, trigger)
+            }),
+            KernelEffect::LspCompletionResolveRequest { path, item } => {
+                self.with_lsp_client(&path, |lsp| lsp.request_completion_resolve(&item))
             }
             KernelEffect::LspInlayHintsRequest {
                 path,
                 version,
                 range,
-            } => self.with_lsp(|lsp| lsp.request_inlay_hints(&path, range, version)),
+            } => self.with_lsp_client(&path, |lsp| lsp.request_inlay_hints(&path, range, version)),
             KernelEffect::LspFoldingRangeRequest { path, version } => {
-                self.with_lsp(|lsp| lsp.request_folding_range(&path, version))
+                self.with_lsp_client(&path, |lsp| lsp.request_folding_range(&path, version))
             }
             KernelEffect::LspSignatureHelpRequest { path, position } => {
-                self.with_lsp(|lsp| lsp.request_signature_help(&path, position))
+                self.with_lsp_client(&path, |lsp| lsp.request_signature_help(&path, position))
             }
             KernelEffect::LspRenameRequest {
                 path,
                 position,
                 new_name,
-            } => self.with_lsp(|lsp| lsp.request_rename(&path, position, new_name)),
+            } => self.with_lsp_client(&path, |lsp| lsp.request_rename(&path, position, new_name)),
             KernelEffect::LspFormatRequest { path } => {
-                self.with_lsp(|lsp| lsp.request_format(&path))
+                self.with_lsp_client(&path, |lsp| lsp.request_format(&path))
             }
             KernelEffect::LspRangeFormatRequest { path, range } => {
-                self.with_lsp(|lsp| lsp.request_range_format(&path, range))
+                self.with_lsp_client(&path, |lsp| lsp.request_range_format(&path, range))
             }
             KernelEffect::LspDocumentSymbolsRequest { path } => {
-                self.with_lsp(|lsp| lsp.request_document_symbols(&path))
+                self.with_lsp_client(&path, |lsp| lsp.request_document_symbols(&path))
             }
             KernelEffect::LspWorkspaceSymbolsRequest { query } => {
-                self.with_lsp(|lsp| lsp.request_workspace_symbols(query))
+                self.with_lsp(|lsp| lsp.request_workspace_symbols(&query))
             }
-            KernelEffect::LspExecuteCommand { command, arguments } => {
-                self.with_lsp(|lsp| lsp.execute_command(command, arguments))
+            KernelEffect::LspExecuteCommand { path, command } => {
+                self.with_lsp_client(&path, |lsp| lsp.execute_command(command))
             }
             KernelEffect::LspShutdown => self.with_lsp(|lsp| lsp.shutdown()),
         }

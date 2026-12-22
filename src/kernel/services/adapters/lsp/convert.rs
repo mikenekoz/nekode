@@ -1,16 +1,41 @@
+//! 协议里的类型和编辑器自己的类型互相转换。
+
+use crate::kernel::language::LanguageId;
+use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::panel::problems::{ProblemItem, ProblemRange, ProblemSeverity};
 use crate::kernel::panel::symbols::SymbolItem;
 use crate::kernel::services::ports::{
-    LspCodeAction, LspCommand, LspCompletionItem, LspHoverBlock, LspInlayHint, LspInsertTextFormat,
-    LspMarkup, LspParameterLabel, LspPosition, LspPositionEncoding, LspRange, LspResourceOp,
-    LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo, LspTextChange, LspTextEdit,
-    LspWorkspaceEdit, LspWorkspaceFileEdit,
+    LspCodeAction, LspCommand, LspCompletionItem, LspFoldingRange, LspHoverBlock, LspInlayHint,
+    LspInsertTextFormat, LspMarkup, LspParameterLabel, LspPosition, LspPositionEncoding, LspRange,
+    LspResolvedCompletion, LspResourceOp, LspServerCapabilities, LspSignatureHelpPayload,
+    LspSignatureInfo, LspTextChange, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
+use lsp_types::PositionEncodingKind;
 use rustc_hash::FxHashMap;
-use serde_json::Value;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::kernel::language::LanguageId;
+pub(super) fn position_from_lsp(position: lsp_types::Position) -> LspPosition {
+    LspPosition {
+        line: position.line,
+        character: position.character,
+    }
+}
+
+pub(super) fn position_to_lsp(position: LspPosition) -> lsp_types::Position {
+    lsp_types::Position::new(position.line, position.character)
+}
+
+pub(super) fn range_from_lsp(range: lsp_types::Range) -> LspRange {
+    LspRange {
+        start: position_from_lsp(range.start),
+        end: position_from_lsp(range.end),
+    }
+}
+
+pub(super) fn range_to_lsp(range: LspRange) -> lsp_types::Range {
+    lsp_types::Range::new(position_to_lsp(range.start), position_to_lsp(range.end))
+}
 
 pub(super) fn server_capabilities_from_lsp(
     caps: &lsp_types::ServerCapabilities,
@@ -47,53 +72,28 @@ pub(super) fn server_capabilities_from_lsp(
         }
     }
 
-    fn triggers(v: &Option<Vec<String>>) -> Vec<char> {
-        let mut out = Vec::new();
-        let Some(v) = v else {
-            return out;
+    fn triggers(texts: Option<&Vec<String>>) -> Vec<char> {
+        let single_char = |text: &String| {
+            let mut chars = text.chars();
+            chars.next().filter(|_| chars.next().is_none())
         };
-        for s in v {
-            let mut it = s.chars();
-            let Some(ch) = it.next() else {
-                continue;
-            };
-            if it.next().is_some() {
-                continue;
-            }
-            out.push(ch);
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
+        let mut triggers: Vec<char> = texts
+            .into_iter()
+            .flatten()
+            .filter_map(single_char)
+            .collect();
+        triggers.sort_unstable();
+        triggers.dedup();
+        triggers
     }
 
-    let encoding = match caps
-        .position_encoding
-        .clone()
-        .unwrap_or(lsp_types::PositionEncodingKind::UTF16)
-    {
-        kind if kind == lsp_types::PositionEncodingKind::UTF8 => LspPositionEncoding::Utf8,
-        kind if kind == lsp_types::PositionEncodingKind::UTF32 => LspPositionEncoding::Utf32,
+    let encoding = match &caps.position_encoding {
+        Some(kind) if *kind == PositionEncodingKind::UTF8 => LspPositionEncoding::Utf8,
+        Some(kind) if *kind == PositionEncodingKind::UTF32 => LspPositionEncoding::Utf32,
         _ => LspPositionEncoding::Utf16,
     };
-
-    let completion_triggers = triggers(
-        &caps
-            .completion_provider
-            .as_ref()
-            .and_then(|p| p.trigger_characters.clone()),
-    );
-    let completion_resolve = caps
-        .completion_provider
-        .as_ref()
-        .and_then(|p| p.resolve_provider)
-        .unwrap_or(false);
-    let signature_help_triggers = triggers(
-        &caps
-            .signature_help_provider
-            .as_ref()
-            .and_then(|p| p.trigger_characters.clone()),
-    );
+    let completion = caps.completion_provider.as_ref();
+    let signature_help = caps.signature_help_provider.as_ref();
 
     LspServerCapabilities {
         position_encoding: encoding,
@@ -103,507 +103,324 @@ pub(super) fn server_capabilities_from_lsp(
         document_symbols: one_of_bool(&caps.document_symbol_provider),
         workspace_symbols: one_of_bool(&caps.workspace_symbol_provider),
         code_action: code_action(&caps.code_action_provider),
-        completion: caps.completion_provider.is_some(),
-        signature_help: caps.signature_help_provider.is_some(),
+        completion: completion.is_some(),
+        signature_help: signature_help.is_some(),
         rename: one_of_bool(&caps.rename_provider),
         format: one_of_bool(&caps.document_formatting_provider),
         range_format: one_of_bool(&caps.document_range_formatting_provider),
         inlay_hints: one_of_bool(&caps.inlay_hint_provider),
         folding_range: folding(&caps.folding_range_provider),
-        completion_resolve,
-        completion_triggers,
-        signature_help_triggers,
+        completion_resolve: completion.and_then(|c| c.resolve_provider) == Some(true),
+        completion_triggers: triggers(completion.and_then(|c| c.trigger_characters.as_ref())),
+        signature_help_triggers: triggers(
+            signature_help.and_then(|help| help.trigger_characters.as_ref()),
+        ),
     }
+}
+
+/// 协议里的“种类”都是从 1 开始的编号，库没有提供取出编号的办法。
+fn kind_number(kind: impl Serialize) -> Option<u32> {
+    let number = serde_json::to_value(kind).ok()?.as_u64()?;
+    u32::try_from(number).ok()
 }
 
 pub(super) fn inlay_hints_from_lsp(hints: Vec<lsp_types::InlayHint>) -> Vec<LspInlayHint> {
-    let mut out = Vec::with_capacity(hints.len().min(128));
-
-    for hint in hints.into_iter().take(512) {
+    let hints = hints.into_iter().take(512).filter_map(|hint| {
         // 提示都画在行尾，参数名离开了参数就看不懂。
         if hint.kind == Some(lsp_types::InlayHintKind::PARAMETER) {
-            continue;
+            return None;
         }
         let label = match hint.label {
-            lsp_types::InlayHintLabel::String(s) => s,
+            lsp_types::InlayHintLabel::String(text) => text,
             lsp_types::InlayHintLabel::LabelParts(parts) => {
-                parts.into_iter().map(|p| p.value).collect::<String>()
+                parts.into_iter().map(|part| part.value).collect()
             }
         };
-
-        let label = label.trim().to_string();
-        if label.is_empty() {
-            continue;
-        }
-
-        out.push(LspInlayHint {
-            position: LspPosition {
-                line: hint.position.line,
-                character: hint.position.character,
-            },
-            label,
+        Some(LspInlayHint {
+            position: position_from_lsp(hint.position),
+            label: non_blank(label)?.trim().to_string(),
             padding_left: hint.padding_left.unwrap_or(false),
             padding_right: hint.padding_right.unwrap_or(false),
-        });
-    }
-
-    out
+        })
+    });
+    hints.collect()
 }
 
-pub(super) fn push_document_symbols(
-    path: &PathBuf,
-    symbols: &[lsp_types::DocumentSymbol],
-    level: usize,
-    out: &mut Vec<SymbolItem>,
-) {
-    for sym in symbols {
-        out.push(SymbolItem {
-            name: sym.name.clone(),
-            detail: sym.detail.clone(),
-            kind: symbol_kind_u32(sym.kind),
-            level,
-            path: path.clone(),
-            line: sym.selection_range.start.line,
-            column: sym.selection_range.start.character,
-        });
+pub(super) fn folding_ranges(ranges: Vec<lsp_types::FoldingRange>) -> Vec<LspFoldingRange> {
+    let mut ranges: Vec<_> = ranges
+        .into_iter()
+        .take(2048)
+        .filter(|range| range.start_line < range.end_line)
+        .map(|range| LspFoldingRange {
+            start_line: range.start_line,
+            end_line: range.end_line,
+        })
+        .collect();
+    ranges.sort_by_key(|range| (range.start_line, range.end_line));
+    ranges.dedup();
+    ranges
+}
 
-        if let Some(children) = sym.children.as_ref() {
-            push_document_symbols(path, children, level.saturating_add(1), out);
+pub(super) fn locations_from_lsp(locations: Vec<lsp_types::Location>) -> Vec<LocationItem> {
+    let items = locations.into_iter().filter_map(|location| {
+        Some(LocationItem {
+            path: location.uri.to_file_path().ok()?,
+            line: location.range.start.line,
+            column: location.range.start.character,
+        })
+    });
+    items.collect()
+}
+
+/// `path` 的符号；嵌套的按出现顺序摊平，层级记在 `level` 里。
+pub(super) fn document_symbols(
+    path: &Path,
+    symbols: lsp_types::DocumentSymbolResponse,
+) -> Vec<SymbolItem> {
+    fn flatten(
+        path: &Path,
+        symbols: Vec<lsp_types::DocumentSymbol>,
+        level: usize,
+        items: &mut Vec<SymbolItem>,
+    ) {
+        for symbol in symbols {
+            items.push(SymbolItem {
+                name: symbol.name,
+                detail: symbol.detail,
+                kind: kind_number(symbol.kind).unwrap_or_default(),
+                level,
+                path: path.to_path_buf(),
+                line: symbol.selection_range.start.line,
+                column: symbol.selection_range.start.character,
+            });
+            flatten(path, symbol.children.unwrap_or_default(), level + 1, items);
         }
     }
+
+    match symbols {
+        lsp_types::DocumentSymbolResponse::Nested(symbols) => {
+            let mut items = Vec::new();
+            flatten(path, symbols, 0, &mut items);
+            items
+        }
+        lsp_types::DocumentSymbolResponse::Flat(symbols) => symbols_from_lsp(symbols),
+    }
 }
 
-pub(super) fn symbol_item_from_symbol_information(
-    fallback_path: Option<&PathBuf>,
-    sym: lsp_types::SymbolInformation,
-) -> Option<SymbolItem> {
-    let path = sym
-        .location
-        .uri
-        .to_file_path()
-        .ok()
-        .or_else(|| fallback_path.cloned())?;
+pub(super) fn workspace_symbols(symbols: lsp_types::WorkspaceSymbolResponse) -> Vec<SymbolItem> {
+    let symbols = match symbols {
+        lsp_types::WorkspaceSymbolResponse::Flat(symbols) => return symbols_from_lsp(symbols),
+        lsp_types::WorkspaceSymbolResponse::Nested(symbols) => symbols,
+    };
+    let items = symbols.into_iter().filter_map(|symbol| {
+        let (uri, start) = match symbol.location {
+            lsp_types::OneOf::Left(location) => (location.uri, location.range.start),
+            lsp_types::OneOf::Right(file) => (file.uri, Default::default()),
+        };
+        symbol_item(symbol.name, symbol.container_name, symbol.kind, uri, start)
+    });
+    items.collect()
+}
 
+fn symbols_from_lsp(symbols: Vec<lsp_types::SymbolInformation>) -> Vec<SymbolItem> {
+    let items = symbols.into_iter().filter_map(|symbol| {
+        let lsp_types::Location { uri, range } = symbol.location;
+        let container = symbol.container_name;
+        symbol_item(symbol.name, container, symbol.kind, uri, range.start)
+    });
+    items.collect()
+}
+
+fn symbol_item(
+    name: String,
+    container: Option<String>,
+    kind: lsp_types::SymbolKind,
+    uri: lsp_types::Url,
+    start: lsp_types::Position,
+) -> Option<SymbolItem> {
     Some(SymbolItem {
-        name: sym.name,
-        detail: sym.container_name,
-        kind: symbol_kind_u32(sym.kind),
+        name,
+        detail: container,
+        kind: kind_number(kind).unwrap_or_default(),
         level: 0,
-        path,
-        line: sym.location.range.start.line,
-        column: sym.location.range.start.character,
+        path: uri.to_file_path().ok()?,
+        line: start.line,
+        column: start.character,
     })
 }
 
-pub(super) fn symbol_item_from_workspace_symbol(
-    sym: lsp_types::WorkspaceSymbol,
-) -> Option<SymbolItem> {
-    match sym.location {
-        lsp_types::OneOf::Left(loc) => {
-            let path = loc.uri.to_file_path().ok()?;
-            Some(SymbolItem {
-                name: sym.name,
-                detail: sym.container_name,
-                kind: symbol_kind_u32(sym.kind),
-                level: 0,
-                path,
-                line: loc.range.start.line,
-                column: loc.range.start.character,
-            })
-        }
-        lsp_types::OneOf::Right(loc) => {
-            let path = loc.uri.to_file_path().ok()?;
-            Some(SymbolItem {
-                name: sym.name,
-                detail: sym.container_name,
-                kind: symbol_kind_u32(sym.kind),
-                level: 0,
-                path,
-                line: 0,
-                column: 0,
-            })
+pub(super) fn hover_blocks(hover: lsp_types::Hover) -> Vec<LspHoverBlock> {
+    fn marked(value: lsp_types::MarkedString) -> LspHoverBlock {
+        match value {
+            lsp_types::MarkedString::String(text) => LspHoverBlock::Markdown(text),
+            lsp_types::MarkedString::LanguageString(code) => LspHoverBlock::Code {
+                language: non_blank(code.language),
+                code: code.value,
+            },
         }
     }
-}
 
-pub(super) fn symbol_kind_u32(kind: lsp_types::SymbolKind) -> u32 {
-    if kind == lsp_types::SymbolKind::FILE {
-        1
-    } else if kind == lsp_types::SymbolKind::MODULE {
-        2
-    } else if kind == lsp_types::SymbolKind::NAMESPACE {
-        3
-    } else if kind == lsp_types::SymbolKind::PACKAGE {
-        4
-    } else if kind == lsp_types::SymbolKind::CLASS {
-        5
-    } else if kind == lsp_types::SymbolKind::METHOD {
-        6
-    } else if kind == lsp_types::SymbolKind::PROPERTY {
-        7
-    } else if kind == lsp_types::SymbolKind::FIELD {
-        8
-    } else if kind == lsp_types::SymbolKind::CONSTRUCTOR {
-        9
-    } else if kind == lsp_types::SymbolKind::ENUM {
-        10
-    } else if kind == lsp_types::SymbolKind::INTERFACE {
-        11
-    } else if kind == lsp_types::SymbolKind::FUNCTION {
-        12
-    } else if kind == lsp_types::SymbolKind::VARIABLE {
-        13
-    } else if kind == lsp_types::SymbolKind::CONSTANT {
-        14
-    } else if kind == lsp_types::SymbolKind::STRING {
-        15
-    } else if kind == lsp_types::SymbolKind::NUMBER {
-        16
-    } else if kind == lsp_types::SymbolKind::BOOLEAN {
-        17
-    } else if kind == lsp_types::SymbolKind::ARRAY {
-        18
-    } else if kind == lsp_types::SymbolKind::OBJECT {
-        19
-    } else if kind == lsp_types::SymbolKind::KEY {
-        20
-    } else if kind == lsp_types::SymbolKind::NULL {
-        21
-    } else if kind == lsp_types::SymbolKind::ENUM_MEMBER {
-        22
-    } else if kind == lsp_types::SymbolKind::STRUCT {
-        23
-    } else if kind == lsp_types::SymbolKind::EVENT {
-        24
-    } else if kind == lsp_types::SymbolKind::OPERATOR {
-        25
-    } else if kind == lsp_types::SymbolKind::TYPE_PARAMETER {
-        26
-    } else {
-        0
+    match hover.contents {
+        lsp_types::HoverContents::Scalar(value) => vec![marked(value)],
+        lsp_types::HoverContents::Array(values) => values.into_iter().map(marked).collect(),
+        lsp_types::HoverContents::Markup(markup) => vec![match markup.kind {
+            lsp_types::MarkupKind::Markdown => LspHoverBlock::Markdown(markup.value),
+            lsp_types::MarkupKind::PlainText => LspHoverBlock::PlainText(markup.value),
+        }],
     }
 }
 
-pub(super) fn hover_blocks(hover: &lsp_types::Hover) -> Vec<LspHoverBlock> {
-    let mut blocks = Vec::new();
-    match &hover.contents {
-        lsp_types::HoverContents::Scalar(value) => push_marked_hover_block(value, &mut blocks),
-        lsp_types::HoverContents::Array(items) => {
-            for value in items {
-                push_marked_hover_block(value, &mut blocks);
-            }
+pub(super) fn signature_help_payload(help: lsp_types::SignatureHelp) -> LspSignatureHelpPayload {
+    let parameter = |parameter: lsp_types::ParameterInformation| match parameter.label {
+        lsp_types::ParameterLabel::Simple(text) => LspParameterLabel::Simple(text),
+        lsp_types::ParameterLabel::LabelOffsets([start, end]) => {
+            LspParameterLabel::Offsets { start, end }
         }
-        lsp_types::HoverContents::Markup(markup) => blocks.push(hover_block_from_markup(markup)),
-    }
-
-    blocks
-}
-
-pub(super) fn signature_help_payload(
-    help: &lsp_types::SignatureHelp,
-) -> Option<LspSignatureHelpPayload> {
-    let signatures = help
-        .signatures
-        .iter()
-        .map(|signature| LspSignatureInfo {
-            label: signature.label.clone(),
-            documentation: signature
-                .documentation
-                .as_ref()
-                .and_then(markup_from_documentation),
-            parameters: signature
-                .parameters
-                .as_ref()
-                .map(|parameters| {
-                    parameters
-                        .iter()
-                        .map(|parameter| parameter_label(&parameter.label))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-        })
-        .collect::<Vec<_>>();
-
-    if signatures.is_empty() {
-        None
-    } else {
-        Some(LspSignatureHelpPayload {
-            signatures,
-            active_signature: help.active_signature,
-            active_parameter: help.active_parameter,
-        })
+    };
+    let signature = |signature: lsp_types::SignatureInformation| LspSignatureInfo {
+        label: signature.label,
+        documentation: signature.documentation.and_then(markup_from_lsp),
+        parameters: signature
+            .parameters
+            .into_iter()
+            .flatten()
+            .map(parameter)
+            .collect(),
+    };
+    LspSignatureHelpPayload {
+        signatures: help.signatures.into_iter().map(signature).collect(),
+        active_signature: help.active_signature,
+        active_parameter: help.active_parameter,
     }
 }
 
-fn hover_block_from_markup(markup: &lsp_types::MarkupContent) -> LspHoverBlock {
-    match markup.kind {
-        lsp_types::MarkupKind::Markdown => LspHoverBlock::Markdown(markup.value.clone()),
-        _ => LspHoverBlock::PlainText(markup.value.clone()),
-    }
-}
-
-pub(super) fn markup_from_documentation(doc: &lsp_types::Documentation) -> Option<LspMarkup> {
-    match doc {
-        lsp_types::Documentation::String(text) if !text.trim().is_empty() => {
-            Some(LspMarkup::PlainText(text.clone()))
-        }
-        lsp_types::Documentation::MarkupContent(markup) if !markup.value.trim().is_empty() => {
+fn markup_from_lsp(documentation: lsp_types::Documentation) -> Option<LspMarkup> {
+    match documentation {
+        lsp_types::Documentation::String(text) => non_blank(text).map(LspMarkup::PlainText),
+        lsp_types::Documentation::MarkupContent(markup) => {
+            let text = non_blank(markup.value)?;
             Some(match markup.kind {
-                lsp_types::MarkupKind::Markdown => LspMarkup::Markdown(markup.value.clone()),
-                _ => LspMarkup::PlainText(markup.value.clone()),
+                lsp_types::MarkupKind::Markdown => LspMarkup::Markdown(text),
+                lsp_types::MarkupKind::PlainText => LspMarkup::PlainText(text),
             })
         }
-        _ => None,
     }
 }
 
-fn parameter_label(param: &lsp_types::ParameterLabel) -> LspParameterLabel {
-    match param {
-        lsp_types::ParameterLabel::Simple(text) => LspParameterLabel::Simple(text.clone()),
-        lsp_types::ParameterLabel::LabelOffsets([start, end]) => LspParameterLabel::Offsets {
-            start: *start,
-            end: *end,
-        },
-    }
+fn documentation_text(documentation: lsp_types::Documentation) -> Option<String> {
+    let (LspMarkup::Markdown(text) | LspMarkup::PlainText(text)) = markup_from_lsp(documentation)?;
+    Some(text.trim().to_string())
 }
 
-fn push_marked_hover_block(value: &lsp_types::MarkedString, out: &mut Vec<LspHoverBlock>) {
-    match value {
-        lsp_types::MarkedString::String(text) if !text.trim().is_empty() => {
-            out.push(LspHoverBlock::Markdown(text.clone()))
-        }
-        lsp_types::MarkedString::LanguageString(language) if !language.value.trim().is_empty() => {
-            out.push(LspHoverBlock::Code {
-                language: Some(language.language.clone()).filter(|item| !item.trim().is_empty()),
-                code: language.value.clone(),
-            })
-        }
-        _ => {}
-    }
+fn non_blank(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
 }
 
-pub(super) fn documentation_text(doc: &lsp_types::Documentation) -> Option<String> {
-    markup_from_documentation(doc).map(|markup| match markup {
-        LspMarkup::Markdown(text) | LspMarkup::PlainText(text) => text,
-    })
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct DefinitionPreviewTarget {
+/// 定义在哪：跳过去时光标的位置，和整段定义的范围。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DefinitionTarget {
     pub path: PathBuf,
-    pub anchor_line: u32,
-    pub anchor_column: u32,
-    pub range: Option<LspRange>,
+    pub anchor: LspPosition,
+    pub range: LspRange,
 }
 
-fn preview_from_location(loc: &lsp_types::Location) -> Option<DefinitionPreviewTarget> {
-    let path = loc.uri.to_file_path().ok()?;
-    Some(DefinitionPreviewTarget {
-        path,
-        anchor_line: loc.range.start.line,
-        anchor_column: loc.range.start.character,
-        range: Some(range_from_lsp(loc.range)),
-    })
-}
-
-fn preview_from_link(link: &lsp_types::LocationLink) -> Option<DefinitionPreviewTarget> {
-    let path = link.target_uri.to_file_path().ok()?;
-    Some(DefinitionPreviewTarget {
-        path,
-        anchor_line: link.target_selection_range.start.line,
-        anchor_column: link.target_selection_range.start.character,
-        range: Some(range_from_lsp(link.target_range)),
-    })
-}
-
-pub(super) fn definition_preview_target(
-    resp: lsp_types::GotoDefinitionResponse,
-) -> Option<DefinitionPreviewTarget> {
-    match resp {
-        lsp_types::GotoDefinitionResponse::Scalar(loc) => preview_from_location(&loc),
-        lsp_types::GotoDefinitionResponse::Array(locs) => {
-            locs.first().and_then(preview_from_location)
+/// 有好几处定义时取第一处。
+pub(super) fn definition_target(
+    response: lsp_types::GotoDefinitionResponse,
+) -> Option<DefinitionTarget> {
+    let (uri, name, whole) = match response {
+        lsp_types::GotoDefinitionResponse::Scalar(at) => (at.uri, at.range, at.range),
+        lsp_types::GotoDefinitionResponse::Array(locations) => {
+            let at = locations.into_iter().next()?;
+            (at.uri, at.range, at.range)
         }
-        lsp_types::GotoDefinitionResponse::Link(links) => links.first().and_then(preview_from_link),
-    }
+        lsp_types::GotoDefinitionResponse::Link(links) => {
+            let link = links.into_iter().next()?;
+            (
+                link.target_uri,
+                link.target_selection_range,
+                link.target_range,
+            )
+        }
+    };
+    Some(DefinitionTarget {
+        path: uri.to_file_path().ok()?,
+        anchor: position_from_lsp(name.start),
+        range: range_from_lsp(whole),
+    })
 }
 
-pub(super) fn definition_location(
-    resp: lsp_types::GotoDefinitionResponse,
-) -> Option<(PathBuf, u32, u32)> {
-    definition_preview_target(resp)
-        .map(|target| (target.path, target.anchor_line, target.anchor_column))
-}
-
-pub(super) fn completion_item_kind_u32(kind: lsp_types::CompletionItemKind) -> u32 {
-    use lsp_types::CompletionItemKind as Kind;
-
-    if kind == Kind::TEXT {
-        1
-    } else if kind == Kind::METHOD {
-        2
-    } else if kind == Kind::FUNCTION {
-        3
-    } else if kind == Kind::CONSTRUCTOR {
-        4
-    } else if kind == Kind::FIELD {
-        5
-    } else if kind == Kind::VARIABLE {
-        6
-    } else if kind == Kind::CLASS {
-        7
-    } else if kind == Kind::INTERFACE {
-        8
-    } else if kind == Kind::MODULE {
-        9
-    } else if kind == Kind::PROPERTY {
-        10
-    } else if kind == Kind::UNIT {
-        11
-    } else if kind == Kind::VALUE {
-        12
-    } else if kind == Kind::ENUM {
-        13
-    } else if kind == Kind::KEYWORD {
-        14
-    } else if kind == Kind::SNIPPET {
-        15
-    } else if kind == Kind::COLOR {
-        16
-    } else if kind == Kind::FILE {
-        17
-    } else if kind == Kind::REFERENCE {
-        18
-    } else if kind == Kind::FOLDER {
-        19
-    } else if kind == Kind::ENUM_MEMBER {
-        20
-    } else if kind == Kind::CONSTANT {
-        21
-    } else if kind == Kind::STRUCT {
-        22
-    } else if kind == Kind::EVENT {
-        23
-    } else if kind == Kind::OPERATOR {
-        24
-    } else if kind == Kind::TYPE_PARAMETER {
-        25
-    } else {
-        0
-    }
-}
-
-pub(super) fn insert_text_format(fmt: Option<lsp_types::InsertTextFormat>) -> LspInsertTextFormat {
-    match fmt {
-        Some(fmt) if fmt == lsp_types::InsertTextFormat::SNIPPET => LspInsertTextFormat::Snippet,
-        _ => LspInsertTextFormat::PlainText,
-    }
-}
-
+/// 补全的列表，和“列表不完整，接着打字要重新问”。
 pub(super) fn completion_items(
-    resp: lsp_types::CompletionResponse,
+    response: lsp_types::CompletionResponse,
 ) -> (Vec<LspCompletionItem>, bool) {
-    let (items, mut is_incomplete) = match resp {
+    const MAX_ITEMS: usize = 200;
+    let (items, is_incomplete) = match response {
         lsp_types::CompletionResponse::Array(items) => (items, false),
         lsp_types::CompletionResponse::List(list) => (list.items, list.is_incomplete),
     };
-
-    let mut out = Vec::with_capacity(items.len().min(64));
-    let mut next_id = 1u64;
-    let truncated = items.len() > 200;
-
-    for item in items.into_iter().take(200) {
-        let label = item.label.trim().to_string();
-        if label.is_empty() {
-            continue;
-        }
-
-        let detail = item.detail;
-        let kind = item.kind.map(completion_item_kind_u32).filter(|k| *k != 0);
-        let documentation = item
-            .documentation
-            .as_ref()
-            .and_then(documentation_text)
-            .map(|d| d.trim().to_string())
-            .filter(|d| !d.is_empty());
-        let sort_text = item.sort_text;
-        let filter_text = item.filter_text;
-        let insert_text_format = insert_text_format(item.insert_text_format);
-        let additional_text_edits = item
-            .additional_text_edits
-            .unwrap_or_default()
-            .into_iter()
-            .map(|edit| LspTextEdit {
-                range: range_from_lsp(edit.range),
-                new_text: edit.new_text,
-            })
-            .collect::<Vec<_>>();
-        let command = item.command.map(command_from_lsp);
-        let data = item.data;
-
-        let mut insert_range = None;
-        let mut replace_range = None;
-        let mut insert_text = None;
-
-        if let Some(text_edit) = item.text_edit {
-            match text_edit {
-                lsp_types::CompletionTextEdit::Edit(edit) => {
-                    let range = range_from_lsp(edit.range);
-                    insert_range = Some(range);
-                    replace_range = Some(range);
-                    insert_text = Some(edit.new_text);
-                }
-                lsp_types::CompletionTextEdit::InsertAndReplace(edit) => {
-                    insert_range = Some(range_from_lsp(edit.insert));
-                    replace_range = Some(range_from_lsp(edit.replace));
-                    insert_text = Some(edit.new_text);
-                }
-            }
-        }
-
-        if insert_text.is_none() {
-            insert_text = item.insert_text;
-        }
-
-        let insert_text = insert_text.unwrap_or_else(|| label.clone());
-
-        let id = next_id;
-        next_id = next_id.saturating_add(1);
-
-        out.push(LspCompletionItem {
-            id,
-            label,
-            detail,
+    let is_incomplete = is_incomplete || items.len() > MAX_ITEMS;
+    let items = items.into_iter().take(MAX_ITEMS).filter_map(|mut item| {
+        let label = non_blank(std::mem::take(&mut item.label))?
+            .trim()
+            .to_string();
+        let kind = item.kind.and_then(kind_number);
+        let sort_text = item.sort_text.take();
+        let filter_text = item.filter_text.take();
+        let data = item.data.take();
+        let details = resolved_completion(item);
+        Some(LspCompletionItem {
+            id: LspCompletionItem::next_id(),
             kind,
-            documentation,
-            insert_text,
-            insert_text_format,
-            insert_range,
-            replace_range,
+            detail: details.detail,
+            documentation: details.documentation,
+            insert_text: details.insert_text.unwrap_or_else(|| label.clone()),
+            insert_text_format: details.insert_text_format.unwrap_or_default(),
+            replace_range: details.replace_range,
             sort_text,
             filter_text,
-            additional_text_edits,
-            command,
+            additional_text_edits: details.additional_text_edits,
+            command: details.command,
             data,
-        });
-    }
-
-    if truncated {
-        is_incomplete = true;
-    }
-
-    (out, is_incomplete)
+            label,
+        })
+    });
+    (items.collect(), is_incomplete)
 }
 
-pub(super) fn completion_item_kind_from_u32(kind: u32) -> Option<lsp_types::CompletionItemKind> {
-    serde_json::from_value(Value::from(kind as i64)).ok()
+pub(super) fn resolved_completion(item: lsp_types::CompletionItem) -> LspResolvedCompletion {
+    let (insert_text, replace_range) = match item.text_edit {
+        Some(lsp_types::CompletionTextEdit::Edit(edit)) => (Some(edit.new_text), Some(edit.range)),
+        Some(lsp_types::CompletionTextEdit::InsertAndReplace(edit)) => {
+            (Some(edit.new_text), Some(edit.replace))
+        }
+        None => (item.insert_text, None),
+    };
+    let insert_text_format = match item.insert_text_format {
+        Some(lsp_types::InsertTextFormat::SNIPPET) => LspInsertTextFormat::Snippet,
+        _ => LspInsertTextFormat::PlainText,
+    };
+    LspResolvedCompletion {
+        detail: item.detail.and_then(non_blank),
+        documentation: item.documentation.and_then(documentation_text),
+        // 没有给要插入的文字，格式也就不算数。
+        insert_text_format: insert_text.is_some().then_some(insert_text_format),
+        insert_text,
+        replace_range: replace_range.map(range_from_lsp),
+        additional_text_edits: text_edits_from_lsp(item.additional_text_edits.unwrap_or_default()),
+        command: item.command.map(command_from_lsp),
+    }
 }
 
+/// 取补全项的详情时，要把它原样交还给服务器。
 pub(super) fn completion_item_to_lsp(item: &LspCompletionItem) -> lsp_types::CompletionItem {
-    let mut out = lsp_types::CompletionItem {
+    let kind = item
+        .kind
+        .and_then(|kind| serde_json::from_value(kind.into()).ok());
+    lsp_types::CompletionItem {
         label: item.label.clone(),
         detail: item.detail.clone(),
-        kind: item.kind.and_then(completion_item_kind_from_u32),
+        kind,
         sort_text: item.sort_text.clone(),
         filter_text: item.filter_text.clone(),
         insert_text: Some(item.insert_text.clone()),
@@ -611,283 +428,169 @@ pub(super) fn completion_item_to_lsp(item: &LspCompletionItem) -> lsp_types::Com
             LspInsertTextFormat::PlainText => lsp_types::InsertTextFormat::PLAIN_TEXT,
             LspInsertTextFormat::Snippet => lsp_types::InsertTextFormat::SNIPPET,
         }),
+        text_edit: item.replace_range.map(|range| {
+            lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
+                range: range_to_lsp(range),
+                new_text: item.insert_text.clone(),
+            })
+        }),
         data: item.data.clone(),
         ..Default::default()
-    };
-
-    if let Some(range) = item.replace_range {
-        out.text_edit = Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
-            range: lsp_types::Range {
-                start: lsp_types::Position {
-                    line: range.start.line,
-                    character: range.start.character,
-                },
-                end: lsp_types::Position {
-                    line: range.end.line,
-                    character: range.end.character,
-                },
-            },
-            new_text: item.insert_text.clone(),
-        }));
     }
-
-    out
 }
 
 pub(super) fn code_actions_from_lsp(
     items: Vec<lsp_types::CodeActionOrCommand>,
 ) -> Vec<LspCodeAction> {
-    let mut out = Vec::with_capacity(items.len().min(64));
-
-    for item in items.into_iter().take(200) {
-        match item {
-            lsp_types::CodeActionOrCommand::Command(cmd) => {
-                let title = cmd.title.clone();
-                out.push(LspCodeAction {
-                    title,
-                    kind: None,
-                    is_preferred: false,
-                    edit: None,
-                    command: Some(command_from_lsp(cmd)),
-                });
-            }
-            lsp_types::CodeActionOrCommand::CodeAction(action) => {
-                if action.disabled.is_some() {
-                    continue;
-                }
-
-                let edit = action.edit.map(workspace_edit_from_lsp);
-                let command = action.command.map(command_from_lsp);
-
-                out.push(LspCodeAction {
-                    title: action.title,
-                    kind: action.kind.map(|k| k.as_str().to_string()),
-                    is_preferred: action.is_preferred.unwrap_or(false),
-                    edit,
-                    command,
-                });
-            }
+    let actions = items.into_iter().take(200).filter_map(|item| match item {
+        lsp_types::CodeActionOrCommand::Command(command) => Some(LspCodeAction {
+            title: command.title.clone(),
+            kind: None,
+            is_preferred: false,
+            edit: None,
+            command: Some(command_from_lsp(command)),
+        }),
+        lsp_types::CodeActionOrCommand::CodeAction(action) => {
+            action.disabled.is_none().then(|| LspCodeAction {
+                title: action.title,
+                kind: action.kind.map(|kind| kind.as_str().to_string()),
+                is_preferred: action.is_preferred.unwrap_or(false),
+                edit: action.edit.map(workspace_edit_from_lsp),
+                command: action.command.map(command_from_lsp),
+            })
         }
-    }
-
-    out
+    });
+    actions.collect()
 }
 
-pub(super) fn command_from_lsp(command: lsp_types::Command) -> LspCommand {
+fn command_from_lsp(command: lsp_types::Command) -> LspCommand {
     LspCommand {
         command: command.command,
         arguments: command.arguments.unwrap_or_default(),
     }
 }
 
+pub(super) fn text_edits_from_lsp(edits: Vec<lsp_types::TextEdit>) -> Vec<LspTextEdit> {
+    let edits = edits.into_iter().map(|edit| LspTextEdit {
+        range: range_from_lsp(edit.range),
+        new_text: edit.new_text,
+    });
+    edits.collect()
+}
+
 pub(super) fn workspace_edit_from_lsp(edit: lsp_types::WorkspaceEdit) -> LspWorkspaceEdit {
     let mut by_path: FxHashMap<PathBuf, Vec<LspTextEdit>> = FxHashMap::default();
-    let mut resource_ops: Vec<LspResourceOp> = Vec::new();
-
-    if let Some(changes) = edit.changes {
-        for (uri, edits) in changes {
-            let Ok(path) = uri.to_file_path() else {
-                continue;
-            };
-            let out = by_path.entry(path).or_default();
-            for edit in edits {
-                out.push(LspTextEdit {
-                    range: range_from_lsp(edit.range),
-                    new_text: edit.new_text,
-                });
-            }
+    let mut add_edits = |uri: lsp_types::Url, edits: Vec<lsp_types::TextEdit>| {
+        if let (Ok(path), false) = (uri.to_file_path(), edits.is_empty()) {
+            let of_path = by_path.entry(path).or_default();
+            of_path.extend(text_edits_from_lsp(edits));
         }
-    }
+    };
+    let mut add_document = |document: lsp_types::TextDocumentEdit| {
+        let edits = document.edits.into_iter().map(|edit| match edit {
+            lsp_types::OneOf::Left(edit) => edit,
+            lsp_types::OneOf::Right(edit) => edit.text_edit,
+        });
+        add_edits(document.text_document.uri, edits.collect());
+    };
 
-    if let Some(doc_changes) = edit.document_changes {
-        match doc_changes {
-            lsp_types::DocumentChanges::Edits(edits) => {
-                for doc in edits {
-                    merge_text_document_edits(&mut by_path, doc);
-                }
-            }
-            lsp_types::DocumentChanges::Operations(ops) => {
-                for op in ops {
-                    match op {
-                        lsp_types::DocumentChangeOperation::Edit(doc) => {
-                            merge_text_document_edits(&mut by_path, doc);
-                        }
-                        lsp_types::DocumentChangeOperation::Op(op) => match op {
-                            lsp_types::ResourceOp::Create(create) => {
-                                if let Ok(path) = create.uri.to_file_path() {
-                                    let overwrite = create
-                                        .options
-                                        .as_ref()
-                                        .and_then(|o| o.overwrite)
-                                        .unwrap_or(false);
-                                    let ignore_if_exists = create
-                                        .options
-                                        .as_ref()
-                                        .and_then(|o| o.ignore_if_exists)
-                                        .unwrap_or(false);
-                                    resource_ops.push(LspResourceOp::CreateFile {
-                                        path,
-                                        overwrite,
-                                        ignore_if_exists,
-                                    });
-                                }
-                            }
-                            lsp_types::ResourceOp::Rename(rename) => {
-                                let Ok(old_path) = rename.old_uri.to_file_path() else {
-                                    continue;
-                                };
-                                let Ok(new_path) = rename.new_uri.to_file_path() else {
-                                    continue;
-                                };
-                                let overwrite = rename
-                                    .options
-                                    .as_ref()
-                                    .and_then(|o| o.overwrite)
-                                    .unwrap_or(false);
-                                let ignore_if_exists = rename
-                                    .options
-                                    .as_ref()
-                                    .and_then(|o| o.ignore_if_exists)
-                                    .unwrap_or(false);
-                                resource_ops.push(LspResourceOp::RenameFile {
-                                    old_path,
-                                    new_path,
-                                    overwrite,
-                                    ignore_if_exists,
-                                });
-                            }
-                            lsp_types::ResourceOp::Delete(delete) => {
-                                if let Ok(path) = delete.uri.to_file_path() {
-                                    let recursive = delete
-                                        .options
-                                        .as_ref()
-                                        .and_then(|o| o.recursive)
-                                        .unwrap_or(false);
-                                    let ignore_if_not_exists = delete
-                                        .options
-                                        .as_ref()
-                                        .and_then(|o| o.ignore_if_not_exists)
-                                        .unwrap_or(false);
-                                    resource_ops.push(LspResourceOp::DeleteFile {
-                                        path,
-                                        recursive,
-                                        ignore_if_not_exists,
-                                    });
-                                }
-                            }
-                        },
+    let mut resource_ops = Vec::new();
+    match edit.document_changes {
+        Some(lsp_types::DocumentChanges::Edits(documents)) => {
+            documents.into_iter().for_each(&mut add_document);
+        }
+        Some(lsp_types::DocumentChanges::Operations(operations)) => {
+            for operation in operations {
+                match operation {
+                    lsp_types::DocumentChangeOperation::Edit(document) => add_document(document),
+                    lsp_types::DocumentChangeOperation::Op(op) => {
+                        resource_ops.extend(resource_op_from_lsp(op));
                     }
                 }
+            }
+        }
+        // 两种写法只会用一种；都给了就以上面的为准，不然会改两遍。
+        None => {
+            for (uri, edits) in edit.changes.unwrap_or_default() {
+                add_edits(uri, edits);
             }
         }
     }
 
     let changes = by_path
         .into_iter()
-        .filter_map(|(path, edits)| {
-            if edits.is_empty() {
-                None
-            } else {
-                Some(LspWorkspaceFileEdit { path, edits })
-            }
-        })
-        .collect();
-
+        .map(|(path, edits)| LspWorkspaceFileEdit { path, edits });
     LspWorkspaceEdit {
-        changes,
+        changes: changes.collect(),
         resource_ops,
     }
 }
 
-pub(super) fn merge_text_document_edits(
-    by_path: &mut FxHashMap<PathBuf, Vec<LspTextEdit>>,
-    doc: lsp_types::TextDocumentEdit,
-) {
-    let Ok(path) = doc.text_document.uri.to_file_path() else {
-        return;
-    };
-
-    let out = by_path.entry(path).or_default();
-    for edit in doc.edits {
-        let edit = match edit {
-            lsp_types::OneOf::Left(edit) => edit,
-            lsp_types::OneOf::Right(edit) => edit.text_edit,
-        };
-        out.push(LspTextEdit {
-            range: range_from_lsp(edit.range),
-            new_text: edit.new_text,
-        });
-    }
+fn resource_op_from_lsp(op: lsp_types::ResourceOp) -> Option<LspResourceOp> {
+    Some(match op {
+        lsp_types::ResourceOp::Create(create) => {
+            let options = create.options;
+            LspResourceOp::CreateFile {
+                path: create.uri.to_file_path().ok()?,
+                overwrite: options.as_ref().and_then(|o| o.overwrite) == Some(true),
+                ignore_if_exists: options.and_then(|o| o.ignore_if_exists) == Some(true),
+            }
+        }
+        lsp_types::ResourceOp::Rename(rename) => {
+            let options = rename.options;
+            LspResourceOp::RenameFile {
+                old_path: rename.old_uri.to_file_path().ok()?,
+                new_path: rename.new_uri.to_file_path().ok()?,
+                overwrite: options.as_ref().and_then(|o| o.overwrite) == Some(true),
+                ignore_if_exists: options.and_then(|o| o.ignore_if_exists) == Some(true),
+            }
+        }
+        lsp_types::ResourceOp::Delete(delete) => {
+            let options = delete.options;
+            LspResourceOp::DeleteFile {
+                path: delete.uri.to_file_path().ok()?,
+                recursive: options.as_ref().and_then(|o| o.recursive) == Some(true),
+                ignore_if_not_exists: options.and_then(|o| o.ignore_if_not_exists) == Some(true),
+            }
+        }
+    })
 }
 
 pub(super) fn diagnostics_from_params(
     params: lsp_types::PublishDiagnosticsParams,
 ) -> Option<(PathBuf, Vec<ProblemItem>)> {
     let path = params.uri.to_file_path().ok()?;
-
-    let mut items = Vec::with_capacity(params.diagnostics.len());
-    for diag in params.diagnostics {
-        let severity = match diag.severity {
-            Some(lsp_types::DiagnosticSeverity::ERROR) => ProblemSeverity::Error,
-            Some(lsp_types::DiagnosticSeverity::WARNING) => ProblemSeverity::Warning,
-            Some(lsp_types::DiagnosticSeverity::INFORMATION) => ProblemSeverity::Information,
-            Some(lsp_types::DiagnosticSeverity::HINT) => ProblemSeverity::Hint,
-            _ => ProblemSeverity::Information,
-        };
-
-        items.push(ProblemItem {
+    let items = params
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| ProblemItem {
             path: path.clone(),
             range: ProblemRange {
-                start_line: diag.range.start.line,
-                start_col: diag.range.start.character,
-                end_line: diag.range.end.line,
-                end_col: diag.range.end.character,
+                start_line: diagnostic.range.start.line,
+                start_col: diagnostic.range.start.character,
+                end_line: diagnostic.range.end.line,
+                end_col: diagnostic.range.end.character,
             },
-            severity,
-            message: diag.message,
-            source: diag.source,
+            severity: match diagnostic.severity {
+                Some(lsp_types::DiagnosticSeverity::ERROR) => ProblemSeverity::Error,
+                Some(lsp_types::DiagnosticSeverity::WARNING) => ProblemSeverity::Warning,
+                Some(lsp_types::DiagnosticSeverity::HINT) => ProblemSeverity::Hint,
+                _ => ProblemSeverity::Information,
+            },
+            message: diagnostic.message,
+            source: diagnostic.source,
         });
-    }
-
+    let items = items.collect();
     Some((path, items))
 }
 
 pub(super) fn text_change_event(
     change: LspTextChange,
 ) -> lsp_types::TextDocumentContentChangeEvent {
-    match change.range {
-        Some(range) => lsp_types::TextDocumentContentChangeEvent {
-            range: Some(lsp_types::Range {
-                start: lsp_types::Position {
-                    line: range.start.line,
-                    character: range.start.character,
-                },
-                end: lsp_types::Position {
-                    line: range.end.line,
-                    character: range.end.character,
-                },
-            }),
-            range_length: None,
-            text: change.text,
-        },
-        None => lsp_types::TextDocumentContentChangeEvent {
-            range: None,
-            range_length: None,
-            text: change.text,
-        },
-    }
-}
-
-pub(super) fn range_from_lsp(range: lsp_types::Range) -> LspRange {
-    LspRange {
-        start: LspPosition {
-            line: range.start.line,
-            character: range.start.character,
-        },
-        end: LspPosition {
-            line: range.end.line,
-            character: range.end.character,
-        },
+    lsp_types::TextDocumentContentChangeEvent {
+        range: change.range.map(range_to_lsp),
+        range_length: None,
+        text: change.text,
     }
 }
 
@@ -899,14 +602,12 @@ pub(super) fn path_to_url(path: &Path) -> Option<lsp_types::Url> {
     lsp_types::Url::from_file_path(path).ok()
 }
 
-pub(super) fn workspace_folders_for_root(root: &Path) -> Option<Vec<lsp_types::WorkspaceFolder>> {
-    let uri = path_to_url(root)?;
-    let name = root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("workspace")
-        .to_string();
-    Some(vec![lsp_types::WorkspaceFolder { uri, name }])
+pub(super) fn workspace_folder(root: &Path) -> Option<lsp_types::WorkspaceFolder> {
+    let name = root.file_name().and_then(|name| name.to_str());
+    Some(lsp_types::WorkspaceFolder {
+        uri: path_to_url(root)?,
+        name: name.unwrap_or("workspace").to_string(),
+    })
 }
 
 pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {

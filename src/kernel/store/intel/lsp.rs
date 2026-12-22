@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use super::super::util::{open_tabs_for_path, resolve_renamed_path};
 use super::super::DispatchResult;
-use super::completion::{chosen_item_id, filter_completion_items, sort_completion_items};
+use super::completion::{chosen_item, filter_completion_items, sort_completion_items};
 use super::hover::hover_text;
 use super::signature_help::signature_text;
 
@@ -384,7 +384,13 @@ impl super::super::Store {
 
         self.state.ui.hover.clear();
         let completion = &mut self.state.ui.completion;
-        let selected_id = chosen_item_id(completion);
+        // 编号只在一份列表里有效，换了列表要按名字找回来。
+        let chosen = chosen_item(completion).map(|item| (item.raw.label.clone(), item.raw.kind));
+        let selected_id = chosen.and_then(|(label, kind)| {
+            let is_chosen = |raw: &LspCompletionItem| raw.label == label && raw.kind == kind;
+            let item = all_items.iter().find(|item| is_chosen(&item.raw))?;
+            Some(item.raw.id)
+        });
         completion.all_items = all_items;
         completion.filtered_prefix = None;
         filter_completion_items(completion, &at, selected_id);

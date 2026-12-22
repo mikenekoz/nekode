@@ -240,12 +240,14 @@ impl CompletionPopupState {
 
     /// 选中项的说明和附带编辑（例如自动 import）还没取过时，去取。
     pub(in crate::kernel) fn resolve_selected(&mut self) -> Option<Effect> {
+        let path = &self.request.as_ref()?.path;
         let item_idx = *self.visible_indices.get(self.selected)?;
         let item = self.all_items.get_mut(item_idx)?;
         if !std::mem::take(&mut item.needs_resolve) {
             return None;
         }
         Some(Effect::LspCompletionResolveRequest {
+            path: path.clone(),
             item: Box::new(item.raw.clone()),
         })
     }

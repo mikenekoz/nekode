@@ -1,10 +1,9 @@
-use serde_json::Value;
 use std::path::PathBuf;
 
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::services::ports::{
-    LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding, LspRange,
-    LspResourceOp, LspWorkspaceFileEdit,
+    LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding,
+    LspRange, LspResourceOp, LspWorkspaceFileEdit,
 };
 use crate::models::{Matcher, OpId};
 
@@ -85,6 +84,7 @@ pub enum Effect {
         trigger: LspCompletionTriggerContext,
     },
     LspCompletionResolveRequest {
+        path: PathBuf,
         item: Box<LspCompletionItem>,
     },
     LspSignatureHelpRequest {
@@ -113,8 +113,8 @@ pub enum Effect {
         version: u64,
     },
     LspExecuteCommand {
-        command: String,
-        arguments: Vec<Value>,
+        path: PathBuf,
+        command: LspCommand,
     },
     LspShutdown,
     ApplyFileEdits {

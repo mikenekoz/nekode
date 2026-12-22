@@ -5,7 +5,7 @@ use crate::core::Command;
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::EditorTabState;
 use crate::kernel::lsp_registry::is_lsp_source_path;
-use crate::kernel::services::adapters::lsp::HoverRequestOptions;
+use crate::kernel::services::adapters::lsp::LspClient;
 use crate::kernel::services::adapters::LspService;
 use crate::kernel::services::ports::config::LspInputTimingConfig;
 use crate::kernel::services::ports::lsp::position_at_char;
@@ -120,6 +120,15 @@ impl Workbench {
         }
     }
 
+    /// 只找管 `path` 的那个服务器；没有就什么都不做。
+    pub(super) fn with_lsp_client(&mut self, path: &Path, run: impl FnOnce(&mut LspClient)) {
+        self.with_lsp(|service| {
+            if let Some(client) = service.client_for(path) {
+                run(client);
+            }
+        });
+    }
+
     /// 正在编辑的标签页，前提是语言服务器可用且管这种文件。
     fn lsp_editing_tab(&self) -> Option<(&EditorTabState, &Path)> {
         self.kernel_services.get::<LspService>()?;
@@ -181,11 +190,10 @@ impl Workbench {
 
     pub(super) fn request_hover(&mut self, path: &Path, position: LspPosition) {
         let config = &self.store.state().editor.config.lsp_hover;
-        let options = HoverRequestOptions {
-            include_definition_source: config.show_definition_source,
-            definition_max_lines: config.definition_max_lines_clamped(),
-        };
-        self.with_lsp(|service| service.request_hover(path, position, options));
+        let preview_lines = config
+            .show_definition_source
+            .then(|| config.definition_max_lines_clamped());
+        self.with_lsp_client(path, |lsp| lsp.request_hover(path, position, preview_lines));
     }
 
     /// 内容或可见范围变了：等手停下来，再重新请求 inlay hint 和折叠范围。

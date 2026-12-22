@@ -88,8 +88,8 @@ impl super::Store {
 
         if let Some(command) = item.raw.command {
             effects.push(Effect::LspExecuteCommand {
-                command: command.command,
-                arguments: command.arguments,
+                path: request.path.clone(),
+                command,
             });
         }
         DispatchResult {

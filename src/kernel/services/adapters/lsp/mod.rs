@@ -1,160 +1,120 @@
+//! 语言服务器客户端：每种语言、每个工程各连一个服务器。
+
 use crate::core::Service;
-use crate::kernel::services::ports::{
-    LspClientKey, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspRange,
-    LspServerKind, LspTextChange,
-};
+use crate::kernel::lsp_registry::ProjectRoots;
+use crate::kernel::lsp_status::LspServerPhase;
+use crate::kernel::services::ports::{LspClientKey, LspServerKind, LspTextChange};
 use crate::kernel::services::KernelServiceContext;
-use lsp_server::RequestId;
+use crate::kernel::Action;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicI32;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use crate::kernel::lsp_registry::ProjectRoots;
-use crate::kernel::lsp_status::LspServerPhase;
-use crate::kernel::Action;
-
+mod answers;
 mod convert;
 mod definition_preview;
 mod launch;
 mod process;
+mod reader;
 mod requests;
 mod sync;
-mod wire;
 
 use launch::launch_plan;
-use wire::{LspProcess, LspRequestKind};
+use process::LspProcess;
+use requests::InFlightRequests;
+
+/// 用什么命令启动语言服务器；没指定的部分用自己找到的。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LspLaunchSettings {
+    /// 命令和参数。指定了它，所有语言都用它。
+    pub global: Option<(String, Vec<String>)>,
+    pub servers: FxHashMap<LspServerKind, LspServerSettings>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct LspServerCommandOverride {
+pub struct LspServerSettings {
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
     pub initialization_options: Option<Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HoverRequestOptions {
-    pub include_definition_source: bool,
-    pub definition_max_lines: usize,
+#[derive(Debug, Clone, Default, PartialEq)]
+struct LaunchCommand {
+    command: String,
+    args: Vec<String>,
+    initialization_options: Option<Value>,
 }
 
-impl HoverRequestOptions {
-    pub(crate) fn sanitized(self) -> Self {
-        Self {
-            include_definition_source: self.include_definition_source,
-            definition_max_lines: self.definition_max_lines.clamp(20, 2000),
-        }
-    }
-}
-
-#[cfg(test)]
-use std::time::Duration;
-#[cfg(test)]
-use wire::handle_response;
-
-/// LSP hub service: manages per-(language,root) LSP clients.
 pub struct LspService {
     workspace_root: PathBuf,
     roots: ProjectRoots,
     ctx: KernelServiceContext,
-    command_override: Option<(String, Vec<String>, Option<Value>)>,
-    server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
+    launch: LspLaunchSettings,
     clients: FxHashMap<LspClientKey, LspClient>,
     /// 找过但没找到的服务器，不再反复查找；重新加载设置时清空。
     missing: FxHashSet<LspClientKey>,
 }
 
 impl LspService {
-    pub fn new(workspace_root: PathBuf, ctx: KernelServiceContext) -> Self {
+    pub fn new(
+        workspace_root: PathBuf,
+        launch: LspLaunchSettings,
+        ctx: KernelServiceContext,
+    ) -> Self {
         Self {
             workspace_root,
             roots: ProjectRoots::default(),
             ctx,
-            command_override: None,
-            server_command_overrides: FxHashMap::default(),
+            launch,
             clients: FxHashMap::default(),
             missing: FxHashSet::default(),
         }
     }
 
-    /// Global override (primarily for tests / debugging).
-    pub fn with_command(mut self, command: String, args: Vec<String>) -> Self {
-        self.command_override = Some((command, args, None));
-        self
-    }
-
-    pub fn with_command_and_init_options(
-        mut self,
-        command: String,
-        args: Vec<String>,
-        initialization_options: Option<Value>,
-    ) -> Self {
-        self.command_override = Some((command, args, initialization_options));
-        self
-    }
-
-    pub(crate) fn with_server_command_overrides(
-        mut self,
-        overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
-    ) -> Self {
-        self.server_command_overrides = overrides;
-        self
-    }
-
-    pub(crate) fn reconfigure(
-        &mut self,
-        command_override: Option<(String, Vec<String>, Option<Value>)>,
-        server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
-    ) -> bool {
+    /// 启动方式变了就关掉所有服务器，用到时再按新的启动；返回有没有变。
+    pub fn reconfigure(&mut self, launch: LspLaunchSettings) -> bool {
         self.missing.clear();
-        let changed = self.command_override != command_override
-            || self.server_command_overrides != server_command_overrides;
-        if !changed {
+        if self.launch == launch {
             return false;
         }
-
-        self.command_override = command_override;
-        self.server_command_overrides = server_command_overrides;
-
-        for client in self.clients.values_mut() {
-            client.shutdown();
-        }
+        self.launch = launch;
+        self.shutdown();
         self.clients.clear();
         true
     }
 
-    /// 设置里指定的优先，没指定的部分用自己找到的。
-    fn resolve_server_command(
-        &self,
-        key: &LspClientKey,
-    ) -> Option<(String, Vec<String>, Option<Value>)> {
-        if let Some(global) = self.command_override.clone() {
-            return Some(global);
+    fn launch_command(&self, key: &LspClientKey) -> Option<LaunchCommand> {
+        if let Some((command, args)) = self.launch.global.clone() {
+            return Some(LaunchCommand {
+                command,
+                args,
+                initialization_options: None,
+            });
         }
-
-        let plan = launch_plan(&self.workspace_root, key);
-        let settings = self.server_command_overrides.get(&key.server).cloned();
+        let settings = self.launch.servers.get(&key.server).cloned();
         let settings = settings.unwrap_or_default();
+        let plan = launch_plan(&self.workspace_root, key);
         let found = plan.command.map(|path| path.to_string_lossy().into_owned());
         let default_args = || plan.args.iter().map(|arg| arg.to_string()).collect();
-        Some((
-            settings.command.or(found)?,
-            settings.args.unwrap_or_else(default_args),
-            settings.initialization_options,
-        ))
+        Some(LaunchCommand {
+            command: settings.command.or(found)?,
+            args: settings.args.unwrap_or_else(default_args),
+            initialization_options: settings.initialization_options,
+        })
     }
 
-    fn client_for_path_mut(&mut self, path: &Path) -> Option<&mut LspClient> {
+    /// 管 `path` 的那个服务器；不是源码文件，或者没有装服务器时为空。
+    pub fn client_for(&mut self, path: &Path) -> Option<&mut LspClient> {
         let key = self.roots.client_key(&self.workspace_root, path)?;
+        // 每次按键都会走到这里，而查找可能要启动子进程。
+        if self.missing.contains(&key) {
+            return None;
+        }
         if !self.clients.contains_key(&key) {
-            // 每次按键都会走到这里，而查找可能要启动子进程。
-            if self.missing.contains(&key) {
-                return None;
-            }
-            let Some((command, args, initialization_options)) = self.resolve_server_command(&key)
-            else {
+            let Some(launch) = self.launch_command(&key) else {
                 tracing::warn!(
                     server = ?key.server,
                     hint = launch_plan(&self.workspace_root, &key).install_hint,
@@ -168,18 +128,14 @@ impl LspService {
                 });
                 return None;
             };
-
-            let client = LspClient::new(key.root.clone(), key.server, self.ctx.clone())
-                .with_command(command, args)
-                .with_initialization_options(initialization_options);
+            let client = LspClient::new(key.clone(), launch, self.ctx.clone());
             self.clients.insert(key.clone(), client);
         }
-
         self.clients.get_mut(&key)
     }
 
     pub fn needs_sync(&mut self, path: &Path, version: u64) -> bool {
-        self.client_for_path_mut(path)
+        self.client_for(path)
             .is_some_and(|client| client.needs_sync(path, version))
     }
 
@@ -190,148 +146,35 @@ impl LspService {
         change: Option<LspTextChange>,
         text: impl FnOnce() -> String,
     ) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.sync_document(path, version, change, text);
+        if let Some(client) = self.client_for(path) {
+            client.sync_document(path, version, change, text);
+        }
     }
 
     pub fn close_document(&mut self, path: &Path) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.close_document(path);
+        if let Some(client) = self.client_for(path) {
+            client.close_document(path);
+        }
     }
 
     pub fn save_document(&mut self, path: &Path) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.save_document(path);
+        if let Some(client) = self.client_for(path) {
+            client.save_document(path);
+        }
     }
 
     pub fn cancel_hover(&mut self) {
+        self.clients.values_mut().for_each(LspClient::cancel_hover);
+    }
+
+    pub fn request_workspace_symbols(&mut self, query: &str) {
         for client in self.clients.values_mut() {
-            client.cancel_hover();
-        }
-    }
-
-    pub fn request_hover(
-        &mut self,
-        path: &Path,
-        position: LspPosition,
-        options: HoverRequestOptions,
-    ) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_hover(path, position, options);
-    }
-
-    pub fn request_definition(&mut self, path: &Path, position: LspPosition) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_definition(path, position);
-    }
-
-    pub fn request_references(&mut self, path: &Path, position: LspPosition) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_references(path, position);
-    }
-
-    pub fn request_document_symbols(&mut self, path: &Path) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_document_symbols(path);
-    }
-
-    pub fn request_workspace_symbols(&mut self, query: String) {
-        for client in self.clients.values_mut() {
-            client.request_workspace_symbols(query.clone());
-        }
-    }
-
-    pub fn request_code_action(&mut self, path: &Path, position: LspPosition) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_code_action(path, position);
-    }
-
-    pub fn request_completion(
-        &mut self,
-        path: &Path,
-        position: LspPosition,
-        trigger: LspCompletionTriggerContext,
-    ) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_completion(path, position, trigger);
-    }
-
-    pub fn request_completion_resolve(&mut self, item: LspCompletionItem) {
-        for client in self.clients.values_mut() {
-            client.request_completion_resolve(item.clone());
-        }
-    }
-
-    pub fn request_inlay_hints(&mut self, path: &Path, range: LspRange, version: u64) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_inlay_hints(path, range, version);
-    }
-
-    pub fn request_folding_range(&mut self, path: &Path, version: u64) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_folding_range(path, version);
-    }
-
-    pub fn request_signature_help(&mut self, path: &Path, position: LspPosition) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_signature_help(path, position);
-    }
-
-    pub fn request_rename(&mut self, path: &Path, position: LspPosition, new_name: String) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_rename(path, position, new_name);
-    }
-
-    pub fn request_format(&mut self, path: &Path) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_format(path);
-    }
-
-    pub fn request_range_format(&mut self, path: &Path, range: LspRange) {
-        let Some(client) = self.client_for_path_mut(path) else {
-            return;
-        };
-        client.request_range_format(path, range);
-    }
-
-    pub fn execute_command(&mut self, command: String, arguments: Vec<serde_json::Value>) {
-        for client in self.clients.values_mut() {
-            client.execute_command(command.clone(), arguments.clone());
+            client.request_workspace_symbols(query.to_string());
         }
     }
 
     pub fn shutdown(&mut self) {
-        for client in self.clients.values_mut() {
-            client.shutdown();
-        }
+        self.clients.values_mut().for_each(LspClient::shutdown);
     }
 }
 
@@ -341,83 +184,50 @@ impl Service for LspService {
     }
 }
 
-struct LspClient {
+/// 和一个语言服务器的连接。
+pub struct LspClient {
     server: LspServerKind,
     root: PathBuf,
-    command: String,
-    args: Vec<String>,
-    initialization_options: Option<Value>,
+    launch: LaunchCommand,
     ctx: KernelServiceContext,
     process: Option<LspProcess>,
-    exiting: bool,
+    /// 我们已经要求它关闭，不再重启。
+    exiting: Arc<AtomicBool>,
     restart_attempts: u32,
     restart_backoff_until: Option<Instant>,
     next_id: i32,
+    /// 服务器手里各个文档的版本。
     doc_versions: FxHashMap<PathBuf, u64>,
-    pending_requests: Arc<Mutex<FxHashMap<RequestId, LspRequestKind>>>,
-    latest_hover: Arc<AtomicI32>,
-    latest_hover_implementation: Arc<AtomicI32>,
-    latest_hover_definition: Arc<AtomicI32>,
-    latest_definition: Arc<AtomicI32>,
-    latest_references: Arc<AtomicI32>,
-    latest_document_symbols: Arc<AtomicI32>,
-    latest_workspace_symbols: Arc<AtomicI32>,
-    latest_code_action: Arc<AtomicI32>,
-    latest_completion: Arc<AtomicI32>,
-    latest_completion_resolve: Arc<AtomicI32>,
-    latest_inlay_hints: Arc<AtomicI32>,
-    latest_folding_range: Arc<AtomicI32>,
-    latest_signature_help: Arc<AtomicI32>,
-    latest_format: Arc<AtomicI32>,
-    latest_rename: Arc<AtomicI32>,
-    latest_shutdown: Arc<AtomicI32>,
+    in_flight: Arc<Mutex<InFlightRequests>>,
 }
 
 impl LspClient {
-    fn new(root: PathBuf, server: LspServerKind, ctx: KernelServiceContext) -> Self {
+    fn new(key: LspClientKey, launch: LaunchCommand, ctx: KernelServiceContext) -> Self {
         Self {
-            server,
-            root,
-            command: "rust-analyzer".to_string(),
-            args: Vec::new(),
-            initialization_options: None,
+            server: key.server,
+            root: key.root,
+            launch,
             ctx,
             process: None,
-            exiting: false,
+            exiting: Arc::default(),
             restart_attempts: 0,
             restart_backoff_until: None,
             next_id: 1,
             doc_versions: FxHashMap::default(),
-            pending_requests: Arc::new(Mutex::new(FxHashMap::default())),
-            latest_hover: Arc::new(AtomicI32::new(0)),
-            latest_hover_implementation: Arc::new(AtomicI32::new(0)),
-            latest_hover_definition: Arc::new(AtomicI32::new(0)),
-            latest_definition: Arc::new(AtomicI32::new(0)),
-            latest_references: Arc::new(AtomicI32::new(0)),
-            latest_document_symbols: Arc::new(AtomicI32::new(0)),
-            latest_workspace_symbols: Arc::new(AtomicI32::new(0)),
-            latest_code_action: Arc::new(AtomicI32::new(0)),
-            latest_completion: Arc::new(AtomicI32::new(0)),
-            latest_completion_resolve: Arc::new(AtomicI32::new(0)),
-            latest_inlay_hints: Arc::new(AtomicI32::new(0)),
-            latest_folding_range: Arc::new(AtomicI32::new(0)),
-            latest_signature_help: Arc::new(AtomicI32::new(0)),
-            latest_format: Arc::new(AtomicI32::new(0)),
-            latest_rename: Arc::new(AtomicI32::new(0)),
-            latest_shutdown: Arc::new(AtomicI32::new(0)),
+            in_flight: Arc::default(),
         }
     }
 
-    fn with_command(mut self, command: String, args: Vec<String>) -> Self {
-        self.command = command;
-        self.args = args;
-        self
+    fn next_id(&mut self) -> i32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
     }
+}
 
-    fn with_initialization_options(mut self, initialization_options: Option<Value>) -> Self {
-        self.initialization_options = initialization_options;
-        self
-    }
+/// 别的线程崩了也照常使用，里面的数据每次都是整体改完的。
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
