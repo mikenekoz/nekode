@@ -1,3 +1,5 @@
+use crate::kernel::lsp_registry::matters_to_server;
+use crate::kernel::services::ports::LspServerKind;
 use crate::models::should_ignore;
 use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -12,10 +14,29 @@ const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub enum FileWatchEvent {
     EditorModified(PathBuf),
     EditorRemoved(PathBuf),
-    WorkspaceCreated { path: PathBuf, is_dir: bool },
-    WorkspaceDeleted { path: PathBuf },
-    WorkspaceRenamed { from: PathBuf, to: PathBuf },
-    WorkspaceDirChanged { path: PathBuf },
+    WorkspaceCreated {
+        path: PathBuf,
+        is_dir: bool,
+    },
+    WorkspaceDeleted {
+        path: PathBuf,
+    },
+    WorkspaceRenamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    WorkspaceDirChanged {
+        path: PathBuf,
+    },
+    /// 工作区里有这些文件变了，打不打开着都算，编辑器自己写的也算。
+    OnDisk(Vec<(PathBuf, DiskChange)>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DiskChange {
+    Created,
+    Changed,
+    Deleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +86,8 @@ struct DrainBuckets {
     workspace_dirs_changed: FxHashSet<PathBuf>,
     editor_removed: FxHashSet<PathBuf>,
     editor_modified: FxHashSet<PathBuf>,
+    /// 有动静的路径，以及是不是新建的。
+    touched: FxHashMap<PathBuf, bool>,
 }
 
 pub struct FileWatcherService {
@@ -230,6 +253,7 @@ impl FileWatcherService {
             workspace_dirs_changed,
             editor_removed,
             editor_modified,
+            touched,
         } = buckets;
 
         let mut renamed = workspace_renamed.into_iter().collect::<Vec<_>>();
@@ -270,6 +294,20 @@ impl FileWatcherService {
             events.push(FileWatchEvent::EditorModified(path));
         }
 
+        if !touched.is_empty() {
+            let changes = touched.into_iter().map(|(path, is_new)| {
+                let change = match path.symlink_metadata() {
+                    Err(_) => DiskChange::Deleted,
+                    Ok(_) if is_new => DiskChange::Created,
+                    Ok(_) => DiskChange::Changed,
+                };
+                (path, change)
+            });
+            let mut changes: Vec<_> = changes.collect();
+            changes.sort_unstable();
+            events.push(FileWatchEvent::OnDisk(changes));
+        }
+
         events
     }
 
@@ -281,6 +319,7 @@ impl FileWatcherService {
             }
             delta => delta,
         };
+        self.mark_touched(&delta, buckets);
         match delta {
             FsDelta::Modified { path, names } => {
                 let matched_open_paths = self.match_open_paths(path.as_path());
@@ -341,6 +380,28 @@ impl FileWatcherService {
                 }
             }
         }
+    }
+
+    fn mark_touched(&self, delta: &FsDelta, buckets: &mut DrainBuckets) {
+        let (path, is_new) = match delta {
+            FsDelta::Created { path, .. } => (path, true),
+            FsDelta::Modified { path, .. } | FsDelta::Deleted { path } => (path, false),
+            FsDelta::Renamed { from, to } => {
+                let from = self.to_source_path(from);
+                buckets.touched.extend(from.map(|path| (path, false)));
+                (to, true)
+            }
+        };
+        if let Some(path) = self.to_source_path(path) {
+            *buckets.touched.entry(path).or_default() |= is_new;
+        }
+    }
+
+    /// 语言服务器可能用得到的；编译出来的东西很多，不值得一个个记。
+    fn to_source_path(&self, path: &Path) -> Option<PathBuf> {
+        let mut servers = LspServerKind::ALL.into_iter();
+        let matters = servers.any(|server| matters_to_server(server, path));
+        matters.then(|| self.to_workspace_path(path)).flatten()
     }
 
     /// 打开着的 `path` 和上次知道的不一样，就告诉编辑器。

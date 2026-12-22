@@ -484,6 +484,44 @@ fn edits_given_in_both_forms_are_applied_once() {
     assert_eq!(edit.changes.len(), 1);
     assert_eq!(edit.changes[0].edits.len(), 1);
     assert_eq!(edit.resource_ops.len(), 1);
+    assert_eq!((edit.changes[0].version, edit.encoding), (Some(7), UTF8));
+}
+
+#[test]
+fn a_server_hears_only_about_files_it_uses() {
+    let (mut client, rx) = connected_client();
+    client.root = PathBuf::from("/p");
+    let (mut service, _host) = {
+        let host = KernelServiceHost::new(None);
+        let launch = LspLaunchSettings::default();
+        (LspService::new("/p".into(), launch, host.context()), host)
+    };
+    let key = LspClientKey {
+        server: LspServerKind::RustAnalyzer,
+        root: PathBuf::from("/p"),
+    };
+    service.clients.insert(key, client);
+    service.files_changed(&[("/p/a.go".into(), DiskChange::Changed)]);
+    assert!(sent(&rx).is_empty());
+    let changes = [
+        ("/p/Cargo.toml", DiskChange::Changed),
+        ("/p/a.go", DiskChange::Changed),
+        ("/p/a.rs", DiskChange::Created),
+        ("/p/b.rs", DiskChange::Deleted),
+        ("/q/c.rs", DiskChange::Changed),
+    ];
+    service.files_changed(&changes.map(|(path, change)| (path.into(), change)));
+    let Ok(Message::Notification(told)) = rx.try_recv() else {
+        panic!("expected a notification");
+    };
+    assert_eq!(
+        told.params["changes"],
+        json!([
+            { "uri": "file:///p/Cargo.toml", "type": 2 },
+            { "uri": "file:///p/a.rs", "type": 1 },
+            { "uri": "file:///p/b.rs", "type": 3 },
+        ])
+    );
 }
 
 #[test]

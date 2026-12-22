@@ -2,12 +2,14 @@
 
 use super::convert::{language_id_for_path, lsp_version, path_to_url, text_change_event};
 use super::LspClient;
+use crate::kernel::services::adapters::file_watcher::DiskChange;
 use crate::kernel::services::ports::LspTextChange;
 use lsp_types::notification::{
-    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
+    DidSaveTextDocument,
 };
-use lsp_types::TextDocumentIdentifier;
-use std::path::Path;
+use lsp_types::{FileChangeType, TextDocumentIdentifier};
+use std::path::{Path, PathBuf};
 
 impl LspClient {
     pub fn needs_sync(&self, path: &Path, version: u64) -> bool {
@@ -55,6 +57,25 @@ impl LspClient {
             },
             content_changes: changes.into_iter().map(text_change_event).collect(),
         });
+    }
+
+    pub(super) fn files_changed<'a>(
+        &mut self,
+        changes: impl Iterator<Item = &'a (PathBuf, DiskChange)>,
+    ) {
+        let changes = changes.filter_map(|(path, change)| {
+            let kind = match change {
+                DiskChange::Created => FileChangeType::CREATED,
+                DiskChange::Changed => FileChangeType::CHANGED,
+                DiskChange::Deleted => FileChangeType::DELETED,
+            };
+            Some(lsp_types::FileEvent::new(path_to_url(path)?, kind))
+        });
+        let changes: Vec<_> = changes.collect();
+        if !changes.is_empty() {
+            let params = lsp_types::DidChangeWatchedFilesParams { changes };
+            self.notify::<DidChangeWatchedFiles>(params);
+        }
     }
 
     pub fn close_document(&mut self, path: &Path) {

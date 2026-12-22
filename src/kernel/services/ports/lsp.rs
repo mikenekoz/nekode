@@ -17,6 +17,15 @@ pub enum LspServerKind {
 }
 
 impl LspServerKind {
+    pub const ALL: [Self; 6] = [
+        Self::RustAnalyzer,
+        Self::Gopls,
+        Self::Pyright,
+        Self::TypeScriptLanguageServer,
+        Self::Clangd,
+        Self::Jdtls,
+    ];
+
     /// 界面上显示的短名。
     pub fn name(self) -> &'static str {
         match self {

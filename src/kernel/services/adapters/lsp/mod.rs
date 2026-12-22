@@ -1,8 +1,9 @@
 //! 语言服务器客户端：每种语言、每个工程各连一个服务器。
 
 use crate::core::Service;
-use crate::kernel::lsp_registry::ProjectRoots;
+use crate::kernel::lsp_registry::{matters_to_server, ProjectRoots};
 use crate::kernel::lsp_status::LspServerPhase;
+use crate::kernel::services::adapters::file_watcher::DiskChange;
 use crate::kernel::services::ports::{LspClientKey, LspServerKind, LspTextChange};
 use crate::kernel::services::KernelServiceContext;
 use crate::kernel::Action;
@@ -175,6 +176,16 @@ impl LspService {
         let clients = self.clients.iter_mut();
         for (_, client) in clients.filter(|(key, _)| !unable.contains(key)) {
             client.request_workspace_symbols(query.to_string());
+        }
+    }
+
+    /// 磁盘上有文件变了，告诉正在运行、用得到它们的服务器。
+    pub fn files_changed(&mut self, changes: &[(PathBuf, DiskChange)]) {
+        for (key, client) in &mut self.clients {
+            let changes = changes.iter().filter(|(path, _)| {
+                path.starts_with(&key.root) && matters_to_server(key.server, path)
+            });
+            client.files_changed(changes);
         }
     }
 

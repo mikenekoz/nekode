@@ -62,6 +62,9 @@ impl Workbench {
                 FileWatchEvent::WorkspaceDirChanged { path } => {
                     changed |= self.dispatch_kernel(KernelAction::ExplorerDirChanged { path });
                 }
+                FileWatchEvent::OnDisk(changes) => {
+                    self.with_lsp(|lsp| lsp.files_changed(&changes));
+                }
             }
         }
         changed

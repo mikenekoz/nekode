@@ -2084,3 +2084,25 @@ fn typing_before_the_server_is_ready_sends_the_whole_text() {
     wait_for_trace(&trace_path, &detail(2, false, "z"));
 }
 
+#[test]
+fn the_server_hears_about_files_changed_on_disk() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (a_path, b_path) = (root.join("a.rs"), root.join("b.rs"));
+    let trace_path = root.join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    std::fs::write(&a_path, "a\n").unwrap();
+    std::fs::write(&b_path, "b\n").unwrap();
+
+    let (mut workbench, rx) = start(&root);
+    open(&mut workbench, &a_path);
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
+        traced(&trace_path, "didOpen")
+    });
+    std::fs::write(&b_path, "from another program\n").unwrap();
+    drive_until(&mut workbench, &rx, Duration::from_secs(10), |_| {
+        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
+        let mut told = trace.lines().filter(|line| line.starts_with("watched "));
+        told.any(|line| line.contains("/b.rs"))
+    });
+}
