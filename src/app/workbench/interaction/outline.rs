@@ -1,24 +1,20 @@
+use super::super::state::ScrollTarget;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::kernel::Action as KernelAction;
 use crate::ui::core::geom::Pos;
 
-const SCROLL_STEP: isize = 3;
-
 impl Workbench {
     pub(in super::super) fn handle_outline_mouse(&mut self, event: &MouseEvent) -> EventResult {
         let Some(area) = self.frame_layout.outline_list_area else {
             return EventResult::Ignored;
         };
-        let height = area.h as usize;
         let changed = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.jump_to_outline_item(self.outline.scroll() + (event.row - area.y) as usize)
             }
-            MouseEventKind::ScrollUp => self.outline.scroll_by(-SCROLL_STEP, height),
-            MouseEventKind::ScrollDown => self.outline.scroll_by(SCROLL_STEP, height),
-            _ => false,
+            _ => self.scroll_by_event(ScrollTarget::Outline, event),
         };
         if changed {
             EventResult::Consumed

@@ -37,6 +37,7 @@ impl Workbench {
             return EventResult::Consumed;
         }
 
+        self.leave_hovered_tree();
         let context = self.keybinding_context();
         if context == KeybindingContext::Editor {
             if self.store.state().ui.completion.visible {

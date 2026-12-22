@@ -2294,3 +2294,108 @@ fn breadcrumbs_show_the_enclosing_symbols_and_jump_on_click() {
     let rows = screen(&mut workbench, 100, 10);
     assert!(!rows[1].contains("a.rs ›"), "{}", rows[1]);
 }
+
+/// 打开了一个文件、侧栏里有目录树的工作台，以及侧栏和编辑区里各一个位置。
+fn workbench_with_tree() -> (ExplorerDrag, (u16, u16), (u16, u16)) {
+    let mut app = ExplorerDrag::new(&[("src/a.txt", "a"), ("src/b.txt", "b")]);
+    app.workbench.dispatch_editor(EditorAction::OpenFile {
+        pane: 0,
+        path: app.root.join("src/a.txt"),
+        content: "first\nsecond\n".to_string(),
+    });
+    app.workbench.run_command(Command::FocusEditor);
+    render_once(&mut app.workbench, 120, 40);
+    let tree = app.row_of("src/b.txt");
+    let area = app.workbench.frame_layout.editor_area.unwrap();
+    (app, tree, (area.x + 20, area.y + 5))
+}
+
+#[test]
+fn focus_follows_the_pointer_between_the_sidebar_and_the_editor() {
+    let (mut app, tree, editor) = workbench_with_tree();
+    let focus = |app: &ExplorerDrag| app.workbench.store.state().ui.focus;
+    app.mouse(MouseEventKind::Moved, editor);
+    app.mouse(MouseEventKind::Moved, tree);
+    assert_eq!(focus(&app), FocusTarget::Explorer);
+    app.mouse(MouseEventKind::Moved, editor);
+    assert_eq!(focus(&app), FocusTarget::Editor);
+
+    // 键盘换了焦点，指针在原来那边动一动不算进去。
+    app.workbench.run_command(Command::FocusExplorer);
+    app.mouse(MouseEventKind::Moved, (editor.0 + 1, editor.1));
+    assert_eq!(focus(&app), FocusTarget::Explorer);
+    app.mouse(MouseEventKind::ScrollDown, editor);
+    assert_eq!(focus(&app), FocusTarget::Editor);
+
+    // 从编辑区拖着选文字进了侧栏，焦点不变。
+    app.mouse(MouseEventKind::Down(MouseButton::Left), editor);
+    app.mouse(MouseEventKind::Drag(MouseButton::Left), tree);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), tree);
+    assert_eq!(focus(&app), FocusTarget::Editor);
+}
+
+#[test]
+fn typing_over_a_merely_hovered_tree_goes_to_the_editor() {
+    let (mut app, tree, editor) = workbench_with_tree();
+    let text = |app: &ExplorerDrag| {
+        let tab = app.workbench.active_editor_tab().unwrap();
+        tab.buffer.rope().to_string()
+    };
+    app.mouse(MouseEventKind::Moved, tree);
+    press(&mut app.workbench, KeyCode::Down);
+    assert_eq!(
+        app.workbench.store.state().ui.focus,
+        FocusTarget::Explorer,
+        "arrows belong to the tree"
+    );
+    // 在文件树里，`d` 加回车是删除。
+    press(&mut app.workbench, KeyCode::Char('d'));
+    press(&mut app.workbench, KeyCode::Enter);
+    assert!(app.workbench.store.state().ui.confirm_dialog.is_none());
+    assert_eq!(text(&app), "d\nfirst\nsecond\n");
+
+    app.mouse(MouseEventKind::Moved, editor);
+    app.mouse(MouseEventKind::Moved, tree);
+    let _ = app
+        .workbench
+        .handle_input(&InputEvent::Paste("pasted ".to_string()));
+    assert_eq!(text(&app), "d\npasted first\nsecond\n");
+
+    // 点过之后，文件树的单键命令照旧。
+    app.mouse(MouseEventKind::Down(MouseButton::Left), tree);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), tree);
+    press(&mut app.workbench, KeyCode::Char('d'));
+    assert!(app.workbench.store.state().ui.confirm_dialog.is_some());
+}
+
+#[test]
+fn outline_and_breadcrumbs_follow_what_is_on_screen() {
+    let (mut app, _, editor) = workbench_with_tree();
+    let functions = (0..50).map(|i| format!("fn f{i}() {{\n    work();\n}}\n\n"));
+    app.workbench.dispatch_editor(EditorAction::OpenFile {
+        pane: 0,
+        path: app.root.join("many.rs"),
+        content: functions.collect(),
+    });
+    let mut line_in_view = |lines: isize| {
+        let pane = 0;
+        app.workbench.dispatch_editor(EditorAction::Scroll {
+            pane,
+            delta_lines: lines,
+        });
+        render_once(&mut app.workbench, 120, 40);
+        let tab = app.workbench.active_editor_tab().unwrap();
+        (tab.line_in_view(), tab.viewport.line_offset)
+    };
+    assert_eq!(line_in_view(0).0, 0, "the cursor is on screen");
+    for step in 0..4 {
+        let (line, top) = line_in_view(if step == 0 { 100 } else { 1 });
+        assert_eq!(top, 100 + step);
+        assert!((top + 1..top + 20).contains(&line), "{line}");
+        assert_ne!(line % 4, 3, "blank lines between functions do not count");
+    }
+    assert_eq!(line_in_view(-103).0, 0, "back at the cursor");
+    app.mouse(MouseEventKind::Down(MouseButton::Left), editor);
+    let tab = app.workbench.active_editor_tab().unwrap();
+    assert_eq!(tab.line_in_view(), tab.buffer.cursor().0);
+}

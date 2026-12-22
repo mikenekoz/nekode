@@ -2,6 +2,7 @@
 
 use super::super::interaction::MinimapDrag;
 use super::super::mouse_tracker::EditorMouseTracker;
+use crate::kernel::FocusTarget;
 
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct InteractionState {
@@ -13,4 +14,8 @@ pub(in crate::app::workbench) struct InteractionState {
     /// 指针在第几个标签上。
     pub(in crate::app::workbench) hovered_tab: Option<usize>,
     pub(in crate::app::workbench) editor_mouse: EditorMouseTracker,
+    /// 指针在侧栏还是编辑区；都不在时没有。
+    pub(in crate::app::workbench) pointer_area: Option<FocusTarget>,
+    /// 文件树的焦点是指针移过去带来的，没有点过。
+    pub(in crate::app::workbench) tree_is_hovered: bool,
 }

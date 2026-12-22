@@ -1,4 +1,5 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
+use super::super::state::ScrollTarget;
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -13,8 +14,6 @@ use crate::ui::core::runtime::UiRuntimeOutput;
 use crate::ui::core::tree::NodeKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-const SCROLL_STEP: isize = 3;
 
 impl Workbench {
     pub(in super::super) fn handle_explorer_mouse(
@@ -33,13 +32,7 @@ impl Workbench {
             MouseEventKind::Drag(MouseButton::Left) => is_dragging,
             MouseEventKind::Up(MouseButton::Left) => self.finish_explorer_click(ui_out),
             MouseEventKind::Up(MouseButton::Right) => self.open_explorer_menu(ui_out),
-            MouseEventKind::ScrollUp => self.dispatch_kernel(KernelAction::ExplorerScroll {
-                delta: -SCROLL_STEP,
-            }),
-            MouseEventKind::ScrollDown => {
-                self.dispatch_kernel(KernelAction::ExplorerScroll { delta: SCROLL_STEP })
-            }
-            _ => false,
+            _ => self.scroll_by_event(ScrollTarget::Explorer, event),
         };
         if handled {
             EventResult::Consumed

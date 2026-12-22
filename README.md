@@ -182,7 +182,7 @@ While the search bar is open:
 
 Signature help and Format Document / Selection have no default key; run them from the [command line](#command-line).
 
-**Explorer** (when focused)
+**Explorer** (when focused; `a` and `d` need a click on the list or `Ctrl + Shift + e` first)
 
 | Key | Action |
 | --- | --- |
@@ -215,6 +215,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 
 ### Mouse Support
 
+* **Focus**: Follows the pointer between the sidebar and the editor. While the pointer merely rests on the file list, the wheel, arrows, and `Enter` act on the list, but typing and pasting still go to the open file. Click the list first to use its single-letter keys (`a`, `d`).
 * **Explorer**:
   * Single-click selects; double-click opens a file or expands / collapses a folder.
   * Right-click menu: New File / New Folder, Cut, Copy, Paste, Rename, Delete, Copy Path, Copy Relative Path.
@@ -239,11 +240,11 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions.
-  * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
+  * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor or the code on screen, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
   * **Minimap**: A thumbnail of the whole file on the right, with error and warning lines marked. Ghostty and kitty draw it with real pixels, other terminals with dot characters. It hides itself when the editor is narrower than 90 columns.
   * **Pictures**: PNG, JPEG, GIF, WebP, BMP, and ICO files open in a viewer. `←` / `→` moves through the pictures in the same folder and `Esc` closes it. Quick open previews them too. Ghostty and kitty show the real picture; other terminals approximate it with colored blocks.
   * **Tab bar**: `●` marks unsaved changes and a red name marks errors. Files with the same name also show their folder, such as `mod.rs store` and `mod.rs editor`.
-  * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor. It hides itself in very short windows.
+  * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor, or around the code on screen once the cursor has scrolled out of view. It hides itself in very short windows.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
   * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.

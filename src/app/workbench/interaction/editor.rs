@@ -1,5 +1,5 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
-use super::super::state::IdleHoverTarget;
+use super::super::state::{IdleHoverTarget, ScrollTarget};
 use super::super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -365,9 +365,8 @@ impl Workbench {
     }
 
     fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
-        let config = &self.store.state().editor.config;
-        let lines = config.scroll_step().max(1) as isize;
-        let columns = lines * config.tab_size.max(1) as isize;
+        let lines = self.wheel_step();
+        let columns = lines * self.store.state().editor.config.tab_size.max(1) as isize;
         let sideways = event.modifiers.contains(KeyModifiers::SHIFT);
         let (lines, columns) = match event.kind {
             MouseEventKind::ScrollUp if !sideways => (-lines, 0),
@@ -380,9 +379,8 @@ impl Workbench {
             self.tab_row.scroll_by((lines + columns).signum());
             return true;
         }
-        let now = Instant::now();
         let is_deliberate = event.modifiers.contains(KeyModifiers::SHIFT);
-        if !is_deliberate && !self.scroll_axis.accepts(lines == 0, now) {
+        if !is_deliberate && !self.scroll_axis.accepts(lines == 0, Instant::now()) {
             return false;
         }
         // 指针在补全说明上时滚的是说明，编辑器不能在它下面跟着动。
@@ -391,8 +389,7 @@ impl Workbench {
             doc.scroll_by(lines);
             true
         } else if lines != 0 {
-            self.smooth_scroll.push(lines, now);
-            self.advance_scroll()
+            self.scroll_smoothly(ScrollTarget::Editor, lines)
         } else {
             self.dispatch_editor(EditorAction::ScrollHorizontal {
                 pane: self.active_editor_pane(),
@@ -401,31 +398,13 @@ impl Workbench {
         }
     }
 
-    /// 滚轮的下一步该在什么时候走；没在滚动时是 `None`。
-    pub fn next_scroll_at(&self) -> Option<Instant> {
-        self.smooth_scroll.next_step_at()
-    }
-
-    /// 到时间了就走一步，返回画面有没有变。
-    pub fn advance_scroll(&mut self) -> bool {
-        let lines = self.smooth_scroll.step(Instant::now());
-        if lines == 0 {
-            return false;
-        }
-        let moved = self.scroll_editor_by(lines);
-        if !moved {
-            self.smooth_scroll.stop();
-        }
-        moved
-    }
-
     pub(super) fn scroll_editor_to(&mut self, line_offset: usize) {
         if let Some(tab) = self.active_editor_tab() {
             self.scroll_editor_by(line_offset as isize - tab.viewport.line_offset as isize);
         }
     }
 
-    fn scroll_editor_by(&mut self, delta_lines: isize) -> bool {
+    pub(super) fn scroll_editor_by(&mut self, delta_lines: isize) -> bool {
         let pane = self.active_editor_pane();
         let moved = self.dispatch_editor(EditorAction::Scroll { pane, delta_lines });
         if moved {

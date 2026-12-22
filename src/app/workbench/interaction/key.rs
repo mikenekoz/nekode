@@ -89,11 +89,11 @@ impl Workbench {
             return EventResult::Consumed;
         }
 
+        let mut command = self.command_for(event);
+        if (command.is_none() || typed_char(event).is_some()) && self.leave_hovered_tree() {
+            command = self.command_for(event);
+        }
         let context = self.keybinding_context();
-        let command = self
-            .kernel_services
-            .get::<KeybindingService>()
-            .and_then(|service| service.resolve(context, &(*event).into()).cloned());
         if let Some(command) = command {
             self.run_key_command(command);
             return EventResult::Consumed;
@@ -117,7 +117,23 @@ impl Workbench {
         }
     }
 
+    fn command_for(&self, event: &KeyEvent) -> Option<Command> {
+        let service = self.kernel_services.get::<KeybindingService>()?;
+        let command = service.resolve(self.keybinding_context(), &(*event).into());
+        command.cloned()
+    }
+
+    /// 指针只是停在文件树上、没有点过时，打字和编辑仍然归编辑器，把焦点还给它。
+    /// 否则随手打的字会变成文件树的新建和删除。返回焦点有没有变。
+    pub(super) fn leave_hovered_tree(&mut self) -> bool {
+        self.interaction.tree_is_hovered
+            && self.store.state().ui.focus == FocusTarget::Explorer
+            && self.active_editor_tab().is_some()
+            && self.run_command(Command::FocusEditor)
+    }
+
     fn run_key_command(&mut self, command: Command) {
+        self.interaction.tree_is_hovered &= command != Command::FocusExplorer;
         self.run_command(command.clone());
         self.maybe_trigger_completion(&command);
         self.schedule_lsp_refresh(&command);

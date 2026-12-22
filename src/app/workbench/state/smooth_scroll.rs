@@ -14,8 +14,16 @@ const LOCAL_FRAME: Duration = Duration::from_millis(8);
 /// 隔着网络时少画一些帧，免得画面积压在路上。
 const REMOTE_FRAME: Duration = Duration::from_millis(16);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::workbench) enum ScrollTarget {
+    Editor,
+    Explorer,
+    Outline,
+}
+
 pub(in crate::app::workbench) struct SmoothScroll {
     frame: Duration,
+    target: ScrollTarget,
     /// 还没走完的行数，负数是往上。
     remaining: isize,
     /// 要在这之前走完。
@@ -28,6 +36,7 @@ impl SmoothScroll {
     pub(in crate::app::workbench) fn new(is_remote: bool) -> Self {
         Self {
             frame: if is_remote { REMOTE_FRAME } else { LOCAL_FRAME },
+            target: ScrollTarget::Editor,
             remaining: 0,
             arrive_at: None,
             last_step: None,
@@ -35,8 +44,13 @@ impl SmoothScroll {
         }
     }
 
-    /// 滚轮又要滚 `lines` 行。方向反过来时，原来没走完的作废。
-    pub(in crate::app::workbench) fn push(&mut self, lines: isize, now: Instant) {
+    /// 滚轮又要把 `target` 滚 `lines` 行。换了地方或方向反过来时，原来没走完的作废。
+    pub(in crate::app::workbench) fn push(
+        &mut self,
+        target: ScrollTarget,
+        lines: isize,
+        now: Instant,
+    ) {
         let gap = self.last_wheel.replace(now).map(|last| now - last);
         let spread = match gap {
             // 滚轮一格会连着送来几个事件，算作同一下。
@@ -47,7 +61,8 @@ impl SmoothScroll {
         if let Some(spread) = spread {
             self.arrive_at = Some(now + spread);
         }
-        if self.remaining.signum() != lines.signum() {
+        if self.target != target || self.remaining.signum() != lines.signum() {
+            self.target = target;
             self.remaining = 0;
         }
         self.remaining += lines;
@@ -68,10 +83,10 @@ impl SmoothScroll {
         Some(last + even.max(self.frame))
     }
 
-    /// 到时间了就走一步，返回这一步滚几行。
-    pub(in crate::app::workbench) fn step(&mut self, now: Instant) -> isize {
+    /// 到时间了就走一步，返回这一步滚哪里、滚几行。
+    pub(in crate::app::workbench) fn step(&mut self, now: Instant) -> (ScrollTarget, isize) {
         if self.next_step_at().is_some_and(|at| now < at) {
-            return 0;
+            return (self.target, 0);
         }
         let left = self
             .arrive_at
@@ -83,7 +98,7 @@ impl SmoothScroll {
             self.remaining -= lines;
             self.last_step = Some(now);
         }
-        lines
+        (self.target, lines)
     }
 }
 

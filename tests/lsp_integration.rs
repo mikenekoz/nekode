@@ -2967,7 +2967,7 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
 
     let scroll = MouseEvent {
         kind: MouseEventKind::ScrollDown,
-        column: 10,
+        column: 60,
         row: 10,
         modifiers: KeyModifiers::NONE,
     };

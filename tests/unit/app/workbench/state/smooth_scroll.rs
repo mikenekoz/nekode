@@ -10,9 +10,9 @@ fn play(is_remote: bool, lines: isize, wheel: &[u32]) -> Vec<(u32, isize)> {
     for at in 0..1000 {
         let now = start + MS * at;
         for _ in wheel.iter().filter(|wheel| **wheel == at) {
-            scroll.push(lines, now);
+            scroll.push(ScrollTarget::Editor, lines, now);
         }
-        let step = scroll.step(now);
+        let (_, step) = scroll.step(now);
         if step != 0 {
             steps.push((at, step));
         }
@@ -70,15 +70,20 @@ fn a_fast_swipe_does_not_fall_behind() {
 fn turning_around_or_stopping_drops_what_is_left() {
     let now = Instant::now();
     let mut scroll = SmoothScroll::new(false);
-    scroll.push(9, now);
-    assert!(scroll.step(now) > 0);
-    scroll.push(-1, now + MS * 20);
-    assert_eq!(scroll.step(now + MS * 40), -1);
+    scroll.push(ScrollTarget::Editor, 9, now);
+    assert!(scroll.step(now).1 > 0);
+    scroll.push(ScrollTarget::Editor, -1, now + MS * 20);
+    assert_eq!(scroll.step(now + MS * 40).1, -1);
     assert_eq!(scroll.next_step_at(), None);
 
-    scroll.push(9, now + MS * 500);
+    scroll.push(ScrollTarget::Editor, 9, now + MS * 200);
+    scroll.push(ScrollTarget::Outline, 1, now + MS * 201);
+    let step = scroll.step(now + MS * 300);
+    assert_eq!(step, (ScrollTarget::Outline, 1), "moved to another area");
+
+    scroll.push(ScrollTarget::Editor, 9, now + MS * 500);
     scroll.stop();
-    assert_eq!(scroll.step(now + MS * 500), 0);
+    assert_eq!(scroll.step(now + MS * 500).1, 0);
 }
 
 #[test]

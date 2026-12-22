@@ -26,6 +26,6 @@ pub(in crate::app::workbench) use outline::OutlineState;
 pub(in crate::app::workbench) use picture::{is_picture, PictureState};
 pub(in crate::app::workbench) use preview::PreviewState;
 pub(in crate::app::workbench) use render_cache::RenderCache;
-pub(in crate::app::workbench) use smooth_scroll::{ScrollAxis, SmoothScroll};
+pub(in crate::app::workbench) use smooth_scroll::{ScrollAxis, ScrollTarget, SmoothScroll};
 pub(in crate::app::workbench) use theme::ThemeState;
 pub(in crate::app::workbench) use ui_display::{IdleHoverTarget, UiDisplayState};

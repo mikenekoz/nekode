@@ -23,7 +23,7 @@ pub(super) enum MouseTarget {
     Outline,
     Breadcrumbs,
     StartPage,
-    /// 侧栏和编辑区：先按点击位置切换焦点，再交给有焦点的一方。
+    /// 侧栏和编辑区，交给有焦点的一方。
     Focused,
 }
 
@@ -80,7 +80,14 @@ impl Workbench {
         event: &MouseEvent,
         ui_out: &UiRuntimeOutput,
     ) -> EventResult {
-        match target {
+        let focus_changed = match target {
+            MouseTarget::Focused
+            | MouseTarget::Outline
+            | MouseTarget::Breadcrumbs
+            | MouseTarget::StartPage => self.focus_under_pointer(event),
+            _ => false,
+        };
+        let result = match target {
             MouseTarget::Dialog => self.handle_dialog_mouse(event),
             MouseTarget::ContextMenu => self.handle_context_menu_mouse(ui_out),
             MouseTarget::CommandLine => self.handle_command_line_mouse(event),
@@ -90,37 +97,48 @@ impl Workbench {
             MouseTarget::Outline => self.handle_outline_mouse(event),
             MouseTarget::Breadcrumbs => self.handle_breadcrumb_mouse(event),
             MouseTarget::StartPage => self.handle_start_page_mouse(event),
-            MouseTarget::Focused => {
-                let focus_changed = self.focus_clicked_area(event);
-                let result = match self.store.state().ui.focus {
-                    FocusTarget::Explorer => self.handle_explorer_mouse(event, ui_out),
-                    FocusTarget::Editor => self.handle_editor_mouse(event, ui_out),
-                    FocusTarget::Overlay | FocusTarget::CommandLine => EventResult::Ignored,
-                };
-                match result {
-                    EventResult::Ignored if focus_changed => EventResult::Consumed,
-                    result => result,
-                }
-            }
+            MouseTarget::Focused => match self.store.state().ui.focus {
+                FocusTarget::Explorer => self.handle_explorer_mouse(event, ui_out),
+                FocusTarget::Editor => self.handle_editor_mouse(event, ui_out),
+                FocusTarget::Overlay | FocusTarget::CommandLine => EventResult::Ignored,
+            },
+        };
+        match result {
+            EventResult::Ignored if focus_changed => EventResult::Consumed,
+            result => result,
         }
     }
 
-    fn focus_clicked_area(&mut self, event: &MouseEvent) -> bool {
-        if !matches!(
-            event.kind,
-            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
-        ) {
+    /// 焦点跟着指针：进了侧栏或编辑区，或者在那里滚动、点击，焦点就到哪里。返回有没有变化。
+    /// 键盘换过焦点之后，指针留在原处不动就不会抢回来。
+    fn focus_under_pointer(&mut self, event: &MouseEvent) -> bool {
+        // 拖动途中经过别处，焦点仍留在开始拖的地方。
+        if matches!(event.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_)) {
             return false;
         }
-        let clicked = |area: Rect| area.contains(Pos::from(event));
-        let command = if self.frame_layout.sidebar_area.is_some_and(clicked) {
-            Command::FocusExplorer
-        } else if self.frame_layout.editor_area.is_some_and(clicked) {
-            Command::FocusEditor
+        let under = |area: Option<Rect>| area.is_some_and(|area| area.contains(Pos::from(event)));
+        let area = if under(self.frame_layout.sidebar_area) {
+            Some(FocusTarget::Explorer)
+        } else if under(self.frame_layout.editor_area) {
+            Some(FocusTarget::Editor)
         } else {
+            None
+        };
+        let entered = std::mem::replace(&mut self.interaction.pointer_area, area) != area;
+        let Some(area) = area else {
             return false;
         };
-        self.run_command(command)
+        let is_click = matches!(event.kind, MouseEventKind::Down(_));
+        let is_there = self.store.state().ui.focus == area;
+        let is_idle_move = !entered && event.kind == MouseEventKind::Moved;
+        if !is_click && (is_there || is_idle_move) {
+            return false;
+        }
+        self.interaction.tree_is_hovered = !is_click;
+        self.run_command(match area {
+            FocusTarget::Explorer => Command::FocusExplorer,
+            _ => Command::FocusEditor,
+        })
     }
 
     /// 对话框开着时，除了它的按钮，别处都点不了。
