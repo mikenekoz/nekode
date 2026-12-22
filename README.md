@@ -9,7 +9,7 @@
 
 </div>
 
-`nekode` (neko, "cat" in Japanese, + code) is a modern, high-performance TUI (Terminal User Interface) text editor written in Rust. It used to be called `zcode`.
+`nekode` is a modern, high-performance TUI (Terminal User Interface) text editor written in Rust. It used to be called `zcode`.
 
 ![The nekode start page in Ghostty](img/main_UI.png)
 

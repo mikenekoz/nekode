@@ -9,7 +9,7 @@
 
 </div>
 
-`nekode`（neko 猫 + code）是一个基于 Rust 开发的现代化、高性能 TUI（终端用户界面）文本编辑器。它原来叫 `zcode`。
+`nekode` 是一个基于 Rust 开发的现代化、高性能 TUI（终端用户界面）文本编辑器。它原来叫 `zcode`。
 
 ![Ghostty 里的 nekode 启动页](img/main_UI.png)
 
