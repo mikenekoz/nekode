@@ -4,7 +4,9 @@
 //! TODO: 大文本粘贴优化（>10MB 时考虑分块处理或警告）
 
 use crate::core::Service;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 const PASTE_MAX_SIZE: usize = 10 * 1024 * 1024; // 10MB
 
@@ -98,7 +100,7 @@ impl ClipboardService {
     pub fn get_text(&mut self) -> Result<String, ClipboardError> {
         match self.provider {
             #[cfg(target_os = "macos")]
-            ClipboardProvider::MacOsPasteboard => macos::pbpaste_text(),
+            ClipboardProvider::MacOsPasteboard => read_command_text(macos::command("pbpaste")),
             #[cfg(target_os = "linux")]
             ClipboardProvider::LinuxWayland => linux::wl_paste_text(),
             #[cfg(target_os = "linux")]
@@ -112,7 +114,9 @@ impl ClipboardService {
     pub fn set_text(&mut self, text: &str) -> Result<(), ClipboardError> {
         match self.provider {
             #[cfg(target_os = "macos")]
-            ClipboardProvider::MacOsPasteboard => macos::pbcopy_text(text),
+            ClipboardProvider::MacOsPasteboard => {
+                write_command_text(macos::command("pbcopy"), text)
+            }
             #[cfg(target_os = "linux")]
             ClipboardProvider::LinuxWayland => linux::wl_copy_text(text),
             #[cfg(target_os = "linux")]
@@ -146,11 +150,84 @@ fn command_exists(name: &str) -> bool {
     std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
 }
 
+/// 运行 `cmd`，它写出来的就是剪贴板里的文字。
+fn read_command_text(mut cmd: Command) -> Result<String, ClipboardError> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ClipboardError::GetFailed("missing stdout".to_string()))?;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = stdout
+            .read(&mut chunk)
+            .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > PASTE_MAX_SIZE {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ClipboardError::TooLarge(buf.len().saturating_add(n)));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
+    if !status.success() {
+        return Err(ClipboardError::GetFailed(format!(
+            "clipboard command failed: {}",
+            status
+        )));
+    }
+
+    String::from_utf8(buf).map_err(|e| ClipboardError::GetFailed(e.to_string()))
+}
+
+/// 运行 `cmd`，把文字写给它。
+fn write_command_text(mut cmd: Command, text: &str) -> Result<(), ClipboardError> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
+
+    {
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| ClipboardError::SetFailed("missing stdin".to_string()))?;
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
+    if !status.success() {
+        return Err(ClipboardError::SetFailed(format!(
+            "clipboard command failed: {}",
+            status
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{ClipboardError, PASTE_MAX_SIZE};
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     /// 这两个命令按环境变量决定编码，没有设置时中文会变成乱码。
     pub(super) fn command(name: &str) -> Command {
@@ -158,165 +235,17 @@ mod macos {
         command.env("LC_ALL", "en_US.UTF-8");
         command
     }
-
-    pub(super) fn pbpaste_text() -> Result<String, ClipboardError> {
-        let mut child = command("pbpaste")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ClipboardError::GetFailed("pbpaste missing stdout".to_string()))?;
-
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = stdout
-                .read(&mut chunk)
-                .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            if buf.len().saturating_add(n) > PASTE_MAX_SIZE {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ClipboardError::TooLarge(buf.len().saturating_add(n)));
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-
-        let status = child
-            .wait()
-            .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-        if !status.success() {
-            return Err(ClipboardError::GetFailed(format!(
-                "pbpaste failed: {}",
-                status
-            )));
-        }
-
-        String::from_utf8(buf).map_err(|e| ClipboardError::GetFailed(e.to_string()))
-    }
-
-    pub(super) fn pbcopy_text(text: &str) -> Result<(), ClipboardError> {
-        let mut child = command("pbcopy")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| ClipboardError::SetFailed("pbcopy missing stdin".to_string()))?;
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-        }
-
-        let status = child
-            .wait()
-            .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-        if !status.success() {
-            return Err(ClipboardError::SetFailed(format!(
-                "pbcopy failed: {}",
-                status
-            )));
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{ClipboardError, PASTE_MAX_SIZE};
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use super::{read_command_text, write_command_text, ClipboardError};
+    use std::process::Command;
 
     pub(super) fn wl_paste_command() -> Command {
         let mut cmd = Command::new("wl-paste");
         cmd.arg("--no-newline");
         cmd
-    }
-
-    fn read_command_text(mut cmd: Command) -> Result<String, ClipboardError> {
-        let mut child = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ClipboardError::GetFailed("clipboard missing stdout".to_string()))?;
-
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = stdout
-                .read(&mut chunk)
-                .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            if buf.len().saturating_add(n) > PASTE_MAX_SIZE {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ClipboardError::TooLarge(buf.len().saturating_add(n)));
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-
-        let status = child
-            .wait()
-            .map_err(|e| ClipboardError::GetFailed(e.to_string()))?;
-        if !status.success() {
-            return Err(ClipboardError::GetFailed(format!(
-                "clipboard command failed: {}",
-                status
-            )));
-        }
-
-        String::from_utf8(buf).map_err(|e| ClipboardError::GetFailed(e.to_string()))
-    }
-
-    fn write_command_text(mut cmd: Command, text: &str) -> Result<(), ClipboardError> {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| ClipboardError::SetFailed("clipboard missing stdin".to_string()))?;
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-        }
-
-        let status = child
-            .wait()
-            .map_err(|e| ClipboardError::SetFailed(e.to_string()))?;
-        if !status.success() {
-            return Err(ClipboardError::SetFailed(format!(
-                "clipboard command failed: {}",
-                status
-            )));
-        }
-        Ok(())
     }
 
     pub(super) fn wl_paste_text() -> Result<String, ClipboardError> {
