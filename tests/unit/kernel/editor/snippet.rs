@@ -46,11 +46,16 @@ fn placeholders_are_expanded_in_jump_order() {
 
 #[test]
 fn later_lines_take_the_indent_of_the_line_they_are_inserted_into() {
-    let indented = Snippet::parse("m() {\n\t$0\n}").indented("\t");
-    assert_eq!(indented, Snippet::parse("m() {\n\t\t$0\n\t}"));
+    let snippet = Snippet::parse("m() {\r\n\t$0\n}");
+    assert_eq!(snippet.clone().placed("", "\n"), snippet);
+    let indented = Snippet::parse("m() {\n\t\t$0\n\t}");
+    assert_eq!(snippet.clone().placed("\t", "\n"), indented);
+    let placed = snippet.placed("\t", "\r\n");
+    assert_eq!(placed.text, "m() {\r\n\t\t\r\n\t}");
+    assert_eq!(placed.tabstops[0].start, 9);
 
     let aligned = Snippet::parse("foo\n\tbar\n\tbaz$0");
-    assert_eq!(aligned.clone().indented("\t"), aligned);
+    assert_eq!(aligned.clone().placed("\t", "\n"), aligned);
 }
 
 /// 在空文件里插入片段。

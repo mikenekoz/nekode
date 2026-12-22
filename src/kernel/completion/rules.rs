@@ -56,7 +56,7 @@ pub fn rules_for(language: Option<LanguageId>) -> &'static dyn CompletionRules {
 
 pub(super) fn server_insertion(item: &LspCompletionItem) -> Snippet {
     match item.insert_text_format {
-        LspInsertTextFormat::PlainText => Snippet::plain(item.insert_text.clone()),
+        LspInsertTextFormat::PlainText => Snippet::plain(&item.insert_text),
         LspInsertTextFormat::Snippet => Snippet::parse(&item.insert_text),
     }
 }

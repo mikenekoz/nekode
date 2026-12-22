@@ -24,6 +24,8 @@ fn typing() {
         // 新的一行沿用缩进，冒号之后更深一级。
         ("a.py", "\tx = 1^", "\n", "\tx = 1\n\t^"),
         ("a.py", "if value:  ^", "\n", "if value:  \n\t^"),
+        // 换行符和文件里原有的一致。
+        ("a.rs", "x\r\n{^}", "\n", "x\r\n{\r\n\t^\r\n}"),
         // 注释里不补括号，下一行又恢复。
         ("a.rs", "/// f^", "({\n(", "/// f({\n(^)"),
         // 选中的内容被换掉；能成对的就包起来，还选着它。
@@ -88,6 +90,7 @@ fn undo_and_redo_put_every_cursor_back() {
     type_keys(&mut tab, "XY");
     assert_eq!(show(&tab), "XY^bc\nXY^bc");
 
+    // 先换掉选中的内容，再接着输入，是两步。
     let mut undo = |expected: &str| {
         assert!(run(&mut tab, Command::Undo));
         assert_eq!(show(&tab), expected);
@@ -143,6 +146,7 @@ fn pasting() {
         ("^a\n^b\n~c^", "1\r\n2\n3", "1^a\n2^b\n3^"),
         ("^a\n^b", "1\n", "1\n^a\n1\n^b"),
         ("^a\n^b", "x", "x^a\nx^b"),
+        ("a\r\n^", "1\n2\r\n", "a\r\n1\r\n2\r\n^"),
     ];
     for (before, text, after) in cases {
         let mut tab = open("a.txt", before);

@@ -96,6 +96,15 @@ impl TextBuffer {
         Some(self.rope.slice(range).to_string())
     }
 
+    /// 这个文件用哪种换行符，看第一行就知道。
+    pub fn line_break(&self) -> &'static str {
+        let first = self.rope.line(0);
+        match first.len_chars().checked_sub(2).map(|at| first.slice(at..)) {
+            Some(end) if end == "\r\n" => "\r\n",
+            _ => "\n",
+        }
+    }
+
     pub fn len_lines(&self) -> usize {
         self.rope.len_lines()
     }

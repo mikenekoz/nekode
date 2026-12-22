@@ -56,9 +56,10 @@ impl super::Store {
         let range = completion_replace_range(tab, request.version, &item.raw, encoding);
         let action = EditorAction::InsertSnippet {
             tab_id: tab.id,
-            snippet: item
-                .insertion
-                .indented(&tab.line_indent_before(range.start)),
+            snippet: item.insertion.placed(
+                &tab.line_indent_before(range.start),
+                tab.buffer.line_break(),
+            ),
             range,
             others: char_edits(tab.buffer.rope(), &item.raw.additional_text_edits, encoding),
         };

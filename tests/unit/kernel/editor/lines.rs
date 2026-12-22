@@ -65,6 +65,7 @@ fn editing_whole_lines() {
         ("a.txt", "a\n^b\nc\n^d\n", &[MoveLineUp], "^b\na\n^d\nc\n"),
         // 复制：光标留在下面或上面那一份。
         ("a.txt", "a\nb^", &[DuplicateLineDown], "a\nb\nb^"),
+        ("a.txt", "a^\r\nb", &[DuplicateLineDown], "a\r\na^\r\nb"),
         ("a.txt", "a^\nb", &[DuplicateLineUp], "a^\na\nb"),
         (
             "a.txt",

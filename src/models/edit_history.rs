@@ -17,8 +17,49 @@ impl Revision {
     }
 }
 
+/// 连着做的同一种小改动合成一步撤销。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// 逐个输入字符。空格之后又开始一个新词，就另起一步。
+    TypeWord,
+    TypeSpace,
+    /// 逐个删除字符。
+    Delete,
+    Other,
+}
+
+impl Kind {
+    fn of(changes: &[TextChange]) -> Self {
+        let mut kinds = changes.iter().map(|change| {
+            let (deleted, inserted) = (&change.deleted, &change.inserted);
+            match inserted.chars().next() {
+                _ if deleted.contains('\n') || inserted.contains('\n') => Self::Other,
+                None => Self::Delete,
+                Some(_) if !deleted.is_empty() || inserted.chars().nth(1).is_some() => Self::Other,
+                Some(ch) if ch.is_whitespace() => Self::TypeSpace,
+                Some(_) => Self::TypeWord,
+            }
+        });
+        let first = kinds.next().unwrap_or(Self::Other);
+        match kinds.all(|kind| kind == first) {
+            true => first,
+            false => Self::Other,
+        }
+    }
+
+    fn continues(self, previous: Self) -> bool {
+        match self {
+            Self::TypeWord => previous == Self::TypeWord,
+            Self::TypeSpace => matches!(previous, Self::TypeWord | Self::TypeSpace),
+            Self::Delete => previous == Self::Delete,
+            Self::Other => false,
+        }
+    }
+}
+
 struct Edit {
     revision: Revision,
+    kind: Kind,
     changes: Vec<TextChange>,
     cursors_before: Vec<Pos>,
     cursors_after: Vec<Pos>,
@@ -49,8 +90,22 @@ impl EditHistory {
         cursors_after: Vec<Pos>,
     ) {
         self.edits.truncate(self.done);
+        let kind = Kind::of(&changes);
+        // 存过盘的地方要能撤销回去；光标挪过位置，就不算连着的了。
+        let is_dirty = self.is_dirty();
+        let previous = self.edits.last_mut().filter(|previous| {
+            is_dirty && kind.continues(previous.kind) && previous.cursors_after == cursors_before
+        });
+        if let Some(previous) = previous {
+            previous.revision = Revision::next();
+            previous.kind = kind;
+            previous.changes.extend(changes);
+            previous.cursors_after = cursors_after;
+            return;
+        }
         self.edits.push(Edit {
             revision: Revision::next(),
+            kind,
             changes,
             cursors_before,
             cursors_after,

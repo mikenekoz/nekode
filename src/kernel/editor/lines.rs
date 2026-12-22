@@ -184,7 +184,7 @@ impl EditorTabState {
         for block in &blocks {
             let start = self.buffer.rope().line_to_char(*block.start());
             let end = content_range(&self.buffer, *block.end()).end;
-            let copy = self.text_of(start..end) + "\n";
+            let copy = self.text_of(start..end) + self.buffer.line_break();
             edits.push(self.buffer.change(start..start, &copy));
         }
         let shift = |block: usize| {

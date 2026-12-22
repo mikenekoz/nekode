@@ -113,9 +113,10 @@ impl EditorTabState {
     }
 
     fn insert_newline(&mut self, config: &EditorConfig) -> bool {
+        let line_break = self.buffer.line_break();
         self.edit_at_cursors(config.tab_size, |tab, range| {
             if !config.auto_indent {
-                return CursorEdit::replace(range, "\n");
+                return CursorEdit::replace(range, line_break);
             }
             let at = range.start;
             let is_code = !tab.writes_string_or_comment_at_char(at);
@@ -124,17 +125,17 @@ impl EditorTabState {
             // 夹在一对空括号中间：右括号另起一行，光标停在中间缩进好的空行上。
             let block = tab.empty_block_around(range.clone());
             if let Some(block) = block.filter(|_| is_code) {
-                let inner = format!("\n{indent}{unit}");
+                let inner = format!("{line_break}{indent}{unit}");
                 let caret = inner.chars().count();
                 return CursorEdit {
                     range: block,
-                    inserted: format!("{inner}\n{indent}"),
+                    inserted: format!("{inner}{line_break}{indent}"),
                     selected: caret..caret,
                 };
             }
             let deeper = is_code && tab.opens_block_before(at);
             let unit = if deeper { unit } else { "" };
-            CursorEdit::replace(range, format!("\n{indent}{unit}"))
+            CursorEdit::replace(range, format!("{line_break}{indent}{unit}"))
         })
     }
 
@@ -150,13 +151,15 @@ impl EditorTabState {
         }
         let mut starts: Vec<usize> = self.cursor_ranges().map(|range| range.start).collect();
         starts.sort_unstable();
-        let lines: Vec<&str> = text.split('\n').collect();
+        let lines = text.split('\n');
+        let lines: Vec<&str> = lines.map(|line| line.trim_end_matches('\r')).collect();
+        let text = lines.join(self.buffer.line_break());
         let one_each = lines.len() == starts.len() && !text.ends_with('\n');
         self.edit_at_cursors(tab_size, |_, range| {
             let index = starts.partition_point(|start| *start < range.start);
             let text = match one_each && starts.len() > 1 {
-                true => lines[index].trim_end_matches('\r'),
-                false => text,
+                true => lines[index],
+                false => &text,
             };
             CursorEdit::replace(range, text)
         })

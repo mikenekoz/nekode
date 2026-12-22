@@ -14,7 +14,7 @@ pub struct Tabstop {
     pub end: usize,
 }
 
-/// 展开之后的片段。占位符按跳转的顺序排列，`$0` 在最后，编号不重复。
+/// 展开之后的片段，换行都是 `\n`。占位符按跳转的顺序排列，`$0` 在最后，编号不重复。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snippet {
     pub text: String,
@@ -22,9 +22,9 @@ pub struct Snippet {
 }
 
 impl Snippet {
-    pub fn plain(text: String) -> Self {
+    pub fn plain(text: &str) -> Self {
         Self {
-            text,
+            text: text.replace("\r\n", "\n"),
             tabstops: Vec::new(),
         }
     }
@@ -45,17 +45,16 @@ impl Snippet {
         snippet
     }
 
-    /// 第二行起都加上 `indent`；本来就缩进好的不动。
-    pub fn indented(self, indent: &str) -> Self {
+    /// 改成适合插入的样子：换行符用 `line_break`，第二行起都加上 `indent`；本来就缩进好的不动。
+    pub fn placed(self, indent: &str, line_break: &str) -> Self {
         let is_indented = |line: &str| line.trim().is_empty() || line.starts_with(indent);
-        if self.text.split('\n').skip(1).all(is_indented) {
-            return self;
-        }
-        let indent_chars = indent.chars().count();
-        // 前面有几个换行，就往后移几份缩进。
+        let is_ready = self.text.split('\n').skip(1).all(is_indented);
+        let new_line = format!("{line_break}{}", if is_ready { "" } else { indent });
+        // 前面每有一个换行，就往后移这么多。
+        let longer = new_line.chars().count() - 1;
         let shift = |index: usize| {
             let before = self.text.chars().take(index);
-            index + before.filter(|ch| *ch == '\n').count() * indent_chars
+            index + before.filter(|ch| *ch == '\n').count() * longer
         };
         let tabstops = self.tabstops.iter().map(|stop| Tabstop {
             index: stop.index,
@@ -64,7 +63,7 @@ impl Snippet {
         });
         Self {
             tabstops: tabstops.collect(),
-            text: self.text.replace('\n', &format!("\n{indent}")),
+            text: self.text.replace('\n', &new_line),
         }
     }
 }
@@ -86,6 +85,7 @@ impl Parser<'_> {
     fn parse(&mut self, nested: bool) {
         while let Some(ch) = self.source.next() {
             match ch {
+                '\r' if self.source.peek() == Some(&'\n') => {}
                 '}' if nested => return,
                 '\\' => {
                     let escaped = self.source.next_if(|ch| "\\$}{,|".contains(*ch));
