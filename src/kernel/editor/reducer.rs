@@ -330,16 +330,10 @@ impl EditorState {
     }
 
     fn goto_byte_offset(&mut self, pane: usize, byte_offset: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-
-        tab.goto_byte_offset(byte_offset, tab_size);
-        (true, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| {
+            tab.goto_byte_offset(byte_offset, tab_size);
+            true
+        })
     }
 
     fn set_active_tab(&mut self, pane: usize, index: usize) -> (bool, Vec<Effect>) {
@@ -434,22 +428,17 @@ impl EditorState {
     }
 
     fn insert_text(&mut self, pane: usize, text: &str) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        let pastes_after = tab.vim.on_char && !tab.has_any_selection();
-        if pastes_after {
-            tab.step_past_chars();
-        }
-        let changed = tab.insert_text(text, tab_size);
-        if pastes_after {
-            tab.step_back();
-        }
-        (changed, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| {
+            let pastes_after = tab.vim.on_char && !tab.has_any_selection();
+            if pastes_after {
+                tab.step_past_chars();
+            }
+            let changed = tab.insert_text(text, tab_size);
+            if pastes_after {
+                tab.step_back();
+            }
+            changed
+        })
     }
 
     fn with_tab(
@@ -470,50 +459,23 @@ impl EditorState {
         col: usize,
         granularity: Granularity,
     ) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        let changed = tab.place_cursor(row, col, granularity, tab_size);
-        (changed, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| {
+            tab.place_cursor(row, col, granularity, tab_size)
+        })
     }
 
     fn add_cursor_at(&mut self, pane: usize, row: usize, col: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        let changed = tab.add_cursor_at(row, col, tab_size);
-        (changed, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| tab.add_cursor_at(row, col, tab_size))
     }
 
     fn extend_selection(&mut self, pane: usize, row: usize, col: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        let changed = tab.extend_selection(row, col, tab_size);
-        (changed, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| {
+            tab.extend_selection(row, col, tab_size)
+        })
     }
 
     fn end_selection_gesture(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-        let changed = tab.end_selection_gesture();
-        (changed, Vec::new())
+        self.with_active_tab(pane, |tab, _| tab.end_selection_gesture())
     }
 
     fn scroll(&mut self, pane: usize, delta_lines: isize) -> (bool, Vec<Effect>) {
@@ -548,40 +510,26 @@ impl EditorState {
     }
 
     fn scroll_horizontal(&mut self, pane: usize, delta_columns: isize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-
-        if delta_columns == 0 {
-            return (false, Vec::new());
-        }
-
-        tab.viewport.follow_cursor = false;
-        let prev = tab.viewport.horiz_offset;
-        let rows = tab.screen_rows(&tab.viewport);
-        let max_visible_width = rows
-            .iter()
-            .filter(|row| row.is_text())
-            .map(|row| column_of(&tab.buffer.line(row.line), usize::MAX, self.config.tab_size))
-            .max()
-            .unwrap_or(0);
-        let width = tab.viewport.width.max(1) as u32;
-        let max_offset = max_visible_width.saturating_sub(width);
-
-        if delta_columns > 0 {
-            tab.viewport.horiz_offset =
-                (tab.viewport.horiz_offset + delta_columns as u32).min(max_offset);
-        } else {
-            tab.viewport.horiz_offset = tab
-                .viewport
-                .horiz_offset
-                .saturating_sub((-delta_columns) as u32);
-        }
-
-        (tab.viewport.horiz_offset != prev, Vec::new())
+        self.with_active_tab(pane, |tab, tab_size| {
+            if delta_columns == 0 {
+                return false;
+            }
+            tab.viewport.follow_cursor = false;
+            let prev = tab.viewport.horiz_offset;
+            let rows = tab.screen_rows(&tab.viewport);
+            let widths = rows
+                .iter()
+                .filter(|row| row.is_text())
+                .map(|row| column_of(&tab.buffer.line(row.line), usize::MAX, tab_size));
+            let width = tab.viewport.width.max(1) as u32;
+            let max_offset = widths.max().unwrap_or(0).saturating_sub(width);
+            let moved = prev.saturating_add_signed(delta_columns as i32);
+            tab.viewport.horiz_offset = match delta_columns > 0 {
+                true => moved.min(max_offset),
+                false => moved,
+            };
+            tab.viewport.horiz_offset != prev
+        })
     }
 
     fn saved(
