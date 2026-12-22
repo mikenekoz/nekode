@@ -2,6 +2,7 @@
 
 use super::convert::{completion_item_to_lsp, path_to_url, position_to_lsp, range_to_lsp};
 use super::{lock, LspClient};
+use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspCompletionTriggerKind,
     LspPosition, LspRange,
@@ -356,7 +357,7 @@ impl LspClient {
         );
     }
 
-    pub fn request_format(&mut self, path: &Path) {
+    pub fn request_format(&mut self, path: &Path, indent: IndentUnit) {
         let Some(text_document) = self.document(path) else {
             return;
         };
@@ -364,13 +365,13 @@ impl LspClient {
             LspRequestKind::Format { path: path.into() },
             lsp_types::DocumentFormattingParams {
                 text_document,
-                options: formatting_options(),
+                options: formatting_options(indent),
                 work_done_progress_params: Default::default(),
             },
         );
     }
 
-    pub fn request_range_format(&mut self, path: &Path, range: LspRange) {
+    pub fn request_range_format(&mut self, path: &Path, range: LspRange, indent: IndentUnit) {
         let Some(text_document) = self.document(path) else {
             return;
         };
@@ -379,7 +380,7 @@ impl LspClient {
             lsp_types::DocumentRangeFormattingParams {
                 text_document,
                 range: range_to_lsp(range),
-                options: formatting_options(),
+                options: formatting_options(indent),
                 work_done_progress_params: Default::default(),
             },
         );
@@ -414,10 +415,14 @@ fn definition_params(at: TextDocumentPositionParams) -> lsp_types::GotoDefinitio
     }
 }
 
-fn formatting_options() -> lsp_types::FormattingOptions {
+fn formatting_options(indent: IndentUnit) -> lsp_types::FormattingOptions {
+    let (tab_size, insert_spaces) = match indent {
+        IndentUnit::Tabs(_) => (4, false),
+        IndentUnit::Spaces(width) => (width.into(), true),
+    };
     lsp_types::FormattingOptions {
-        tab_size: 4,
-        insert_spaces: true,
+        tab_size,
+        insert_spaces,
         ..Default::default()
     }
 }

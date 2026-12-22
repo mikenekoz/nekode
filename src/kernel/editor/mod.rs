@@ -5,6 +5,7 @@ mod bracket;
 mod changes;
 mod diagnostics;
 mod edit;
+mod indent;
 mod lines;
 mod motion;
 mod mouse;

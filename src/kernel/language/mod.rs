@@ -29,31 +29,31 @@ pub enum LanguageId {
     Markdown,
 }
 
-/// 一个缩进层级对应的硬 Tab 数量。缩进统一用 `\t`，显示宽度由 tab_size 在显示层决定。
+/// 一级缩进是几个 Tab，或者几个空格。Tab 显示多宽由 `tab_size` 决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndentUnit {
-    OneTab,
-    TwoTabs,
+    Tabs(u8),
+    Spaces(u8),
 }
 
 impl IndentUnit {
-    pub fn as_str(self) -> &'static str {
+    pub fn text(self) -> String {
         match self {
-            IndentUnit::OneTab => "\t",
-            IndentUnit::TwoTabs => "\t\t",
+            Self::Tabs(count) => "\t".repeat(count.into()),
+            Self::Spaces(count) => " ".repeat(count.into()),
         }
     }
 }
 
 impl LanguageId {
-    /// 每种语言一个缩进层级用几个硬 Tab。缩进单位用于 Tab 键、换行自动缩进、
-    /// 空括号对展开，保证同一文件缩进自洽。
-    pub fn indent_unit(self) -> IndentUnit {
+    /// 文件里还没有缩进时用的缩进。
+    pub fn default_indent(self) -> IndentUnit {
         match self {
             // C/C++/CUDA（.cu/.cuh 在 from_path 已归到 Cpp）：两个 Tab 一级。
-            Self::C | Self::Cpp => IndentUnit::TwoTabs,
-            // 其余语言：一个 Tab 一级。
-            _ => IndentUnit::OneTab,
+            Self::C | Self::Cpp => IndentUnit::Tabs(2),
+            // YAML 不允许用 Tab 缩进。
+            Self::Yaml => IndentUnit::Spaces(2),
+            _ => IndentUnit::Tabs(1),
         }
     }
 

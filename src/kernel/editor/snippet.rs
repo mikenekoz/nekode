@@ -1,6 +1,7 @@
 //! 代码片段：带占位符的文字，以及插入之后用 Tab 在占位符之间跳转。
 
 use super::state::EditorTabState;
+use crate::kernel::language::IndentUnit;
 use crate::models::{Cursor, TextChange};
 use std::iter::Peekable;
 use std::ops::Range;
@@ -46,24 +47,41 @@ impl Snippet {
     }
 
     /// 改成适合插入的样子：换行符用 `line_break`，第二行起都加上 `indent`；本来就缩进好的不动。
-    pub fn placed(self, indent: &str, line_break: &str) -> Self {
+    /// 文件用空格缩进时，行首的 Tab 换成空格。
+    pub fn placed(self, indent: &str, line_break: &str, unit: IndentUnit) -> Self {
         let is_indented = |line: &str| line.trim().is_empty() || line.starts_with(indent);
         let is_ready = self.text.split('\n').skip(1).all(is_indented);
         let new_line = format!("{line_break}{}", if is_ready { "" } else { indent });
-        // 前面每有一个换行，就往后移这么多。
-        let longer = new_line.chars().count() - 1;
-        let shift = |index: usize| {
-            let before = self.text.chars().take(index);
-            index + before.filter(|ch| *ch == '\n').count() * longer
+        let level = match unit {
+            IndentUnit::Tabs(_) => "\t".to_string(),
+            IndentUnit::Spaces(_) => unit.text(),
         };
+
+        let mut text = String::new();
+        // 原来的每个字符，现在是第几个。
+        let mut moved = Vec::new();
+        let mut len = 0;
+        let mut at_line_start = false;
+        for ch in self.text.chars() {
+            moved.push(len);
+            let start = text.len();
+            match ch {
+                '\n' => text.push_str(&new_line),
+                '\t' if at_line_start => text.push_str(&level),
+                ch => text.push(ch),
+            }
+            at_line_start = ch == '\n' || at_line_start && ch == '\t';
+            len += text[start..].chars().count();
+        }
+        moved.push(len);
         let tabstops = self.tabstops.iter().map(|stop| Tabstop {
             index: stop.index,
-            start: shift(stop.start),
-            end: shift(stop.end),
+            start: moved[stop.start],
+            end: moved[stop.end],
         });
         Self {
             tabstops: tabstops.collect(),
-            text: self.text.replace('\n', &new_line),
+            text,
         }
     }
 }

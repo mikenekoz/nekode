@@ -231,12 +231,14 @@ impl Workbench {
                 position,
                 new_name,
             } => self.with_lsp_client(&path, |lsp| lsp.request_rename(&path, position, new_name)),
-            KernelEffect::LspFormatRequest { path } => {
-                self.with_lsp_client(&path, |lsp| lsp.request_format(&path))
+            KernelEffect::LspFormatRequest { path, indent } => {
+                self.with_lsp_client(&path, |lsp| lsp.request_format(&path, indent))
             }
-            KernelEffect::LspRangeFormatRequest { path, range } => {
-                self.with_lsp_client(&path, |lsp| lsp.request_range_format(&path, range))
-            }
+            KernelEffect::LspRangeFormatRequest {
+                path,
+                range,
+                indent,
+            } => self.with_lsp_client(&path, |lsp| lsp.request_range_format(&path, range, indent)),
             KernelEffect::LspDocumentSymbolsRequest { path } => {
                 self.with_lsp_client(&path, |lsp| lsp.request_document_symbols(&path))
             }

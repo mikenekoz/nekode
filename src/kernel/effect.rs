@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
+use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding,
     LspRange, LspResourceOp, LspWorkspaceFileEdit,
@@ -97,10 +98,12 @@ pub enum Effect {
     },
     LspFormatRequest {
         path: PathBuf,
+        indent: IndentUnit,
     },
     LspRangeFormatRequest {
         path: PathBuf,
         range: LspRange,
+        indent: IndentUnit,
     },
     LspInlayHintsRequest {
         path: PathBuf,

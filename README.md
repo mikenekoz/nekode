@@ -272,7 +272,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
   * **Sticky function header**: Scroll into a long function and its first line stays at the top (up to three levels, such as `impl` and `fn`). Click it to jump back there.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
   * **Change marks**: Lines that differ from the last commit are marked next to the line numbers: green for added, blue for modified, red for deleted, and the same along the left edge of the minimap. Expanding one shows the old code, with the changed words emphasized.
-  * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because nekode inserts tabs.
+  * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position.
   * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.
   * **Window title**: Shows the current file and workspace. In Ghostty 1.2 or later, background work such as indexing also gets a native progress bar.
 * **Colors follow your terminal**: At startup nekode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while nekode is running, run `Settings: Reload` to pick up the new one.
@@ -285,7 +285,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
   * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
 * **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, anything in `.gitignore`, `node_modules`, and build caches, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. It stops at the first 5,000 matches (500 per file) and says so. In-file find starts from the selected text, jumps to the first match after the cursor as you type, and supports regex, case sensitivity, and replace (`$1` refers to a capture group in regex mode).
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
-* **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
+* **Indentation follows the file**: The Tab key, auto-indent on newline, bracket expansion, completion snippets, and formatting use whatever the file already uses: tabs, or 2, 4, or more spaces per level. In files indented with spaces, `Tab` fills up to the next level and `Backspace` goes back one level at a time. A file with no indentation yet uses two tabs for C/C++/CUDA, two spaces for YAML (which does not allow tabs), and one tab for everything else.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Clipboard integration**: Uses the system clipboard. Over SSH or inside tmux, copying also goes through OSC 52 so it reaches the machine in front of you.
@@ -322,7 +322,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `tab_size` | `4` | Display width of a tab character (indentation always uses hard tabs) |
+| `tab_size` | `4` | Display width of a tab character (what gets inserted follows the file) |
 | `show_line_numbers` | `true` | Show line numbers |
 | `breadcrumbs` | `true` | Show the file path and the function around the cursor below the tabs |
 | `sticky_header` | `true` | Keep the first line of the enclosing function at the top after it scrolls away |

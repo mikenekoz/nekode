@@ -2,6 +2,7 @@ use super::super::marked::{open, run, show};
 use super::*;
 use crate::core::Command;
 use crate::kernel::editor::TabId;
+use crate::kernel::language::IndentUnit::{Spaces, Tabs};
 use crate::kernel::services::ports::EditorConfig;
 
 /// 展开后的文字，和各占位符的 `(编号, 默认值)`。
@@ -47,15 +48,23 @@ fn placeholders_are_expanded_in_jump_order() {
 #[test]
 fn later_lines_take_the_indent_of_the_line_they_are_inserted_into() {
     let snippet = Snippet::parse("m() {\r\n\t$0\n}");
-    assert_eq!(snippet.clone().placed("", "\n"), snippet);
+    assert_eq!(snippet.clone().placed("", "\n", Tabs(1)), snippet);
     let indented = Snippet::parse("m() {\n\t\t$0\n\t}");
-    assert_eq!(snippet.clone().placed("\t", "\n"), indented);
-    let placed = snippet.placed("\t", "\r\n");
+    assert_eq!(snippet.clone().placed("\t", "\n", Tabs(1)), indented);
+    let placed = snippet.placed("\t", "\r\n", Tabs(1));
     assert_eq!(placed.text, "m() {\r\n\t\t\r\n\t}");
     assert_eq!(placed.tabstops[0].start, 9);
 
     let aligned = Snippet::parse("foo\n\tbar\n\tbaz$0");
-    assert_eq!(aligned.clone().placed("\t", "\n"), aligned);
+    assert_eq!(aligned.clone().placed("\t", "\n", Tabs(1)), aligned);
+}
+
+#[test]
+fn leading_tabs_become_spaces_in_a_file_indented_with_spaces() {
+    let snippet = Snippet::parse("m() {\n\t\t$1a\t|\n}$0").placed("  ", "\n", Spaces(2));
+    assert_eq!(snippet.text, "m() {\n      a\t|\n  }");
+    let starts: Vec<usize> = snippet.tabstops.iter().map(|stop| stop.start).collect();
+    assert_eq!(starts, [12, 19]);
 }
 
 /// 在空文件里插入片段。

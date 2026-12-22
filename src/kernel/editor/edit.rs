@@ -2,7 +2,9 @@
 //!
 //! 每个光标各改各的，都以改动前的正文为准，合起来是一次编辑，一次撤销就能还原。
 
+use super::indent;
 use super::state::{DiskState, EditorTabState};
+use crate::core::text_window::column_of;
 use crate::core::Command;
 use crate::kernel::language::{EditingRules, IndentUnit};
 use crate::kernel::services::ports::EditorConfig;
@@ -53,7 +55,8 @@ impl EditorTabState {
             Command::InsertNewline => self.insert_newline(config),
             Command::InsertTab => self.snippet_move_next(tab_size) || self.insert_indent(tab_size),
             Command::DeleteBackward => {
-                self.delete(tab_size, |tab, at| tab.char_offset_before(at)..at)
+                let unit = self.indent_unit();
+                self.delete(tab_size, |tab, at| tab.backspace_start(at, unit)..at)
             }
             Command::DeleteForward => {
                 self.delete(tab_size, |tab, at| at..tab.char_offset_after(at))
@@ -117,6 +120,7 @@ impl EditorTabState {
 
     fn insert_newline(&mut self, config: &EditorConfig) -> bool {
         let line_break = self.buffer.line_break();
+        let unit = self.indent_unit().text();
         self.edit_at_cursors(config.tab_size, |tab, range| {
             if !config.auto_indent {
                 return CursorEdit::replace(range, line_break);
@@ -124,7 +128,6 @@ impl EditorTabState {
             let at = range.start;
             let is_code = !tab.writes_string_or_comment_at_char(at);
             let indent = tab.line_indent_before(at);
-            let unit = tab.indent_unit().as_str();
             // 夹在一对空括号中间：右括号另起一行，光标停在中间缩进好的空行上。
             let block = tab.empty_block_around(range.clone());
             if let Some(block) = block.filter(|_| is_code) {
@@ -137,14 +140,24 @@ impl EditorTabState {
                 };
             }
             let deeper = is_code && tab.opens_block_before(at);
-            let unit = if deeper { unit } else { "" };
+            let unit = if deeper { unit.as_str() } else { "" };
             CursorEdit::replace(range, format!("{line_break}{indent}{unit}"))
         })
     }
 
     fn insert_indent(&mut self, tab_size: u8) -> bool {
-        let unit = self.indent_unit().as_str();
-        self.edit_at_cursors(tab_size, |_, range| CursorEdit::replace(range, unit))
+        let unit = self.indent_unit();
+        self.edit_at_cursors(tab_size, |tab, range| {
+            let text = match unit {
+                IndentUnit::Tabs(_) => unit.text(),
+                // 补到下一级的位置，不一定是整整一级。
+                IndentUnit::Spaces(width) => {
+                    let width = usize::from(width);
+                    " ".repeat(width - tab.column_at(range.start, tab_size) % width)
+                }
+            };
+            CursorEdit::replace(range, text)
+        })
     }
 
     /// 粘贴进来或者由补全插入的文字，换掉选中的内容。行数和光标数一样时，一个光标分一行。
@@ -189,6 +202,37 @@ impl EditorTabState {
             })
     }
 
+    /// 退格删到哪里。前面全是缩进用的空格时，一次退回上一级。
+    fn backspace_start(&self, offset: usize, unit: IndentUnit) -> usize {
+        let rope = self.buffer.rope();
+        let depth = offset - rope.line_to_char(rope.char_to_line(offset));
+        let is_indent = || {
+            rope.chars_at(offset)
+                .reversed()
+                .take(depth)
+                .all(|ch| ch == ' ')
+        };
+        match unit {
+            IndentUnit::Spaces(width) if depth > 0 && is_indent() => {
+                offset - 1 - (depth - 1) % usize::from(width)
+            }
+            _ => self.char_offset_before(offset),
+        }
+    }
+
+    /// `offset` 在屏幕上是这一行的第几列。
+    fn column_at(&self, offset: usize, tab_size: u8) -> usize {
+        let (row, _) = self.buffer.char_to_pos(offset);
+        let line = self.buffer.line(row);
+        let before = offset - self.buffer.rope().line_to_char(row);
+        let index = line.char_indices().nth(before);
+        column_of(
+            &line,
+            index.map_or(line.len(), |(index, _)| index),
+            tab_size,
+        ) as usize
+    }
+
     fn char_offset_after(&self, offset: usize) -> usize {
         let (row, col) = self.buffer.char_to_pos(offset);
         match col < self.buffer.line_grapheme_len(row) {
@@ -218,11 +262,12 @@ impl EditorTabState {
         EditingRules::of(self.language())
     }
 
-    /// 当前 buffer 的缩进单位；未知语言（None）退到默认一个 Tab。
-    pub(super) fn indent_unit(&self) -> IndentUnit {
-        self.language()
-            .map(|lang| lang.indent_unit())
-            .unwrap_or(IndentUnit::OneTab)
+    /// 文件里用什么缩进就是什么；还没有缩进时看语言。
+    pub fn indent_unit(&self) -> IndentUnit {
+        indent::used_in(self.buffer.rope()).unwrap_or_else(|| {
+            let language = self.language();
+            language.map_or(IndentUnit::Tabs(1), |language| language.default_indent())
+        })
     }
 
     /// `range` 夹在 `{ }` 这样一对括号中间，两边只隔着空白时，括号之间的范围。

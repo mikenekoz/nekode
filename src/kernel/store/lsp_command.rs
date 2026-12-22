@@ -219,10 +219,11 @@ impl super::Store {
     }
 
     fn format_request(&self) -> Option<Effect> {
-        let (_, path) = self.lsp_tab()?;
+        let (tab, path) = self.lsp_tab()?;
         self.lsp_supports(path, |c| c.format)
             .then(|| Effect::LspFormatRequest {
                 path: path.to_path_buf(),
+                indent: tab.indent_unit(),
             })
     }
 
@@ -242,6 +243,7 @@ impl super::Store {
                 start: tab_position(tab, start, encoding),
                 end: tab_position(tab, end, encoding),
             },
+            indent: tab.indent_unit(),
         })
     }
 

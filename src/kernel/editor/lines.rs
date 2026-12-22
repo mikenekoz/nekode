@@ -6,6 +6,7 @@
 use super::edit::cursors_at;
 use super::state::EditorTabState;
 use crate::core::Command;
+use crate::kernel::language::IndentUnit;
 use crate::models::{Cursor, Pos, Selection, TextBuffer, TextChange};
 use std::ops::{Range, RangeInclusive};
 
@@ -50,10 +51,10 @@ impl EditorTabState {
     }
 
     fn indent_lines(&mut self, tab_size: u8) -> bool {
-        let unit = self.indent_unit().as_str();
+        let unit = self.indent_unit().text();
         let edits = self.covered_rows().filter_map(|row| {
             let blank = self.buffer.line(row).trim().is_empty();
-            (!blank).then(|| self.row_edit(row, 0, 0, unit))
+            (!blank).then(|| self.row_edit(row, 0, 0, &unit))
         });
         let edits = edits.collect();
         self.edit_rows(edits, tab_size)
@@ -61,15 +62,18 @@ impl EditorTabState {
 
     /// 去掉一级缩进：按这一行自己的写法，去掉 Tab 或者空格。
     fn outdent_lines(&mut self, tab_size: u8) -> bool {
-        let unit = self.indent_unit().as_str().len();
+        let (tabs, spaces) = match self.indent_unit() {
+            IndentUnit::Tabs(tabs) => (tabs, tab_size),
+            IndentUnit::Spaces(spaces) => (1, spaces),
+        };
         let edits = self.covered_rows().filter_map(|row| {
             let line = self.buffer.line(row);
-            let leading = |ch: char, most: usize| {
+            let leading = |ch: char, most: u8| {
                 let same = line.chars().take_while(|c| *c == ch);
-                same.take(most).count()
+                same.take(most.into()).count()
             };
-            let remove = match leading('\t', unit) {
-                0 => leading(' ', tab_size as usize),
+            let remove = match leading('\t', tabs) {
+                0 => leading(' ', spaces),
                 tabs => tabs,
             };
             (remove > 0).then(|| self.row_edit(row, 0, remove, ""))

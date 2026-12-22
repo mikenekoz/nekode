@@ -4,6 +4,7 @@ use crate::kernel::editor::{
     cursor_column, EditorPaneState, EditorTabState, EditorViewportState, HighlightSpan,
     OutlineItem, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
 };
+use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::cursor::selected_columns;
 use crate::models::Match;
@@ -321,7 +322,10 @@ fn paint_editor_body(
             highlight_lines: highlight_lines.unwrap_or_default(),
             tab_size: config.tab_size,
             theme,
-            show_indent_guides: config.show_indent_guides,
+            indent_guides: config.show_indent_guides.then(|| match tab.indent_unit() {
+                IndentUnit::Tabs(_) => config.tab_size.max(1),
+                IndentUnit::Spaces(width) => width,
+            }),
             search_matches: &pane.search_bar.matches,
             current_match_index: pane.search_bar.current_match_index,
             markdown: markdown.filter(|_| tab.is_markdown()),
@@ -476,7 +480,8 @@ struct ContentPaintCtx<'a> {
     highlight_lines: Vec<Vec<HighlightSpan>>,
     tab_size: u8,
     theme: &'a Theme,
-    show_indent_guides: bool,
+    /// 隔几列画一条缩进引导线；不画时没有。
+    indent_guides: Option<u8>,
     search_matches: &'a [Match],
     current_match_index: Option<usize>,
     markdown: Option<&'a MarkdownDocument>,
@@ -564,8 +569,8 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
                 paint_source_row(painter, tab, &ctx, highlights, &content)
             }
         };
-        if ctx.show_indent_guides {
-            paint_indent_guides(painter, &ctx, &content);
+        if let Some(level) = ctx.indent_guides {
+            paint_indent_guides(painter, &ctx, &content, level);
         }
 
         // 行尾只放一样东西：有诊断就让给诊断，免得它被类型提示挤出屏幕。
@@ -655,14 +660,19 @@ fn paint_source_row(
 }
 
 /// 缩进引导线要淡，像 VS Code 和 Helix 那样，不能抢眼。
-fn paint_indent_guides(painter: &mut Painter, ctx: &ContentPaintCtx<'_>, content: &ContentRow<'_>) {
+fn paint_indent_guides(
+    painter: &mut Painter,
+    ctx: &ContentPaintCtx<'_>,
+    content: &ContentRow<'_>,
+    level: u8,
+) {
     let ContentRow { line, area, .. } = content;
     let theme = ctx.theme;
-    let tab_size = u32::from(ctx.tab_size.max(1));
+    let level = u32::from(level);
     let indent = &line[..line.len() - line.trim_start().len()];
     let width = column_of(indent, usize::MAX, ctx.tab_size);
     for cell in cells(indent, ctx.horiz_offset, ctx.tab_size) {
-        let is_level = cell.column % tab_size == 0 && cell.column + tab_size <= width;
+        let is_level = cell.column % level == 0 && cell.column + level <= width;
         let Some(x) = cell.column.checked_sub(ctx.horiz_offset) else {
             continue;
         };

@@ -59,6 +59,7 @@ impl super::Store {
             snippet: item.insertion.placed(
                 &tab.line_indent_before(range.start),
                 tab.buffer.line_break(),
+                tab.indent_unit(),
             ),
             range,
             others: char_edits(tab.buffer.rope(), &item.raw.additional_text_edits, encoding),

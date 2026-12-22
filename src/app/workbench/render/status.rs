@@ -21,9 +21,6 @@ struct Segment {
 /// 任务说明可能很长（文件路径、crate 名），超过就截断，别把其他信息挤掉。
 const MAX_TASK_WIDTH: usize = 36;
 
-/// 判断文件用什么缩进时最多看多少行。
-const INDENT_SAMPLE_LINES: usize = 200;
-
 impl Workbench {
     /// 状态栏：左侧是语言、语言服务器和问题数，右侧是缩进、光标位置和入口提示。
     /// 命令行激活时整条状态栏由 `:` 命令行覆盖（见 layout）。
@@ -115,8 +112,7 @@ impl Workbench {
         let mut push = |text: String, color, rank| segments.push(Segment { text, color, rank });
 
         if let Some(tab) = tab {
-            let (indent, mixed) = indent_label(tab);
-            push(indent, if mixed { theme.warning_fg } else { muted }, 5);
+            push(indent_label(tab.indent_unit()), muted, 5);
             let (row, col) = tab.buffer.cursor();
             push(format!("{}:{}", row + 1, col + 1), theme.palette_fg, 0);
         }
@@ -187,35 +183,13 @@ fn task_text(status: &LspServerStatus) -> Option<String> {
     Some(text)
 }
 
-/// Tab 键插入什么；文件现有内容用空格缩进时一并指出，因为继续编辑会混用。
-fn indent_label(tab: &EditorTabState) -> (String, bool) {
-    let unit = match tab.path.as_deref().and_then(LanguageId::from_path) {
-        Some(language) => language.indent_unit(),
-        None => IndentUnit::OneTab,
-    };
-    let unit = match unit {
-        IndentUnit::OneTab => "Tab",
-        IndentUnit::TwoTabs => "Tab×2",
-    };
-    if is_space_indented(tab) {
-        (format!("{unit} (file: spaces)"), true)
-    } else {
-        (unit.to_string(), false)
+/// 按 Tab 键插入什么。
+fn indent_label(indent: IndentUnit) -> String {
+    match indent {
+        IndentUnit::Tabs(1) => "Tab".to_string(),
+        IndentUnit::Tabs(count) => format!("Tab×{count}"),
+        IndentUnit::Spaces(count) => format!("Spaces: {count}"),
     }
-}
-
-/// 前若干行里，以两个以上空格开头的行多于以 Tab 开头的行。
-fn is_space_indented(tab: &EditorTabState) -> bool {
-    let (mut tabs, mut spaces) = (0usize, 0usize);
-    for line in tab.buffer.rope().lines().take(INDENT_SAMPLE_LINES) {
-        let mut chars = line.chars();
-        match (chars.next(), chars.next()) {
-            (Some('\t'), _) => tabs += 1,
-            (Some(' '), Some(' ')) => spaces += 1,
-            _ => {}
-        }
-    }
-    spaces > tabs
 }
 
 #[cfg(test)]
