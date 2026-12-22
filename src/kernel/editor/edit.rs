@@ -107,11 +107,11 @@ impl EditorTabState {
     fn insert_char(&mut self, ch: char, config: &EditorConfig) -> bool {
         self.type_at_cursors(config.tab_size, |tab, range| {
             let next = tab.buffer.rope().get_char(range.end);
-            let is_closing = matches!(ch, ')' | ']' | '}' | '"' | '\'');
+            let pairs = tab.editing_rules().pairs;
+            let is_closing = pairs.iter().any(|(_, close)| *close == ch);
             if is_closing && range.is_empty() && next == Some(ch) {
                 return CursorEdit::move_to(range.end + 1);
             }
-            let pairs = tab.editing_rules().pairs;
             let pair = pairs.iter().find(|(open, _)| *open == ch);
             let pair = pair.filter(|_| {
                 config.auto_indent && !tab.writes_string_or_comment_at_char(range.start)
@@ -275,15 +275,8 @@ impl EditorTabState {
 
     /// `offset` 在屏幕上是这一行的第几列。
     fn column_at(&self, offset: usize, tab_size: u8) -> usize {
-        let (row, _) = self.buffer.char_to_pos(offset);
-        let line = self.buffer.line(row);
-        let before = offset - self.buffer.rope().line_to_char(row);
-        let index = line.char_indices().nth(before);
-        column_of(
-            &line,
-            index.map_or(line.len(), |(index, _)| index),
-            tab_size,
-        ) as usize
+        let (row, col) = self.buffer.char_to_pos(offset);
+        column_of(&self.buffer.line(row), col, tab_size) as usize
     }
 
     fn char_offset_after(&self, offset: usize) -> usize {
