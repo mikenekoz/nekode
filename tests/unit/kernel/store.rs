@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::event::KeyCode;
+use crate::kernel::editor::TabId;
 use crate::kernel::services::ports::{
     EditorConfig, LspFoldingRange, LspInlayHint, LspPosition, LspPositionEncoding, LspRange,
     LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
@@ -503,8 +504,9 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
     }));
     assert!(!store.state.editor.pane(0).unwrap().tabs[0].dirty);
 
+    let tab = store.state.editor.pane(0).unwrap().tabs[0].id;
     let _ = store.dispatch(Action::ContextMenuOpen {
-        request: ContextMenuRequest::Tab { pane: 0, index: 0 },
+        request: ContextMenuRequest::Tab { pane: 0, tab },
         x: 10,
         y: 5,
     });
@@ -524,6 +526,42 @@ fn tab_context_menu_confirm_close_closes_tab_when_clean() {
     assert!(result.state_changed);
     assert!(!store.state.ui.context_menu.visible);
     assert_eq!(store.state.editor.pane(0).unwrap().tabs.len(), 0);
+}
+
+#[test]
+fn the_tab_menu_acts_on_its_tab_after_another_one_closes() {
+    let mut store = new_store();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let path = store.state.workspace_root.join(name);
+        let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+            pane: 0,
+            path,
+            content: String::new(),
+        }));
+    }
+    let ids: Vec<TabId> = store.state.editor.panes[0]
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect();
+    let _ = store.dispatch(Action::ContextMenuOpen {
+        request: ContextMenuRequest::Tab {
+            pane: 0,
+            tab: ids[1],
+        },
+        x: 10,
+        y: 5,
+    });
+    // 菜单开着时，前面一个刚存完，关掉了。
+    let _ = store.close_tabs(0, vec![ids[0]]);
+    assert_eq!(store.state.ui.context_menu.items[0].label, "Close");
+    let _ = store.dispatch(Action::ContextMenuConfirm);
+    let left: Vec<TabId> = store.state.editor.panes[0]
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect();
+    assert_eq!(left, [ids[2]]);
 }
 
 #[test]

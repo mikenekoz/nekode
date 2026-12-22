@@ -373,16 +373,16 @@ impl Workbench {
 
     fn open_editor_menu(&mut self, layout: &EditorPaneLayout, ui_out: &UiRuntimeOutput) -> bool {
         let clicked = ui_out.events.iter().find_map(|event| match *event {
-            UiEvent::ContextMenu { id, pos } => Some((id, self.ui_tree.node(id)?.kind, pos)),
+            UiEvent::ContextMenu { id, pos } => Some((self.ui_tree.node(id)?.kind, pos)),
             _ => None,
         });
-        let Some((id, kind, pos)) = clicked else {
+        let Some((kind, pos)) = clicked else {
             return false;
         };
         let request = match kind {
-            NodeKind::Tab { .. } => match self.tab_of_node(id) {
-                Some((pane, index)) => ContextMenuRequest::Tab { pane, index },
-                None => return false,
+            NodeKind::Tab { pane, tab_id } => ContextMenuRequest::Tab {
+                pane,
+                tab: TabId::new(tab_id),
             },
             NodeKind::TabBar { pane } => ContextMenuRequest::TabBar { pane },
             NodeKind::EditorArea { pane } => {

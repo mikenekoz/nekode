@@ -1,4 +1,5 @@
 use crate::core::Command;
+use crate::kernel::editor::TabId;
 use crate::kernel::state::{
     ContextMenuAction, ContextMenuEntry, ContextMenuRequest, ContextMenuState,
     ExplorerClipboardMode, ExplorerClipboardPayload, ExplorerMenuAction, TabMenuAction,
@@ -198,15 +199,13 @@ impl super::Store {
     fn build_tab_context_menu_items(
         &self,
         pane: usize,
-        index: Option<usize>,
+        target: Option<TabId>,
     ) -> Vec<ContextMenuEntry> {
-        let tab_count = self
-            .state
-            .editor
-            .pane(pane)
-            .map(|pane_state| pane_state.tabs.len())
-            .unwrap_or(0);
-        let can_target_tab = index.is_some_and(|idx| idx < tab_count);
+        let tabs = self.state.editor.pane(pane).map(|pane| &pane.tabs[..]);
+        let tabs = tabs.unwrap_or_default();
+        let tab_count = tabs.len();
+        let index = target.and_then(|target| tabs.iter().position(|tab| tab.id == target));
+        let can_target_tab = index.is_some();
 
         vec![
             action_entry(
@@ -222,7 +221,7 @@ impl super::Store {
             action_entry(
                 "Close to the Right",
                 ContextMenuAction::Tab(TabMenuAction::CloseToRight),
-                can_target_tab && index.is_some_and(|idx| idx + 1 < tab_count),
+                index.is_some_and(|index| index + 1 < tab_count),
             ),
             action_entry(
                 "Close All",
@@ -301,57 +300,27 @@ impl super::Store {
         action: TabMenuAction,
         request: Option<ContextMenuRequest>,
     ) -> DispatchResult {
-        let Some((pane, request_index)) = request.and_then(|req| match req {
-            ContextMenuRequest::Tab { pane, index } => Some((pane, Some(index))),
-            ContextMenuRequest::TabBar { pane } => Some((pane, None)),
-            _ => None,
-        }) else {
-            return DispatchResult::changed(false);
+        let (pane, target) = match request {
+            Some(ContextMenuRequest::Tab { pane, tab }) => (pane, Some(tab)),
+            Some(ContextMenuRequest::TabBar { pane }) => (pane, None),
+            _ => return DispatchResult::changed(false),
         };
-
-        let tab_ids = self
-            .state
-            .editor
-            .pane(pane)
-            .map(|pane_state| pane_state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>())
-            .unwrap_or_default();
-
-        let tab_count = tab_ids.len();
-        let target_index = request_index.filter(|idx| *idx < tab_count);
-
-        match action {
-            TabMenuAction::Close => {
-                let Some(index) = target_index else {
-                    return DispatchResult::changed(false);
-                };
-                self.close_tabs(pane, vec![tab_ids[index]])
+        let tabs = self.state.editor.pane(pane).map(|pane| &pane.tabs[..]);
+        let mut tab_ids: Vec<TabId> = tabs.unwrap_or_default().iter().map(|tab| tab.id).collect();
+        // 菜单开着的时候，这个标签页可能已经关掉了，别的也可能挪了位置。
+        let index = target.and_then(|target| tab_ids.iter().position(|id| *id == target));
+        match (action, index) {
+            (TabMenuAction::CloseAll, _) => {}
+            (_, None) => return DispatchResult::changed(false),
+            (TabMenuAction::Close, Some(index)) => tab_ids = vec![tab_ids[index]],
+            (TabMenuAction::CloseOthers, Some(index)) => {
+                tab_ids.remove(index);
             }
-            TabMenuAction::CloseOthers => {
-                let Some(index) = target_index else {
-                    return DispatchResult::changed(false);
-                };
-
-                let close_ids = tab_ids
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, tab_id)| (idx != index).then_some(*tab_id))
-                    .collect::<Vec<_>>();
-                self.close_tabs(pane, close_ids)
+            (TabMenuAction::CloseToRight, Some(index)) => {
+                tab_ids.drain(..=index);
             }
-            TabMenuAction::CloseToRight => {
-                let Some(index) = target_index else {
-                    return DispatchResult::changed(false);
-                };
-
-                let close_ids = tab_ids
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, tab_id)| (idx > index).then_some(*tab_id))
-                    .collect::<Vec<_>>();
-                self.close_tabs(pane, close_ids)
-            }
-            TabMenuAction::CloseAll => self.close_tabs(pane, tab_ids),
         }
+        self.close_tabs(pane, tab_ids)
     }
 
     /// 菜单关上了，所以总要重画。
@@ -436,9 +405,9 @@ impl super::Store {
                         }
                         self.build_explorer_context_menu_items()
                     }
-                    ContextMenuRequest::Tab { pane, index } => {
+                    ContextMenuRequest::Tab { pane, tab } => {
                         state_changed |= self.focus_pane(pane);
-                        self.build_tab_context_menu_items(pane, Some(index))
+                        self.build_tab_context_menu_items(pane, Some(tab))
                     }
                     ContextMenuRequest::TabBar { pane } => {
                         state_changed |= self.focus_pane(pane);

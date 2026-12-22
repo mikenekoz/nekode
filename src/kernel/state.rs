@@ -376,7 +376,7 @@ impl SignatureHelpPopupState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextMenuRequest {
     Explorer { tree_row: Option<usize> },
-    Tab { pane: usize, index: usize },
+    Tab { pane: usize, tab: TabId },
     TabBar { pane: usize },
     EditorArea { pane: usize },
 }
