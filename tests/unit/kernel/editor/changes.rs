@@ -118,9 +118,16 @@ fn only_the_replaced_words_stand_out() {
     let mut tab = open("let a = one(1);\n", "let a = two(1);\n");
     assert_eq!(tab.added_words(0), None, "only while the old code shows");
     tab.toggle_change(0, 4);
-    assert_eq!(tab.added_words(0), Some(vec![8..11]));
-    let changes = tab.changes().unwrap();
-    assert_eq!(changes.replaced_words(0, tab.buffer.rope()).0, [8..11]);
+    let added = tab.added_words(0).unwrap();
+    let (removed, _) = tab.changes().unwrap().replaced_words(0, tab.buffer.rope());
+    let texts = |line: &str, words: &[Range<usize>]| -> Vec<String> {
+        words
+            .iter()
+            .map(|word| line[word.clone()].to_string())
+            .collect()
+    };
+    assert_eq!(texts("let a = two(1);", &added), ["two"]);
+    assert_eq!(texts("let a = one(1);", &removed), ["one"]);
 
     let mut tab = open("alpha\n", "something else\n");
     tab.toggle_change(0, 4);
