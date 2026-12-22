@@ -266,8 +266,8 @@ impl Workbench {
             KernelEffect::LspDocumentSymbolsRequest { path } => {
                 self.with_lsp_client(&path, |lsp| lsp.request_document_symbols(&path))
             }
-            KernelEffect::LspWorkspaceSymbolsRequest { query } => {
-                self.with_lsp(|lsp| lsp.request_workspace_symbols(&query))
+            KernelEffect::LspWorkspaceSymbolsRequest { query, unable } => {
+                self.with_lsp(|lsp| lsp.request_workspace_symbols(&query, &unable))
             }
             KernelEffect::LspExecuteCommand { path, command } => {
                 self.with_lsp_client(&path, |lsp| lsp.execute_command(command))

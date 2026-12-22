@@ -511,6 +511,8 @@ pub struct AppState {
     pub code_actions: ListSelectionState<LspCodeAction>,
     pub locations: ListSelectionState<LocationItem>,
     pub symbols: ListSelectionState<SymbolItem>,
+    /// `symbols` 是在整个工作区里找的，不是当前文件的。
+    pub symbols_are_global: bool,
     pub notes: Notes,
 }
 
@@ -530,6 +532,7 @@ impl AppState {
             code_actions: ListSelectionState::default(),
             locations: ListSelectionState::default(),
             symbols: ListSelectionState::default(),
+            symbols_are_global: false,
             notes: Notes::default(),
         }
     }

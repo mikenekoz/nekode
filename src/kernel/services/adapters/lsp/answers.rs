@@ -57,7 +57,7 @@ pub(super) fn action_for(
                 .map(|symbols| document_symbols(&path, symbols))
                 .unwrap_or_default(),
         },
-        LspRequestKind::WorkspaceSymbols => Action::LspSymbols {
+        LspRequestKind::WorkspaceSymbols => Action::LspWorkspaceSymbols {
             items: parse(result).map(workspace_symbols).unwrap_or_default(),
         },
         LspRequestKind::CodeAction { versions } => Action::LspCodeActions {

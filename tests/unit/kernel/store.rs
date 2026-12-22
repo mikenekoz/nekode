@@ -1164,3 +1164,35 @@ fn edits_worked_out_for_an_older_text_are_not_applied() {
     assert!(result.effects.is_empty() && store.state.ui.notice.is_some());
 }
 
+#[test]
+fn symbols_from_every_server_are_listed_together() {
+    let mut store = new_store();
+    let found = |name: &str| crate::kernel::SymbolItem {
+        name: name.to_string(),
+        detail: None,
+        kind: 0,
+        level: 0,
+        path: PathBuf::from("a.rs"),
+        line: 0,
+        column: 0,
+    };
+    let names = |store: &Store| {
+        let items = store.state.symbols.items().iter();
+        items.map(|item| item.name.clone()).collect::<Vec<_>>()
+    };
+    let _ = store.dispatch(Action::RunCommand(Command::LspWorkspaceSymbols));
+    store.state.ui.input_dialog.value = "x".to_string();
+    let _ = store.dispatch(Action::InputDialogAccept);
+    for items in [vec![found("a")], vec![], vec![found("b")]] {
+        let _ = store.dispatch(Action::LspWorkspaceSymbols { items });
+    }
+    assert_eq!(names(&store), ["a", "b"]);
+
+    // 又去看当前文件的了，晚到的不能混进来。
+    store.state.symbols_are_global = false;
+    let items = vec![found("c")];
+    let _ = store.dispatch(Action::LspSymbols { items });
+    let items = vec![found("d")];
+    let _ = store.dispatch(Action::LspWorkspaceSymbols { items });
+    assert_eq!(names(&store), ["c"]);
+}

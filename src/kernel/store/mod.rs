@@ -91,6 +91,7 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspReferences { .. } => "kernel.action.lsp_references",
         Action::LspCodeActions { .. } => "kernel.action.lsp_code_actions",
         Action::LspSymbols { .. } => "kernel.action.lsp_symbols",
+        Action::LspWorkspaceSymbols { .. } => "kernel.action.lsp_workspace_symbols",
         Action::LspSignatureHelp { .. } => "kernel.action.lsp_signature_help",
         Action::LspAnswerOutdated { .. } => "kernel.action.lsp_answer_outdated",
         Action::LspApplyWorkspaceEdit { .. } => "kernel.action.lsp_apply_workspace_edit",
@@ -400,6 +401,7 @@ impl Store {
             | Action::LspReferences { .. }
             | Action::LspCodeActions { .. }
             | Action::LspSymbols { .. }
+            | Action::LspWorkspaceSymbols { .. }
             | Action::LspServerCapabilities { .. }
             | Action::LspInlayHints { .. }
             | Action::LspFoldingRanges { .. }

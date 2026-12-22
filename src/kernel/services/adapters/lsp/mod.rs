@@ -170,8 +170,10 @@ impl LspService {
         self.clients.values_mut().for_each(LspClient::cancel_hover);
     }
 
-    pub fn request_workspace_symbols(&mut self, query: &str) {
-        for client in self.clients.values_mut() {
+    /// 所有服务器都问一遍，除了 `unable` 里那些不会的。
+    pub fn request_workspace_symbols(&mut self, query: &str, unable: &[LspClientKey]) {
+        let clients = self.clients.iter_mut();
+        for (_, client) in clients.filter(|(key, _)| !unable.contains(key)) {
             client.request_workspace_symbols(query.to_string());
         }
     }

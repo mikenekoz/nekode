@@ -157,6 +157,7 @@ impl super::Store {
                     return DispatchResult::changed(false);
                 };
                 let mut state_changed = self.state.symbols.clear();
+                self.state.symbols_are_global = false;
                 state_changed |= self.open_overlay(OverlayKind::Symbols);
                 DispatchResult {
                     effects: vec![Effect::LspDocumentSymbolsRequest { path: target.path }],

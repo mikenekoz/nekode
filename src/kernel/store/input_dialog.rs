@@ -99,8 +99,14 @@ impl super::Store {
             }),
             Some(InputDialogKind::LspWorkspaceSymbols) => {
                 self.state.symbols.clear();
+                self.state.symbols_are_global = true;
                 self.open_overlay(OverlayKind::Symbols);
-                Some(Effect::LspWorkspaceSymbolsRequest { query: value })
+                let servers = self.state.lsp.server_capabilities.iter();
+                let unable = servers.filter(|(_, can)| !can.workspace_symbols);
+                Some(Effect::LspWorkspaceSymbolsRequest {
+                    query: value,
+                    unable: unable.map(|(key, _)| key.clone()).collect(),
+                })
             }
         };
         DispatchResult {

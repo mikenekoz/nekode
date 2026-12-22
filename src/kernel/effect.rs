@@ -4,8 +4,8 @@ use crate::core::vim::VimCommand;
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
-    LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding,
-    LspRange, LspResourceOp, LspWorkspaceFileEdit,
+    LspClientKey, LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition,
+    LspPositionEncoding, LspRange, LspResourceOp, LspWorkspaceFileEdit,
 };
 use crate::models::{Matcher, Revision};
 use ropey::Rope;
@@ -97,6 +97,8 @@ pub enum Effect {
     },
     LspWorkspaceSymbolsRequest {
         query: String,
+        /// 已经知道不会找的服务器，不用问。
+        unable: Vec<LspClientKey>,
     },
     LspCodeActionRequest {
         path: PathBuf,

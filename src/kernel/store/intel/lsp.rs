@@ -576,6 +576,17 @@ impl super::super::Store {
 
                 DispatchResult::changed(changed)
             }
+            Action::LspWorkspaceSymbols { items } => {
+                // 等答复的时候又去看别的列表了，就不要了。
+                if !self.state.symbols_are_global || items.is_empty() {
+                    return DispatchResult::changed(false);
+                }
+                self.state.symbols.edit_items(|found| found.extend(items));
+                DispatchResult::changed(true)
+            }
+            Action::LspSymbols { .. } if self.state.symbols_are_global => {
+                DispatchResult::changed(false)
+            }
             Action::LspSymbols { items } => {
                 let mut changed = self.state.symbols.set_items(items);
                 changed |= self.open_overlay(OverlayKind::Symbols);

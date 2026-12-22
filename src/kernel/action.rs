@@ -124,6 +124,10 @@ pub enum Action {
     LspCodeActions {
         items: Vec<LspCodeAction>,
     },
+    /// 其中一个服务器在整个工作区里找到的，接在别的服务器找到的后面。
+    LspWorkspaceSymbols {
+        items: Vec<SymbolItem>,
+    },
     LspSymbols {
         items: Vec<SymbolItem>,
     },
