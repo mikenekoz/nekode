@@ -195,3 +195,62 @@ fn going_to_an_offset_scrolls_sideways_even_after_the_wheel() {
     }
 }
 
+#[test]
+fn folds_move_with_the_lines_around_them() {
+    let text = |lines: usize| "x\n".repeat(lines);
+    let fold = |start_line, end_line| LspFoldingRange {
+        start_line,
+        end_line,
+    };
+    let hidden = |tab: &EditorTabState| {
+        let rows = 0..tab.buffer.len_lines();
+        let hidden: Vec<usize> = rows.filter(|row| tab.is_folded_away(*row)).collect();
+        hidden.first().copied().zip(hidden.last().copied())
+    };
+    // 折起第 10 到 20 行，在别处改一下，看现在藏着哪几行。
+    let after = |start: (usize, usize), end: (usize, usize), inserted: &str| {
+        let mut tab = open("a.txt", &format!("^{}", text(30)));
+        tab.set_folding_ranges_from_slice(0, &[fold(2, 4), fold(10, 20)]);
+        tab.goto_byte_offset(20, 4);
+        run(&mut tab, Command::EditorFold);
+        assert_eq!(hidden(&tab), Some((11, 20)));
+        let at = |pos| tab.buffer.pos_to_char(pos);
+        let edit = (at(start)..at(end), inserted.to_string());
+        tab.replace_ranges(vec![edit], 4);
+        (hidden(&tab), tab)
+    };
+    let (rows, mut tab) = after((4, 1), (4, 1), "\n");
+    assert_eq!(rows, Some((12, 21)));
+    // 服务器的答复到了，还是折着的。
+    tab.set_folding_ranges_from_slice(1, &[fold(2, 5), fold(11, 21)]);
+    assert_eq!(hidden(&tab), Some((12, 21)));
+    run(&mut tab, Command::Undo);
+    assert_eq!(hidden(&tab), Some((11, 20)));
+
+    let cases = [
+        // 在开头那一行的行首、行尾，和最后一行后面。
+        ((10, 0), (10, 0), "a\n", Some((12, 21))),
+        ((20, 1), (20, 1), "\na", Some((11, 20))),
+        // 整行删掉上面的，和接到上一行后面。
+        ((3, 0), (5, 0), "", Some((9, 18))),
+        ((9, 1), (10, 0), "", Some((10, 19))),
+        ((9, 0), (10, 0), "a\nb\n", Some((12, 21))),
+        // 改的地方不多不少，行没动。
+        ((10, 0), (10, 1), "yy", Some((11, 20))),
+        // 开头或结尾删掉了，就不折了。
+        ((10, 0), (11, 0), "", None),
+        ((19, 1), (21, 0), "", None),
+    ];
+    for (start, end, inserted, expected) in cases {
+        let (rows, _) = after(start, end, inserted);
+        assert_eq!(rows, expected, "{start:?}..{end:?} {inserted:?}");
+    }
+
+    // 在开头那一行后面回车，光标不能藏进去。
+    let (_, mut tab) = after((0, 0), (0, 0), "");
+    tab.goto_byte_offset(21, 4);
+    run(&mut tab, Command::EditorFold);
+    run(&mut tab, Command::InsertNewline);
+    assert_eq!(tab.buffer.cursor().0, 11);
+    assert_eq!(hidden(&tab), None);
+}

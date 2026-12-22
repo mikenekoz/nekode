@@ -518,6 +518,7 @@ impl EditorTabState {
         self.last_changes = changes;
         self.edit_version += 1;
         self.dirty = self.history.is_dirty();
+        self.unfold_cursor();
         self.follow_cursor(tab_size);
     }
 

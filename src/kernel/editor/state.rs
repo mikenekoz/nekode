@@ -1,8 +1,10 @@
 use crate::kernel::notes::NoteMark;
 use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
+use crate::models::text_change::replay;
 use crate::models::{
     diff_edited, rows_after, Cursor, EditHistory, Match, Pos, SearchQuery, TextBuffer, TextChange,
 };
+use ropey::Rope;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -619,6 +621,9 @@ impl EditorTabState {
         }
         self.diagnostics.apply_changes(changes);
         self.follow_vim(changes);
+        if let Some(folding) = &mut self.folding {
+            folding.follow_changes(self.buffer.rope(), changes);
+        }
     }
 
     pub(super) fn next_parse_job(&mut self) -> Option<ParseJob> {
@@ -697,6 +702,34 @@ pub struct FoldingState {
     hidden_ranges: Vec<(u32, u32)>,
 }
 
+/// 一处改动删了、加了几行。
+struct LineEdit {
+    row: u32,
+    /// 从 `row` 的行首改起。
+    is_line_start: bool,
+    removed: u32,
+    /// 删到某一行的行首为止，那一行是完整的。
+    ends_with_break: bool,
+    added: u32,
+}
+
+impl LineEdit {
+    /// 原来的第 `line` 行现在是第几行；行首被删掉了就没有了。
+    fn moved(&self, line: u32) -> Option<u32> {
+        let last = self.row + self.removed;
+        let is_whole = match line == last {
+            true if self.removed == 0 => self.is_line_start && self.added > 0,
+            true => self.ends_with_break,
+            false => line > last,
+        };
+        if is_whole {
+            return Some(line - self.removed + self.added);
+        }
+        let is_untouched = line < self.row || line == self.row && !self.is_line_start;
+        (is_untouched || self.removed + self.added == 0).then_some(line)
+    }
+}
+
 impl FoldingState {
     fn build_fold_starts(ranges: &[LspFoldingRange]) -> FxHashMap<u32, u32> {
         let mut out: FxHashMap<u32, u32> = FxHashMap::default();
@@ -709,6 +742,42 @@ impl FoldingState {
         }
 
         out
+    }
+
+    /// 正文改了，折叠跟着行走；语言服务器过一会儿才给新的。`after` 是改完的正文。
+    fn follow_changes(&mut self, after: &Rope, changes: &[TextChange]) {
+        let breaks = |text: &str| text.matches('\n').count() as u32;
+        let moves_lines =
+            |change: &TextChange| breaks(&change.deleted) + breaks(&change.inserted) > 0;
+        if self.ranges.is_empty() || !changes.iter().any(moves_lines) {
+            return;
+        }
+        replay(after, changes, |rope, change| {
+            let row = rope.char_to_line(change.start);
+            let is_line_start = rope.line_to_char(row) == change.start;
+            let edit = LineEdit {
+                row: row as u32,
+                is_line_start,
+                removed: breaks(&change.deleted),
+                ends_with_break: change.deleted.ends_with('\n'),
+                added: breaks(&change.inserted),
+            };
+            let collapsed = std::mem::take(&mut self.collapsed);
+            self.ranges.retain_mut(|range| {
+                let was_collapsed = collapsed.contains(&range.start_line);
+                let ends = edit.moved(range.start_line).zip(edit.moved(range.end_line));
+                let Some((start, end)) = ends.filter(|(start, end)| start < end) else {
+                    return false;
+                };
+                (range.start_line, range.end_line) = (start, end);
+                if was_collapsed {
+                    self.collapsed.insert(start);
+                }
+                true
+            });
+        });
+        self.fold_starts = Self::build_fold_starts(&self.ranges);
+        self.refresh_hidden_ranges();
     }
 
     fn build_hidden_ranges(
