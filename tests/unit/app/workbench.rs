@@ -2430,6 +2430,11 @@ fn files_are_copied_cut_and_deleted_with_ctrl_keys() {
     press_ctrl(&mut app, 'v');
     app.wait_for_copies(&["b", "b copy", "b copy 2"].map(|name| format!("src copy/{name}.txt")));
 
+    app.wait(|w| {
+        let mut rows = w.store.state().explorer.rows.iter();
+        rows.any(|row| row.name == "src copy")
+    });
+
     // 剪切的文件贴回原处没有意义。
     render_once(&mut app.workbench, 120, 40);
     click_on(&mut app, "src/b.txt");
