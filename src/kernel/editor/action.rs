@@ -2,6 +2,7 @@ use crate::models::{Granularity, Revision};
 use std::ops::Range;
 use std::path::PathBuf;
 
+use super::viewport::ExtraRows;
 use super::ParsedSyntax;
 use super::ReloadRequest;
 use super::Snippet;
@@ -65,6 +66,16 @@ pub enum EditorAction {
     Scroll {
         pane: usize,
         delta_lines: isize,
+    },
+    /// 让第 `line` 行出现在最上面。
+    ScrollTo {
+        pane: usize,
+        line: usize,
+    },
+    /// 当前标签页各行下面要空出几行。
+    SetExtraRows {
+        pane: usize,
+        rows: ExtraRows,
     },
     ScrollHorizontal {
         pane: usize,

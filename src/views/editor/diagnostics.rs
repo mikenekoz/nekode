@@ -1,7 +1,7 @@
 //! 编辑区里的诊断：波浪线的位置、行尾消息和行号颜色。
 
 use crate::core::text_window;
-use crate::kernel::editor::{EditorTabState, TabDiagnostic};
+use crate::kernel::editor::{EditorTabState, ScreenRow, TabDiagnostic};
 use crate::kernel::ProblemSeverity;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
@@ -23,12 +23,12 @@ pub(super) struct Underline {
 }
 
 impl<'a> LineDiagnostics<'a> {
-    pub(super) fn collect(tab: &'a EditorTabState, visible_lines: &[usize]) -> Self {
-        let (Some(first), Some(last)) = (visible_lines.first(), visible_lines.last()) else {
+    pub(super) fn collect(tab: &'a EditorTabState, rows: &[ScreenRow]) -> Self {
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
             return Self { items: Vec::new() };
         };
-        let (start, _) = line_chars(tab, *first);
-        let (_, end) = line_chars(tab, *last);
+        let (start, _) = line_chars(tab, first.line);
+        let (_, end) = line_chars(tab, last.line);
         Self {
             items: tab.diagnostics().in_range(start, end).collect(),
         }

@@ -14,10 +14,15 @@ fn tab_with_long_functions() -> EditorTabState {
 }
 
 fn headers(tab: &EditorTabState, first: usize, height: usize) -> Vec<usize> {
-    let screen = ScreenLines::new(tab, &outline_for_tab(tab), first, height);
-    let below = &screen.lines[screen.sticky..];
-    assert_eq!(below[0], first + screen.sticky, "the rest is not moved");
-    screen.lines[..screen.sticky].to_vec()
+    let view = EditorViewportState {
+        line_offset: first,
+        height,
+        ..Default::default()
+    };
+    let ScreenLines { rows, sticky } = ScreenLines::new(tab, &outline_for_tab(tab), &view);
+    let below = ScreenRow::text(first + sticky);
+    assert_eq!(rows[sticky], below, "the rest is not moved");
+    rows[..sticky].iter().map(|row| row.line).collect()
 }
 
 #[test]

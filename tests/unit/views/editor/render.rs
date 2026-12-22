@@ -556,8 +556,10 @@ fn folded_lines_do_not_shift_the_highlights_below_them() {
     let text = "fn alpha() {}\n// hidden\n\nstruct Gamma;\n";
     let tab = EditorTabState::from_file(TabId::new(1), "test.rs".into(), text, &config);
 
-    let highlights = highlight_visible_lines(&tab, &[0, 3], 0..80, 4).expect("syntax available");
-    let all = highlight_visible_lines(&tab, &[0, 1, 2, 3], 0..80, 4).expect("syntax available");
+    let highlights =
+        highlight_rows(&tab, &[0, 3].map(ScreenRow::text), 0..80, 4).expect("syntax available");
+    let all = highlight_rows(&tab, &[0, 1, 2, 3].map(ScreenRow::text), 0..80, 4)
+        .expect("syntax available");
     assert_eq!(highlights, [all[0].clone(), all[3].clone()]);
     assert!(!highlights[1].is_empty());
 }
@@ -651,7 +653,7 @@ fn a_very_long_line_is_highlighted_where_it_is_visible() {
     let config = EditorConfig::default();
     let text = format!("let a = [{}];\n", "\"s\", ".repeat(20_000));
     let tab = EditorTabState::from_file(TabId::new(1), "a.js".into(), &text, &config);
-    let highlights = highlight_visible_lines(&tab, &[0], 50_000..50_080, 4).unwrap();
+    let highlights = highlight_rows(&tab, &[ScreenRow::text(0)], 50_000..50_080, 4).unwrap();
     let spans = &highlights[0];
     // 每 5 个字节一个字符串。
     assert!((15..=17).contains(&spans.len()), "{spans:?}");

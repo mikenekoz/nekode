@@ -1,8 +1,8 @@
 use crate::core::grapheme::graphemes;
 use crate::core::text_window::{self, cells, column_of};
 use crate::kernel::editor::{
-    clamp_and_follow, cursor_column, EditorPaneState, EditorTabState, HighlightSpan, OutlineItem,
-    SearchBarField, SearchBarMode, SearchBarState,
+    cursor_column, EditorPaneState, EditorTabState, EditorViewportState, HighlightSpan,
+    OutlineItem, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::cursor::selected_columns;
@@ -77,19 +77,20 @@ pub fn cursor_position_editor(
     }
 
     let tab = pane.active_tab()?;
-    let (row, _col) = tab.buffer.cursor();
-    let (line_offset, horiz_offset) = effective_viewport(tab, layout, config);
+    let view = effective_viewport(tab, layout, config);
 
     if layout.content_area.is_empty() {
         return None;
     }
 
-    let height = (layout.editor_area.h as usize).max(1);
-    let visible_lines = tab.visible_lines_in_viewport(line_offset, height);
-    let screen_row = visible_lines.iter().position(|&line| line == row)?;
+    let cursor = ScreenRow::text(tab.buffer.cursor().0);
+    let screen_row = tab
+        .screen_rows(&view)
+        .iter()
+        .position(|row| *row == cursor)?;
 
     let cursor_x_abs = cursor_column(&tab.buffer, config.tab_size);
-    let cursor_x_rel = cursor_x_abs.saturating_sub(horiz_offset);
+    let cursor_x_rel = cursor_x_abs.saturating_sub(view.horiz_offset);
 
     let x = layout
         .content_area
@@ -103,19 +104,19 @@ pub fn cursor_position_editor(
     Some((x, y))
 }
 
-/// 按这次的布局跟着光标滚动之后，从哪一行、哪一列开始显示。
+/// 按这次的布局跟着光标滚动之后，显示哪一部分。
 fn effective_viewport(
     tab: &EditorTabState,
     layout: &EditorPaneLayout,
     config: &EditorConfig,
-) -> (usize, u32) {
+) -> EditorViewportState {
     let mut viewport = tab.viewport;
     if layout.editor_area.h > 0 && layout.content_area.w > 0 {
         viewport.height = layout.editor_area.h as usize;
         viewport.width = layout.content_area.w as usize;
-        clamp_and_follow(&mut viewport, &tab.buffer, config.tab_size);
+        tab.scroll_into_view(&mut viewport, config.tab_size);
     }
-    (viewport.line_offset, viewport.horiz_offset)
+    viewport
 }
 
 fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, theme: &Theme) {
@@ -282,30 +283,22 @@ fn paint_editor_body(
         return;
     };
 
-    let (line_offset, horiz_offset) = effective_viewport(tab, layout, config);
+    let view = effective_viewport(tab, layout, config);
+    let horiz_offset = view.horiz_offset;
     let scrollbar_metrics = options.show_vertical_scrollbar.then(|| {
         vertical_scrollbar_metrics(
             layout,
             tab.buffer.len_lines().max(1),
             layout.editor_area.h as usize,
-            line_offset,
+            view.line_offset,
         )
     });
-    let height = layout.editor_area.h as usize;
-    let screen = ScreenLines::new(tab, options.outline, line_offset, height);
-    let visible_lines = screen.lines;
+    let ScreenLines { rows, sticky } = ScreenLines::new(tab, options.outline, &view);
 
-    let diagnostics = LineDiagnostics::collect(tab, &visible_lines);
+    let diagnostics = LineDiagnostics::collect(tab, &rows);
 
     if config.show_line_numbers && !layout.gutter_area.is_empty() {
-        paint_gutter(
-            painter,
-            layout.gutter_area,
-            tab,
-            &visible_lines,
-            &diagnostics,
-            theme,
-        );
+        paint_gutter(painter, layout.gutter_area, tab, &rows, &diagnostics, theme);
     }
 
     if layout.content_area.is_empty() {
@@ -313,14 +306,14 @@ fn paint_editor_body(
     }
 
     let columns = horiz_offset..horiz_offset + u32::from(layout.content_area.w);
-    let highlight_lines = highlight_visible_lines(tab, &visible_lines, columns, config.tab_size);
+    let highlight_lines = highlight_rows(tab, &rows, columns, config.tab_size);
 
     paint_content(
         painter,
         tab,
         ContentPaintCtx {
             area: layout.content_area,
-            visible_lines: &visible_lines,
+            rows: &rows,
             diagnostics: &diagnostics,
             horiz_offset,
             highlight_lines: highlight_lines.unwrap_or_default(),
@@ -341,7 +334,7 @@ fn paint_editor_body(
         layout.editor_area.x,
         layout.editor_area.y,
         layout.content_area.right() - layout.editor_area.x,
-        screen.sticky as u16,
+        sticky as u16,
     );
     painter.style_rect(header, Style::default().bg(theme.sticky_header_bg()));
 
@@ -350,10 +343,10 @@ fn paint_editor_body(
     }
 }
 
-/// 每个可见行的高亮，很长的行只算露出来的那几列。折叠会让可见行不连续，连着的一起算。
-fn highlight_visible_lines(
+/// 屏幕上每一行的高亮，很长的行只算露出来的那几列。行号连着的一起算。
+fn highlight_rows(
     tab: &EditorTabState,
-    visible_lines: &[usize],
+    rows: &[ScreenRow],
     columns: Range<u32>,
     tab_size: u8,
 ) -> Option<Vec<Vec<HighlightSpan>>> {
@@ -365,9 +358,17 @@ fn highlight_visible_lines(
         };
         byte_at(columns.start)..byte_at(columns.end)
     };
-    let mut highlights = Vec::with_capacity(visible_lines.len());
-    for run in visible_lines.chunk_by(|line, next| line + 1 == *next) {
-        highlights.extend(tab.highlight_lines(run[0]..run[0] + run.len(), part)?);
+    let mut highlights = Vec::with_capacity(rows.len());
+    let follows = |row: &ScreenRow, next: &ScreenRow| {
+        row.is_text() && next.is_text() && row.line + 1 == next.line
+    };
+    for run in rows.chunk_by(follows) {
+        let first = run[0];
+        if first.is_text() {
+            highlights.extend(tab.highlight_lines(first.line..first.line + run.len(), part)?);
+        } else {
+            highlights.push(Vec::new());
+        }
     }
     Some(highlights)
 }
@@ -376,7 +377,7 @@ fn paint_gutter(
     painter: &mut Painter,
     area: Rect,
     tab: &EditorTabState,
-    lines: &[usize],
+    rows: &[ScreenRow],
     diagnostics: &LineDiagnostics<'_>,
     theme: &Theme,
 ) {
@@ -403,8 +404,8 @@ fn paint_gutter(
     let right = area.right();
     let bottom = area.bottom();
     for y in area.y..bottom {
-        let row = (y - area.y) as usize;
-        let Some(&line) = lines.get(row) else {
+        let row = rows.get((y - area.y) as usize);
+        let Some(&ScreenRow { line, part: 0 }) = row else {
             continue;
         };
 
@@ -456,10 +457,10 @@ fn paint_gutter(
 
 struct ContentPaintCtx<'a> {
     area: Rect,
-    visible_lines: &'a [usize],
+    rows: &'a [ScreenRow],
     diagnostics: &'a LineDiagnostics<'a>,
     horiz_offset: u32,
-    /// 和 `visible_lines` 一一对应；没有语法时是空的。
+    /// 和 `rows` 一一对应；没有语法时是空的。
     highlight_lines: Vec<Vec<HighlightSpan>>,
     tab_size: u8,
     theme: &'a Theme,
@@ -498,8 +499,11 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
     let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
     painter.fill_rect(ctx.area, base);
 
-    let rows = (ctx.area.y..ctx.area.bottom()).zip(ctx.visible_lines);
-    for (screen_row, (y, &row)) in rows.enumerate() {
+    let rows = (ctx.area.y..ctx.area.bottom()).zip(ctx.rows);
+    for (screen_row, (y, &screen)) in rows.enumerate() {
+        let ScreenRow { line: row, part: 0 } = screen else {
+            continue;
+        };
         let line = tab.buffer.line(row);
         let first_match = ctx.search_matches.partition_point(|m| m.line < row);
         let matches = ctx.search_matches[first_match..].iter().enumerate();

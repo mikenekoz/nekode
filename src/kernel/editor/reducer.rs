@@ -8,7 +8,7 @@ use super::state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, ReloadCause, ReloadRequest,
     SearchBarMode, SearchBarState, TabId,
 };
-use super::viewport;
+use super::viewport::{ExtraRows, ScreenRow};
 use super::ParsedSyntax;
 
 impl EditorState {
@@ -52,6 +52,10 @@ impl EditorState {
             }
             EditorAction::EndSelectionGesture { pane } => self.end_selection_gesture(pane),
             EditorAction::Scroll { pane, delta_lines } => self.scroll(pane, delta_lines),
+            EditorAction::ScrollTo { pane, line } => self.scroll_view(pane, |tab| {
+                ScreenRow::text(line.min(tab.buffer.len_lines().saturating_sub(1)))
+            }),
+            EditorAction::SetExtraRows { pane, rows } => self.set_extra_rows(pane, rows),
             EditorAction::ScrollHorizontal {
                 pane,
                 delta_columns,
@@ -219,7 +223,7 @@ impl EditorState {
         if let Some(active) = pane_state.active_tab_mut() {
             active.viewport.width = vw;
             active.viewport.height = vh;
-            viewport::clamp_and_follow(&mut active.viewport, &active.buffer, tab_size);
+            active.keep_cursor_in_view(tab_size);
         }
 
         (changed, Vec::new())
@@ -259,11 +263,9 @@ impl EditorState {
 
         let mut changed = pane_state.set_viewport_size(width, height);
         for tab in &mut pane_state.tabs {
-            let prev_offset = tab.viewport.line_offset;
-            let prev_h = tab.viewport.horiz_offset;
-            viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
-            changed |=
-                tab.viewport.line_offset != prev_offset || tab.viewport.horiz_offset != prev_h;
+            let before = (tab.viewport.top(), tab.viewport.horiz_offset);
+            tab.keep_cursor_in_view(tab_size);
+            changed |= (tab.viewport.top(), tab.viewport.horiz_offset) != before;
         }
 
         (changed, Vec::new())
@@ -408,33 +410,31 @@ impl EditorState {
     }
 
     fn scroll(&mut self, pane: usize, delta_lines: isize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
+        self.scroll_view(pane, |tab| tab.row_at(tab.viewport.top(), delta_lines))
+    }
+
+    fn scroll_view(
+        &mut self,
+        pane: usize,
+        to: impl FnOnce(&EditorTabState) -> ScreenRow,
+    ) -> (bool, Vec<Effect>) {
+        let Some(tab) = self.panes.get_mut(pane).and_then(|p| p.active_tab_mut()) else {
             return (false, Vec::new());
         };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-
-        if delta_lines == 0 {
-            return (false, Vec::new());
+        let top = to(tab);
+        let moved = top != tab.viewport.top();
+        if moved {
+            tab.viewport.follow_cursor = false;
+            tab.viewport.scroll_to(top);
         }
+        (moved, Vec::new())
+    }
 
-        tab.viewport.follow_cursor = false;
-        let prev = tab.viewport.line_offset;
-        let total_lines = tab.buffer.len_lines();
-        let max_offset = total_lines.saturating_sub(1);
-
-        if delta_lines > 0 {
-            tab.viewport.line_offset =
-                (tab.viewport.line_offset + delta_lines as usize).min(max_offset);
-        } else {
-            tab.viewport.line_offset = tab
-                .viewport
-                .line_offset
-                .saturating_sub((-delta_lines) as usize);
-        }
-
-        (tab.viewport.line_offset != prev, Vec::new())
+    fn set_extra_rows(&mut self, pane: usize, rows: ExtraRows) -> (bool, Vec<Effect>) {
+        let tab_size = self.config.tab_size;
+        let tab = self.panes.get_mut(pane).and_then(|p| p.active_tab_mut());
+        let changed = tab.is_some_and(|tab| tab.set_extra_rows(rows, tab_size));
+        (changed, Vec::new())
     }
 
     fn scroll_horizontal(&mut self, pane: usize, delta_columns: isize) -> (bool, Vec<Effect>) {
@@ -451,11 +451,11 @@ impl EditorState {
 
         tab.viewport.follow_cursor = false;
         let prev = tab.viewport.horiz_offset;
-        let visible_lines =
-            tab.visible_lines_in_viewport(tab.viewport.line_offset, tab.viewport.height.max(1));
-        let max_visible_width = visible_lines
+        let rows = tab.screen_rows(&tab.viewport);
+        let max_visible_width = rows
             .iter()
-            .map(|&row| column_of(&tab.buffer.line(row), usize::MAX, self.config.tab_size))
+            .filter(|row| row.is_text())
+            .map(|row| column_of(&tab.buffer.line(row.line), usize::MAX, self.config.tab_size))
             .max()
             .unwrap_or(0);
         let width = tab.viewport.width.max(1) as u32;

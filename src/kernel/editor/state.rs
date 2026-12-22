@@ -10,7 +10,8 @@ use super::diagnostics::TabDiagnostics;
 use super::search::SearchedText;
 use super::snippet::SnippetSession;
 use super::syntax::{highlight_lines, LiteralScan, ParseJob, ParsedSyntax, SyntaxDocument};
-use super::{viewport, HighlightSpan, LanguageId};
+use super::viewport::{ExtraRows, ScreenRow};
+use super::{HighlightSpan, LanguageId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskState {
@@ -85,7 +86,10 @@ impl Default for SearchBarState {
 
 #[derive(Debug, Clone, Copy)]
 pub struct EditorViewportState {
+    /// 屏幕最上面是源码的第几行。
     pub line_offset: usize,
+    /// 这一行自己和它下面空出来的行里，已经滚出屏幕的有几行。
+    pub part_offset: usize,
     pub height: usize,
     pub horiz_offset: u32,
     pub width: usize,
@@ -96,11 +100,26 @@ impl Default for EditorViewportState {
     fn default() -> Self {
         Self {
             line_offset: 0,
+            part_offset: 0,
             height: 20,
             horiz_offset: 0,
             width: 80,
             follow_cursor: true,
         }
+    }
+}
+
+impl EditorViewportState {
+    pub(super) fn top(&self) -> ScreenRow {
+        ScreenRow {
+            line: self.line_offset,
+            part: self.part_offset,
+        }
+    }
+
+    pub(super) fn scroll_to(&mut self, top: ScreenRow) {
+        self.line_offset = top.line;
+        self.part_offset = top.part;
     }
 }
 
@@ -123,6 +142,7 @@ pub struct EditorTabState {
     pub path: Option<PathBuf>,
     pub buffer: TextBuffer,
     pub viewport: EditorViewportState,
+    pub extra_rows: ExtraRows,
     pub history: EditHistory,
     pub dirty: bool,
     pub edit_version: u64,
@@ -172,6 +192,7 @@ impl EditorTabState {
                 height: config.default_viewport_height,
                 ..EditorViewportState::default()
             },
+            extra_rows: ExtraRows::new(),
             history: EditHistory::default(),
             dirty: false,
             edit_version: 0,
@@ -390,8 +411,9 @@ impl EditorTabState {
     /// 正在看的是哪一行：光标在屏幕上就是它，滚远了就取屏幕上靠上的一行，空行不算。
     pub fn line_in_view(&self) -> usize {
         let cursor = self.buffer.cursor().0;
-        let viewport = &self.viewport;
-        let lines = self.visible_lines_in_viewport(viewport.line_offset, viewport.height);
+        let rows = self.screen_rows(&self.viewport);
+        let lines = rows.iter().filter(|row| row.is_text());
+        let lines: Vec<usize> = lines.map(|row| row.line).collect();
         match (lines.first(), lines.last()) {
             (Some(&first), Some(&last)) if !(first..=last).contains(&cursor) => {
                 let has_text = |&&line: &&usize| {
@@ -405,41 +427,8 @@ impl EditorTabState {
         }
     }
 
-    pub(crate) fn visible_lines_in_viewport(&self, start_line: usize, height: usize) -> Vec<usize> {
-        let total_lines = self.buffer.len_lines().max(1);
-        if height == 0 {
-            return Vec::new();
-        }
-
-        let start_line = start_line.min(total_lines.saturating_sub(1));
-
-        let Some(folding) = self
-            .folding
-            .as_ref()
-            .filter(|s| !s.hidden_ranges.is_empty())
-        else {
-            let end = (start_line + height).min(total_lines);
-            return (start_line..end).collect();
-        };
-
-        let total = total_lines.min(u32::MAX as usize) as u32;
-
-        let mut out = Vec::with_capacity(height.min(256));
-        let line = start_line.min(u32::MAX as usize) as u32;
-        let Some(mut line) = folding.next_visible_line_at_or_after(line, total) else {
-            return out;
-        };
-
-        while out.len() < height && (line as usize) < total_lines {
-            out.push(line as usize);
-            let next = line.saturating_add(1);
-            let Some(next) = folding.next_visible_line_at_or_after(next, total) else {
-                break;
-            };
-            line = next;
-        }
-
-        out
+    pub(super) fn is_folded_away(&self, line: usize) -> bool {
+        self.prev_visible_row_at_or_before(line) != Some(line)
     }
 
     pub(crate) fn next_visible_row_after(&self, row: usize) -> Option<usize> {
@@ -610,7 +599,7 @@ impl EditorTabState {
         self.inlay_hints = None;
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, config.tab_size);
+        self.keep_cursor_in_view(config.tab_size);
     }
 }
 

@@ -3,7 +3,7 @@
 //! 有多个光标时，每个各自移动，撞在一起的并成一个。
 
 use super::state::EditorTabState;
-use super::viewport;
+use super::viewport::ScreenRow;
 use crate::core::grapheme::graphemes;
 use crate::core::Command;
 use crate::models::{Cursor, Granularity, Pos, Selection};
@@ -114,8 +114,8 @@ impl EditorTabState {
         let changed = deselects || moved.iter().zip(&before).any(|(a, b)| a.pos != b.pos);
         if matches!(motion, Motion::PageUp | Motion::PageDown) {
             // 画面跟着翻一页，光标在屏幕上的位置不变。
-            let top = (self.viewport.line_offset, 0);
-            self.viewport.line_offset = self.target(top, motion, 0).0;
+            let top = self.row_at(self.viewport.top(), self.page(motion));
+            self.viewport.scroll_to(top);
         }
         self.set_cursors(moved);
         changed
@@ -160,19 +160,14 @@ impl EditorTabState {
             Motion::Left => (row, col - 1),
             Motion::Right => (row, col + 1),
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
-                let next = |row: &usize| match motion {
-                    Motion::Up | Motion::PageUp => self.prev_visible_row_before(*row),
-                    _ => self.next_visible_row_after(*row),
+                let next = match motion {
+                    Motion::Up => self.prev_visible_row_before(row).unwrap_or(row),
+                    Motion::Down => self.next_visible_row_after(row).unwrap_or(row),
+                    _ => self.row_at(ScreenRow::text(row), self.page(motion)).line,
                 };
-                let steps = match motion {
-                    Motion::Up | Motion::Down => 1,
-                    // 翻页时留一行重叠，好接着往下看。
-                    _ => self.viewport.height.saturating_sub(1).max(1),
-                };
-                let rows = std::iter::successors(Some(row), next);
-                match rows.skip(1).take(steps).last() {
-                    Some(row) => (row, goal_col.min(len(row))),
-                    None => pos,
+                match next == row {
+                    true => pos,
+                    false => (next, goal_col.min(len(next))),
                 }
             }
             // 往左到前一个单词的开头，往右到后一个单词的开头。
@@ -199,6 +194,15 @@ impl EditorTabState {
                 let row = self.prev_visible_row_at_or_before(last).unwrap_or(last);
                 (row, len(row))
             }
+        }
+    }
+
+    /// 翻一页走多少行，往上是负数。留一行重叠，好接着往下看。
+    fn page(&self, motion: Motion) -> isize {
+        let rows = self.viewport.height.saturating_sub(1).max(1) as isize;
+        match motion {
+            Motion::PageUp => -rows,
+            _ => rows,
         }
     }
 
@@ -292,9 +296,10 @@ impl EditorTabState {
         self.set_cursors(vec![Cursor::at(pos)]);
         self.unfold_cursor();
 
-        let view = &mut self.viewport;
-        if !(view.line_offset..view.line_offset + view.height).contains(&pos.0) {
-            view.line_offset = pos.0.saturating_sub(view.height / 2);
+        let row = ScreenRow::text(pos.0);
+        if !self.screen_rows(&self.viewport).contains(&row) {
+            let half = self.viewport.height as isize / 2;
+            self.viewport.scroll_to(self.row_at(row, -half));
         }
         self.follow_cursor(tab_size);
     }
@@ -360,7 +365,7 @@ impl EditorTabState {
         if self.viewport.follow_cursor {
             self.unfold_cursor();
         }
-        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
+        self.keep_cursor_in_view(tab_size);
     }
 }
 

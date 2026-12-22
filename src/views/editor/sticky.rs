@@ -1,6 +1,8 @@
 //! 函数头固定在顶部：滚进一个很长的函数里，它的第一行仍留在屏幕最上面。
 
-use crate::kernel::editor::{outline_ancestors_at, EditorTabState, OutlineItem};
+use crate::kernel::editor::{
+    outline_ancestors_at, EditorTabState, EditorViewportState, OutlineItem, ScreenRow,
+};
 
 /// 最多固定几层，比如 `mod`、`impl` 和 `fn`。
 const MAX_STICKY: usize = 3;
@@ -10,30 +12,30 @@ const MIN_HEIGHT: usize = 15;
 /// 屏幕上从上到下是源码的哪几行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenLines {
-    pub lines: Vec<usize>,
+    pub rows: Vec<ScreenRow>,
     /// 开头的几行是固定住的函数头，不是滚到这里的。
     pub sticky: usize,
 }
 
 impl ScreenLines {
-    /// 从第 `first` 行开始显示 `height` 行。`outline` 是空的就不固定函数头。
-    pub fn new(tab: &EditorTabState, outline: &[OutlineItem], first: usize, height: usize) -> Self {
-        let mut lines = tab.visible_lines_in_viewport(first, height.max(1));
+    /// 滚动到 `view` 时的样子。`outline` 是空的就不固定函数头。
+    pub fn new(tab: &EditorTabState, outline: &[OutlineItem], view: &EditorViewportState) -> Self {
+        let mut rows = tab.screen_rows(view);
         let mut sticky = 0;
         // Markdown 的标题已经写在路径导航里，不再占正文的地方。
-        if height >= MIN_HEIGHT && !tab.is_markdown() {
-            while sticky < MAX_STICKY.min(lines.len()) {
-                let covered = lines[sticky];
+        if view.height >= MIN_HEIGHT && !tab.is_markdown() {
+            while sticky < MAX_STICKY.min(rows.len()) {
+                let covered = rows[sticky].line;
                 let header = header_above(tab, outline, covered, sticky);
                 // 光标所在的行不能被盖住。
                 let Some(header) = header.filter(|_| !tab.has_cursor_on(covered)) else {
                     break;
                 };
-                lines[sticky] = header;
+                rows[sticky] = ScreenRow::text(header);
                 sticky += 1;
             }
         }
-        Self { lines, sticky }
+        Self { rows, sticky }
     }
 }
 

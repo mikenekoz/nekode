@@ -33,4 +33,4 @@ pub use state::{
 pub use syntax::{
     highlight_lines, CodeSnippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax, SyntaxTrees,
 };
-pub use viewport::{clamp_and_follow, cursor_column};
+pub use viewport::{cursor_column, ExtraRows, ScreenRow};

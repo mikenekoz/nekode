@@ -139,6 +139,11 @@ fn adding_cursors() {
     }
 }
 
+fn visible_lines(tab: &EditorTabState) -> Vec<usize> {
+    let rows = tab.screen_rows(&tab.viewport);
+    rows.iter().map(|row| row.line).collect()
+}
+
 #[test]
 fn the_cursor_skips_folded_lines_and_unfolds_where_it_has_to_go() {
     let mut tab = open("a.txt", "0\n^1\n2\n3\n4");
@@ -152,17 +157,17 @@ fn the_cursor_skips_folded_lines_and_unfolds_where_it_has_to_go() {
     assert_eq!(tab.buffer.cursor(), (4, 0));
     run(&mut tab, Command::CursorLeft);
     assert_eq!(tab.buffer.cursor(), (1, 1));
-    assert_eq!(tab.visible_lines_in_viewport(0, 9), [0, 1, 4]);
+    assert_eq!(visible_lines(&tab), [0, 1, 4]);
 
     tab.goto_byte_offset(4, 4);
     assert_eq!(tab.buffer.cursor(), (2, 0));
-    assert_eq!(tab.visible_lines_in_viewport(0, 9), [0, 1, 2, 3, 4]);
+    assert_eq!(visible_lines(&tab), [0, 1, 2, 3, 4]);
 
     // 从里面折起来，光标移到第一行。
     run(&mut tab, Command::EditorFoldToggle);
     assert_eq!(tab.buffer.cursor(), (1, 0));
     run(&mut tab, Command::EditorFoldToggle);
-    assert_eq!(tab.visible_lines_in_viewport(0, 9).len(), 5);
+    assert_eq!(visible_lines(&tab).len(), 5);
 }
 
 #[test]

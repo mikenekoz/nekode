@@ -5,7 +5,7 @@ use crate::app::EventResult;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
-use crate::kernel::editor::{EditorTabState, TabId};
+use crate::kernel::editor::{EditorTabState, ScreenRow, TabId};
 use crate::kernel::state::ContextMenuRequest;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::models::Granularity;
@@ -95,20 +95,17 @@ impl Workbench {
 
     fn screen_lines(&self) -> Option<ScreenLines> {
         let tab = self.active_editor_tab()?;
-        let view = &tab.viewport;
         let outline = self.sticky_outline();
-        Some(ScreenLines::new(
-            tab,
-            outline,
-            view.line_offset,
-            view.height,
-        ))
+        Some(ScreenLines::new(tab, outline, &tab.viewport))
     }
 
-    /// 内容区第 `y` 行、第 `x` 列显示的是源码的哪个位置。
+    /// 内容区第 `y` 行、第 `x` 列显示的是源码的哪个位置。在图片上时算它所在那行的开头。
     fn source_pos(&self, x: u16, y: u16) -> Option<(usize, usize)> {
         let tab = self.active_editor_tab()?;
-        let row = *self.screen_lines()?.lines.get(y as usize)?;
+        let ScreenRow { line: row, part } = *self.screen_lines()?.rows.get(y as usize)?;
+        if part > 0 {
+            return Some((row, 0));
+        }
         let tab_size = self.store.state().editor.config.tab_size;
         let col = coord::resolve_source_col(tab, self.active_markdown(), row, x, tab_size)?;
         Some((row, col))
@@ -410,15 +407,18 @@ impl Workbench {
         }
     }
 
-    pub(super) fn scroll_editor_to(&mut self, line_offset: usize) {
-        if let Some(tab) = self.active_editor_tab() {
-            self.scroll_editor_by(line_offset as isize - tab.viewport.line_offset as isize);
-        }
+    pub(super) fn scroll_editor_to(&mut self, line: usize) -> bool {
+        let pane = self.active_editor_pane();
+        self.scroll_editor(EditorAction::ScrollTo { pane, line })
     }
 
     pub(super) fn scroll_editor_by(&mut self, delta_lines: isize) -> bool {
         let pane = self.active_editor_pane();
-        let moved = self.dispatch_editor(EditorAction::Scroll { pane, delta_lines });
+        self.scroll_editor(EditorAction::Scroll { pane, delta_lines })
+    }
+
+    fn scroll_editor(&mut self, action: EditorAction) -> bool {
+        let moved = self.dispatch_editor(action);
         if moved {
             self.schedule_lsp_refresh(&Command::ScrollDown);
         }
