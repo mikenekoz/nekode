@@ -16,7 +16,7 @@ const ART_HEIGHT: f64 = 340.0;
 /// 像素画最多用几种颜色。
 const ART_COLORS: usize = 96;
 /// 像素画的画法改了就加一，存下来的旧图才会作废。
-pub const ART_VERSION: u32 = 2;
+pub const ART_VERSION: u32 = 3;
 /// 不知道格子的像素大小时，按这个比例算图片该占几行几列。
 const TYPICAL_CELL: (u16, u16) = (10, 20);
 

@@ -1,31 +1,41 @@
 //! 把图片变成像素画。
 //!
-//! 直接缩小会把描边和高光糊成灰色。这里每个大像素从原图对应的一小块里选一种颜色，不做平均：
-//! 1. 四周是纯色背景就抠掉，再裁到有内容的地方
-//! 2. 从整张图里选出几十种颜色
-//! 3. 每一块投票选色，和周围反差大的颜色票更重，细线和高光才留得下来
-//! 4. 抹掉零星的杂点，去掉飘在外面的碎块
+//! 直接缩小会把描边和高光糊成灰色，每格只挑一种颜色又会让细线断成一截一截的。所以缩小时
+//! 按反差加权：和周围差得越多的像素越算数，细线既留得下来，又是连着的。
+//! 1. 四周是纯色背景就抠掉；已经抠过的图，清掉边上残留的旧背景。再裁到有内容的地方
+//! 2. 按反差加权缩小
+//! 3. 去掉零星的亮点，比如雨滴
+//! 4. 只留几十种颜色，抹掉杂点和飘在外面的碎块
 
-use image::imageops::{self, FilterType};
-use image::{Rgba, RgbaImage};
+use image::{imageops, Rgba, RgbaImage};
 use rustc_hash::FxHashMap;
+use std::ops::Range;
 
-/// 每个大像素的每条边取这么多个样。原图没那么细时取少一点，快一倍，看不出差别。
-const SAMPLES: std::ops::RangeInclusive<u32> = 4..=6;
 /// 和背景色差不到这么多就算背景。浅肤色和浅色背景只差 0.05 左右，不能再大。
 const BACKGROUND_TOLERANCE: f32 = 0.03;
 /// 背景里的渐变和条纹，和最多的那种颜色最多差这么多。
 const BACKGROUND_SPREAD: f32 = 0.04;
+/// 抠过的图里残留的背景：和旧背景的色调最多差这么多，亮度暗这么多以内。
+const LEFTOVER_TINT: f32 = 0.01;
+const LEFTOVER_SHADE: Range<f32> = -0.015..0.15;
 /// 过渡色最多有几个像素宽。
-const FRINGE: u32 = 3;
+const FRINGE: u32 = 6;
+/// 细得只剩一两个像素、和背景又差不到这么多的，是没抠干净的背景。
+const THREAD_TOLERANCE: f32 = 0.15;
 /// 四边至少有这么多是背景色才抠，否则当成照片，整张保留。
 const MIN_BACKGROUND_SHARE: f32 = 0.35;
-/// 反差大的颜色多得多少票。
-const CONTRAST_BOOST: f32 = 9.0;
+/// 周围至少这么亮，零星的亮点才去掉。眼睛的高光落在深色里，要留着。
+const SPARK_GROUND: f32 = 0.33;
+/// 比周围亮这么多才算亮点。
+const SPARK_CONTRAST: f32 = 0.05;
+/// 亮点一圈的颜色最多差这么多。眼白和扣子旁边有描边，颜色杂，不是亮点。
+const SPARK_SPREAD: f32 = 0.1;
+/// 亮点的长宽最多是整张图高度的这么多分之一。
+const SPARK_SHARE: usize = 50;
 /// 杂点和周围的色差超过这么多就是细节（比如眼睛的高光），留着。
 const DETAIL: f32 = 0.16;
 /// 和主体不相连、又不到整个图案这么多分之一的，是没抠干净的碎块。
-const SCRAP_SHARE: usize = 5000;
+const SCRAP_SHARE: usize = 2000;
 
 /// Oklab 颜色。在这里算出来的色差和人眼看到的差不多。
 type Lab = [f32; 3];
@@ -128,16 +138,61 @@ fn background_colors(pixels: &RgbaImage) -> Vec<Lab> {
     near.into_iter().map(|(color, _)| color).collect()
 }
 
-/// 把背景变成透明。从四边往里漫延，画里面的同色部分不受影响；四面被围住的大块背景也抠掉。
-fn cut_background(pixels: &mut RgbaImage) {
-    if pixels.pixels().any(|p| p[3] < 128) {
-        return;
+/// 图已经抠过、但没抠干净时，边上半透明的像素里还混着旧背景的颜色。返回那种颜色。
+///
+/// 越透明越接近同一种颜色，才是混进去的；抠得干净的图，透明不透明都是图案自己的颜色。
+fn leftover_background(pixels: &RgbaImage) -> Option<Lab> {
+    let with_alpha = |range: Range<u8>| {
+        let some = pixels.pixels().filter(move |p| range.contains(&p[3]));
+        some.map(to_lab).collect::<Vec<_>>()
+    };
+    let (faint, solid) = (with_alpha(8..100), with_alpha(180..250));
+    let bins = histogram(faint.iter().copied(), 0.04);
+    let &(main, _) = bins.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let share = |colors: &[Lab]| {
+        let near = colors.iter().filter(|&&color| distance(color, main) < 0.08);
+        near.count() as f32 / colors.len().max(1) as f32
+    };
+    (share(&faint) > 0.5 && share(&solid) < share(&faint) / 2.0).then_some(main)
+}
+
+/// 已经抠过的图里，头发丝之间常留着小块的旧背景。它和背景色调一样，只会更暗。
+fn cut_leftovers(pixels: &mut RgbaImage, background: Lab) {
+    let width = pixels.width();
+    let is_left = |p: &Rgba<u8>| {
+        let color = to_lab(p);
+        let darker = background[0] - color[0];
+        let same_lightness = [background[0], color[1], color[2]];
+        p[3] > 0
+            && LEFTOVER_SHADE.contains(&darker)
+            && distance(same_lightness, background) < LEFTOVER_TINT
+    };
+    let is_left: Vec<bool> = pixels.pixels().map(is_left).collect();
+    let sizes = is_left.len() / 6000..is_left.len() / 200;
+    // 灰色的描边也是这种颜色，但是很细，不能当成背景。
+    let is_thick = thick(&is_left, width as usize);
+    let is_leftover =
+        |patch: &Vec<usize>| sizes.contains(&patch.len()) && patch.iter().any(|&i| is_thick[i]);
+    let patches = pieces(&is_left, width as usize).into_iter();
+    for index in patches.filter(is_leftover).flatten() {
+        pixels.get_pixel_mut(index as u32 % width, index as u32 / width)[3] = 0;
     }
-    let background = background_colors(pixels);
+}
+
+/// 把背景变成透明，连同图案边上混了背景的过渡色。
+fn cut_background(pixels: &mut RgbaImage) {
+    let background = if pixels.pixels().any(|p| p[3] < 128) {
+        let leftover = leftover_background(pixels);
+        for pixel in pixels.pixels_mut() {
+            pixel[3] = if pixel[3] >= 128 { 255 } else { 0 };
+        }
+        Vec::from_iter(leftover)
+    } else {
+        background_colors(pixels)
+    };
     if background.is_empty() {
         return;
     }
-    let (w, h) = pixels.dimensions();
     let off: Vec<f32> = pixels
         .pixels()
         .map(|p| {
@@ -146,6 +201,20 @@ fn cut_background(pixels: &mut RgbaImage) {
             distances.fold(f32::MAX, f32::min).sqrt()
         })
         .collect();
+    match pixels.pixels().any(|p| p[3] == 0) {
+        true => cut_leftovers(pixels, background[0]),
+        false => flood_background(pixels, &off),
+    }
+    for _ in 0..FRINGE {
+        trim_fringe(pixels, &off);
+    }
+    drop_threads(pixels, &off);
+}
+
+/// 从四边往里漫延，画里面的同色部分不受影响；四面被围住的大块背景也抠掉。`off` 是每个像素
+/// 和背景的色差。
+fn flood_background(pixels: &mut RgbaImage, off: &[f32]) {
+    let (w, h) = pixels.dimensions();
     let mut seen = vec![false; off.len()];
     let min_hole = off.len() / 400;
     for start in 0..off.len() {
@@ -181,9 +250,6 @@ fn cut_background(pixels: &mut RgbaImage) {
             }
         }
     }
-    for _ in 0..FRINGE {
-        trim_fringe(pixels, &off);
-    }
 }
 
 /// 描边和背景之间有一圈过渡色，留着就是一圈白点。`off` 是每个像素和背景的色差：
@@ -208,6 +274,19 @@ fn trim_fringe(pixels: &mut RgbaImage, off: &[f32]) {
         .collect();
     for (x, y) in fringe {
         pixels.get_pixel_mut(x, y)[3] = 0;
+    }
+}
+
+/// 去掉残留在边上的细丝：周围没有一处够厚，颜色又接近背景。`off` 同上。
+fn drop_threads(pixels: &mut RgbaImage, off: &[f32]) {
+    let size = (pixels.width() as usize, pixels.height() as usize);
+    let is_visible: Vec<bool> = pixels.pixels().map(|p| p[3] > 0).collect();
+    let is_thick = thick(&is_visible, size.0);
+    let near = |index: usize| block_around((index % size.0, index / size.0), size);
+    for (index, pixel) in pixels.pixels_mut().enumerate() {
+        if off[index] < THREAD_TOLERANCE && !near(index).any(|(x, y)| is_thick[y * size.0 + x]) {
+            pixel[3] = 0;
+        }
     }
 }
 
@@ -284,72 +363,141 @@ pub fn cut_out(source: RgbaImage) -> RgbaImage {
     crop_to_content(if is_empty { source } else { figure })
 }
 
-/// 画成 `width` × `height` 个大像素，最多用 `colors` 种颜色。
-pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) -> RgbaImage {
-    let detail = source.width().div_ceil(width);
-    let per_dot = detail.clamp(*SAMPLES.start(), *SAMPLES.end());
-    let fine = imageops::resize(
-        source,
-        width * per_dot,
-        height * per_dot,
-        FilterType::Triangle,
-    );
-    let labs: Vec<Option<Lab>> = fine
-        .pixels()
-        .map(|p| (p[3] >= 128).then(|| to_lab(p)))
-        .collect();
-    let palette = choose_palette(labs.iter().flatten().copied(), colors);
-    let index: Vec<Option<u8>> = labs
-        .iter()
-        .map(|lab| lab.map(|lab| closest(&palette, lab) as u8))
-        .collect();
+/// 一条边上每个大像素盖住哪些原图像素，各盖住多少。
+fn spans(pixels: u32, dots: u32) -> Vec<Vec<(u32, f32)>> {
+    let step = pixels as f32 / dots as f32;
+    let span = |dot: u32| {
+        let (from, to) = (dot as f32 * step, (dot + 1) as f32 * step);
+        let covered = from as u32..(to.ceil() as u32).min(pixels);
+        let share = |p: u32| (to.min((p + 1) as f32) - from.max(p as f32)).max(0.0);
+        covered.map(|p| (p, share(p))).collect()
+    };
+    (0..dots).map(span).collect()
+}
 
-    let samples = |x: u32, y: u32| {
-        let rows = y * per_dot..(y + 1) * per_dot;
-        rows.flat_map(move |sy| {
-            let row = sy * width * per_dot;
-            (x * per_dot..(x + 1) * per_dot).map(move |sx| (row + sx) as usize)
+/// 几种颜色按权重平均。
+fn mix(colors: impl Iterator<Item = (Lab, f32)>) -> Option<Lab> {
+    let (sum, total) = colors.fold(([0.0; 3], 0.0), |(mut sum, total), (color, weight)| {
+        for (sum, c) in sum.iter_mut().zip(color) {
+            *sum += c * weight;
+        }
+        (sum, total + weight)
+    });
+    (total > 0.0).then(|| sum.map(|c: f32| c / total))
+}
+
+/// 缩小成 `width` × `height` 个大像素。和周围的平均颜色差得越多的像素，占的比重越大。
+fn shrink(source: &RgbaImage, (width, height): (u32, u32)) -> Vec<Option<Lab>> {
+    let stride = source.width();
+    let (columns, rows) = (&spans(stride, width), &spans(source.height(), height));
+    let pixels: Vec<(Lab, f32)> = source
+        .pixels()
+        .map(|p| (to_lab(p), f32::from(p[3]) / 255.0))
+        .collect();
+    // 每个大像素盖住的原图像素：在 `pixels` 里的位置，盖住多少。
+    let covered = move |x: usize, y: usize| {
+        rows[y].iter().flat_map(move |&(sy, tall)| {
+            let row = columns[x].iter();
+            row.map(move |&(sx, wide)| ((sy * stride + sx) as usize, wide * tall))
         })
     };
-    // 每一块的平均亮度，用来判断一种颜色和周围反差大不大。
-    let mut lightness = vec![None; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let (sum, count) = samples(x, y)
-                .filter_map(|i| labs[i])
-                .fold((0.0, 0.0), |(sum, count), lab| (sum + lab[0], count + 1.0));
-            lightness[(y * width + x) as usize] = (count > 0.0).then(|| sum / count);
-        }
-    }
-    let around = |x: u32, y: u32| {
-        let (mut sum, mut count) = (0.0, 0.0);
-        for ny in y.saturating_sub(1)..(y + 2).min(height) {
-            for nx in x.saturating_sub(1)..(x + 2).min(width) {
-                if let Some(l) = lightness[(ny * width + nx) as usize] {
-                    sum += l;
-                    count += 1.0;
-                }
-            }
-        }
-        sum / f32::max(count, 1.0)
-    };
+    let size = (width as usize, height as usize);
+    let dots = || (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y)));
 
-    let mut chosen: Vec<Option<u8>> = Vec::with_capacity(lightness.len());
-    for y in 0..height {
-        for x in 0..width {
-            let around = around(x, y);
-            let mut votes = vec![0.0; palette.len()];
-            let mut opaque = 0;
-            for color in samples(x, y).filter_map(|i| index[i]) {
-                opaque += 1;
-                let contrast = (palette[color as usize][0] - around).abs();
-                votes[color as usize] += 1.0 + CONTRAST_BOOST * contrast;
-            }
-            let winner = (0..votes.len()).max_by(|&a, &b| votes[a].total_cmp(&votes[b]));
-            let is_visible = opaque * 2 >= per_dot * per_dot;
-            chosen.push(winner.filter(|_| is_visible).map(|w| w as u8));
+    let average: Vec<Option<Lab>> = dots()
+        .map(|(x, y)| {
+            let (area, visible) = covered(x, y).fold((0.0, 0.0), |(area, visible), (at, share)| {
+                (area + share, visible + share * pixels[at].1)
+            });
+            let colors = covered(x, y).map(|(at, share)| (pixels[at].0, share * pixels[at].1));
+            mix(colors).filter(|_| visible * 2.0 >= area)
+        })
+        .collect();
+    dots()
+        .map(|(x, y)| {
+            let own = average[y * size.0 + x]?;
+            let near = block_around((x, y), size).filter_map(|(nx, ny)| {
+                let weight = [1.0, 2.0][usize::from(nx == x)] * [1.0, 2.0][usize::from(ny == y)];
+                average[ny * size.0 + nx].map(|color| (color, weight))
+            });
+            let around = mix(near)?;
+            let colors = covered(x, y).map(|(at, share)| {
+                let (color, alpha) = pixels[at];
+                (color, share * alpha * distance(color, around))
+            });
+            mix(colors).or(Some(own))
+        })
+        .collect()
+}
+
+/// 去掉平整的地方零星的小亮点，换成周围的颜色。原图里的雨滴缩小以后就是一粒粒白噪点。
+fn remove_sparks(dots: &mut [Option<Lab>], width: usize) {
+    const REACH: usize = 4;
+    let size = (width, dots.len() / width);
+    let at = |index: usize| (index % width, index / width);
+    // 附近中等亮度的那种颜色，小亮点影响不到它。
+    let ground: Vec<Option<Lab>> = (0..dots.len())
+        .map(|index| {
+            dots[index]?;
+            let (x, y) = at(index);
+            let mut near: Vec<Lab> = (y.saturating_sub(REACH)..(y + REACH + 1).min(size.1))
+                .flat_map(|ny| {
+                    let row = &dots[ny * width..(ny + 1) * width];
+                    row[x.saturating_sub(REACH)..(x + REACH + 1).min(width)].iter()
+                })
+                .flatten()
+                .copied()
+                .collect();
+            let middle = near.len() / 2;
+            near.select_nth_unstable_by(middle, |a, b| a[0].total_cmp(&b[0]));
+            Some(near[middle])
+        })
+        .collect();
+    let is_bright: Vec<bool> = dots
+        .iter()
+        .zip(&ground)
+        .map(|(dot, ground)| {
+            dot.zip(*ground).is_some_and(|(dot, ground)| {
+                dot[0] - ground[0] > SPARK_CONTRAST && ground[0] > SPARK_GROUND
+            })
+        })
+        .collect();
+    let largest = size.1 / SPARK_SHARE;
+    for piece in pieces(&is_bright, width) {
+        let extent = |along: fn((usize, usize)) -> usize| {
+            let ends = piece.iter().map(|&index| along(at(index)));
+            let (low, high) =
+                ends.fold((usize::MAX, 0), |(low, high), i| (low.min(i), high.max(i)));
+            high - low + 1
+        };
+        if extent(|(x, _)| x).max(extent(|(_, y)| y)) > largest {
+            continue;
+        }
+        let rim = piece
+            .iter()
+            .flat_map(|&index| block_around(at(index), size));
+        let mut rim = rim.filter(|&(x, y)| !is_bright[y * width + x]);
+        let Some(color) = ground[piece[0]] else {
+            continue;
+        };
+        let is_flat = rim.all(|(x, y)| {
+            dots[y * width + x].is_some_and(|dot| distance(dot, color) < SPARK_SPREAD)
+        });
+        if is_flat {
+            piece
+                .into_iter()
+                .for_each(|index| dots[index] = ground[index]);
         }
     }
+}
+
+/// 画成 `width` × `height` 个大像素，最多用 `colors` 种颜色。
+pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) -> RgbaImage {
+    let mut dots = shrink(source, (width, height));
+    remove_sparks(&mut dots, width as usize);
+    let palette = choose_palette(dots.iter().flatten().copied(), colors);
+    let nearest = |color| closest(&palette, color) as u8;
+    let mut chosen: Vec<Option<u8>> = dots.into_iter().map(|dot| dot.map(nearest)).collect();
     remove_specks(&mut chosen, width as usize, &palette);
     drop_scraps(&mut chosen, width as usize);
 
@@ -415,12 +563,21 @@ fn remove_specks(chosen: &mut [Option<u8>], width: usize, palette: &[Lab]) {
     }
 }
 
-/// 去掉和主体不相连的小碎块。
-fn drop_scraps(chosen: &mut [Option<u8>], width: usize) {
-    let size = (width, chosen.len() / width);
-    let smallest = chosen.iter().flatten().count() / SCRAP_SHARE;
-    let mut seen: Vec<bool> = chosen.iter().map(Option::is_none).collect();
-    for start in 0..chosen.len() {
+/// 哪些格子连同周围一圈都在 `is_in` 里。
+fn thick(is_in: &[bool], width: usize) -> Vec<bool> {
+    let size = (width, is_in.len() / width);
+    let is_thick = |index: usize| {
+        block_around((index % width, index / width), size).all(|(x, y)| is_in[y * width + x])
+    };
+    (0..is_in.len()).map(is_thick).collect()
+}
+
+/// `is_in` 里连成一片的格子，一片一组。
+fn pieces(is_in: &[bool], width: usize) -> Vec<Vec<usize>> {
+    let size = (width, is_in.len() / width);
+    let mut seen: Vec<bool> = is_in.iter().map(|is_in| !is_in).collect();
+    let mut pieces = Vec::new();
+    for start in 0..is_in.len() {
         if seen[start] {
             continue;
         }
@@ -437,9 +594,18 @@ fn drop_scraps(chosen: &mut [Option<u8>], width: usize) {
                 }
             }
         }
-        if piece.len() < smallest {
-            piece.into_iter().for_each(|index| chosen[index] = None);
-        }
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// 去掉和主体不相连的小碎块。
+fn drop_scraps(chosen: &mut [Option<u8>], width: usize) {
+    let is_visible: Vec<bool> = chosen.iter().map(Option::is_some).collect();
+    let smallest = chosen.iter().flatten().count() / SCRAP_SHARE;
+    let pieces = pieces(&is_visible, width).into_iter();
+    for index in pieces.filter(|piece| piece.len() < smallest).flatten() {
+        chosen[index] = None;
     }
 }
 

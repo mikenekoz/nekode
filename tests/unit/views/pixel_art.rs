@@ -59,21 +59,86 @@ fn pictures_without_a_plain_background_are_kept_whole() {
 }
 
 #[test]
-fn thin_outlines_stay_dark_instead_of_turning_gray() {
-    // 每个大像素 8 × 8，黑线只有 3 宽：平均的话是一条灰线。
-    let source = RgbaImage::from_fn(80, 80, |x, _| match x {
-        42..45 => BLACK,
-        _ => WHITE,
+fn thin_lines_stay_dark_and_unbroken() {
+    // 每个大像素宽 1.5，斜着的黑线宽 2：它总是跨在两格上，但每一行都要看得见。
+    let source = RgbaImage::from_fn(150, 150, |x, y| {
+        match (60 + y / 5..62 + y / 5).contains(&x) {
+            true => BLACK,
+            false => WHITE,
+        }
     });
-    let art = pixelate(&source, (10, 10), 8);
-    for y in 0..10 {
-        assert!(
-            is_near(*art.get_pixel(5, y), BLACK),
-            "{:?}",
-            art.get_pixel(5, y)
-        );
-        assert!(is_near(*art.get_pixel(4, y), WHITE));
+    let art = pixelate(&source, (100, 100), 16);
+    let [black, white] = [BLACK, WHITE].map(|color| to_lab(&color)[0]);
+    for y in 0..100 {
+        let darkest = (0..100).map(|x| to_lab(art.get_pixel(x, y))[0]);
+        let darkest = darkest.fold(f32::MAX, f32::min);
+        assert!(darkest < (black + white) / 2.0, "row {y}: {darkest}");
     }
+}
+
+#[test]
+fn raindrops_disappear_but_eyes_keep_their_highlights() {
+    let skin = to_lab(&Rgba([205, 189, 192, 255]));
+    let (white, black) = (to_lab(&WHITE), to_lab(&BLACK));
+    let mut dots = vec![Some(skin); 100 * 100];
+    let mut paint = |xs: Range<usize>, ys: Range<usize>, color| {
+        ys.for_each(|y| dots[y * 100 + xs.start..y * 100 + xs.end].fill(Some(color)));
+    };
+    paint(20..22, 20..22, white);
+    // 黑眼珠里的高光，和贴着眼线的眼白。
+    paint(50..70, 50..70, black);
+    paint(60..62, 60..62, white);
+    paint(70..72, 60..62, white);
+    // 一大块亮的不是雨滴。
+    paint(10..30, 80..90, white);
+    remove_sparks(&mut dots, 100);
+    let at = |x: usize, y: usize| dots[y * 100 + x].unwrap();
+    assert_eq!(at(20, 20), skin);
+    assert_eq!(at(60, 60), white);
+    assert_eq!(at(70, 60), white);
+    assert_eq!(at(20, 85), white);
+}
+
+/// 抠过的图：透明底上一个红方块，边上一圈半透明，颜色按 `mixed_in` 混进旧背景。
+fn cut_square(mixed_in: Option<Rgba<u8>>) -> RgbaImage {
+    RgbaImage::from_fn(200, 200, |x, y| {
+        let outside = [x, y].map(|c| 50u32.saturating_sub(c).max(c.saturating_sub(149)));
+        let alpha = [255, 210, 120, 8, 0][outside[0].max(outside[1]).min(4) as usize];
+        let share = f32::from(alpha) / 255.0;
+        let mut color = RED;
+        if let Some(background) = mixed_in {
+            for (c, old) in color.0.iter_mut().zip(background.0) {
+                *c = (f32::from(*c) * share + f32::from(old) * (1.0 - share)) as u8;
+            }
+        }
+        color[3] = alpha;
+        color
+    })
+}
+
+#[test]
+fn an_old_background_left_in_a_cut_picture_is_cleaned_up() {
+    let gray = Rgba([177, 177, 178, 255]);
+    let mut source = cut_square(Some(gray));
+    // 里面还留着一块旧背景，和一条灰色的细线。
+    for (x, y) in (90..98).flat_map(|x| (90..98).map(move |y| (x, y))) {
+        source.put_pixel(x, y, gray);
+    }
+    (60..140).for_each(|x| source.put_pixel(x, 120, gray));
+    cut_background(&mut source);
+    assert_eq!(source.get_pixel(94, 94)[3], 0);
+    assert_eq!(*source.get_pixel(100, 120), gray);
+    let edge = source.pixels().filter(|p| p[3] > 0 && **p != gray);
+    assert!(edge.clone().count() > 9000);
+    assert!(edge.into_iter().all(|p| p[0] > 180 && p[1] < 70));
+}
+
+#[test]
+fn a_cleanly_cut_picture_keeps_its_edge() {
+    let art = cut_out(cut_square(None));
+    // 透明度过半的才留下：四边各多一个像素。
+    assert_eq!(art.dimensions(), (102, 102));
+    assert!(art.pixels().all(|&p| p == RED));
 }
 
 #[test]
