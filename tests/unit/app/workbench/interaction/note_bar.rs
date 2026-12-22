@@ -200,18 +200,14 @@ fn old_code_from_the_review_and_code_from_another_file_go_into_one_note() {
     screen.rows();
     assert!(!screen.workbench.review.is_open && !screen.workbench.is_writing_note());
     screen.press(KeyCode::Down).add();
+    screen.find("Note · 2 cites", 0);
     screen.type_text("照着补回来").press(KeyCode::Enter);
     let places = ["src/main.rs before 1-2", "src/utils.rs now 2-2"];
-    let expected = (
-        "[2] 照着补回来".to_string(),
-        places.map(String::from).to_vec(),
-    );
+    let expected = ("照着补回来".to_string(), places.map(String::from).to_vec());
     assert_eq!(screen.notes(), [expected]);
     assert!(screen.workbench.frame_layout.note_bar.is_none());
 
-    let expected = "请参考以下我的review结果：
-
-1. [2] 照着补回来
+    let expected = "1. 照着补回来
 
 [1] src/main.rs:1-2（改动前）
 ```rust

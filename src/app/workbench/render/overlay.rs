@@ -9,7 +9,7 @@ use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};
 use crate::views::doc::paint_doc_line;
-use crate::views::{place_label, severity_color, severity_icon, single_line};
+use crate::views::{count_cites, place_label, severity_color, severity_icon, single_line};
 use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
@@ -582,7 +582,7 @@ impl Workbench {
         Some(match note.places.as_slice() {
             [place] => row.at(label(place)),
             [] => row.at("no code".to_string()),
-            places => row.at(format!("{} places", places.len())),
+            places => row.at(count_cites(places.len())),
         })
     }
 

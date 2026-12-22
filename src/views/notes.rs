@@ -17,7 +17,7 @@ const MAX_TEXT_ROWS: u16 = 6;
 /// 上下边框。
 const FRAME_ROWS: u16 = 2;
 const REMOVE: &str = "×";
-const PLACEHOLDER: &str = "What should change here?";
+const PLACEHOLDER: &str = "Your question or comment";
 
 /// 批注栏里各样东西在哪。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +159,13 @@ fn at_column(text: &str, line: &Range<usize>, column: usize) -> usize {
     }
 }
 
+pub fn count_cites(count: usize) -> String {
+    match count {
+        1 => "1 cite".to_string(),
+        _ => format!("{count} cites"),
+    }
+}
+
 /// 位置写成一行字：`src/main.rs:80-95 (before)`。
 pub fn place_label(place: &Place, file: &str) -> String {
     let remark = match place.side {
@@ -219,13 +226,15 @@ impl NoteBarPainter<'_> {
         } else {
             "Edit Note"
         };
+        // 写明这条引用了几处，免得以为又开了一条新的。
+        let title = format!("{title} · {}", count_cites(self.note.places.len()));
         let title_style = base.fg(theme.header_fg).add_mod(Mod::BOLD);
         paint_edge(
             painter,
             area.split_top(1).0,
             "┌",
             border,
-            title,
+            &title,
             title_style,
         );
         let sides = area.h - FRAME_ROWS;

@@ -71,8 +71,8 @@ fn a_note_is_written_saved_and_copied() {
     let [Effect::SetClipboardText(text)] = effects.as_slice() else {
         panic!("{effects:?}");
     };
-    let expected = "\n1. 改名\n\nsrc/a.rs:1\n```rust\nfn a() {\n```\n";
-    assert!(text.ends_with(expected), "{text}");
+    let expected = "1. 改名\n\nsrc/a.rs:1\n```rust\nfn a() {\n```\n";
+    assert_eq!(text, expected);
     assert_eq!(notice(&store), "Copied 1 note");
     assert_eq!(store.state.notes.all().len(), 1, "copying keeps the notes");
 }

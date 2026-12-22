@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::text_input;
 
 const CODE: &str = "fn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n";
 
@@ -83,30 +84,20 @@ fn code_from_before_the_change_stays_put() {
 }
 
 #[test]
-fn later_places_put_their_number_where_the_text_is_being_written() {
+fn citing_more_code_leaves_the_text_and_the_caret_alone() {
     let mut notes = Notes::default();
     add(&mut notes, Side::Before, 0..3);
     assert_eq!(written(&notes), "");
     write(&mut notes, "照着改");
     notes.edit(|value, cursor| text_input::move_left(value, cursor));
     add(&mut notes, Side::Now, 4..7);
-    assert_eq!(written(&notes), "照着 [2] 改");
+    assert_eq!(written(&notes), "照着改");
     write(&mut notes, "x");
-    assert_eq!(written(&notes), "照着 [2] x改");
-    // 同一处再加一次只是提到它。
+    assert_eq!(written(&notes), "照着x改");
+    // 引用过的不重复加。
     add(&mut notes, Side::Before, 0..3);
-    assert_eq!(written(&notes), "照着 [2] x [1] 改");
+    assert_eq!(written(&notes), "照着x改");
     assert_eq!(notes.all()[0].places.len(), 2);
-}
-
-#[test]
-fn places_added_together_are_only_mentioned_later() {
-    let both = |rows: [Range<usize>; 2]| rows.map(|rows| place(CODE, rows)).to_vec();
-    let mut notes = Notes::default();
-    notes.add(both([0..1, 2..3]));
-    assert_eq!(written(&notes), "");
-    notes.add(both([4..5, 5..6]));
-    assert_eq!(written(&notes), "[3] [4] ");
 }
 
 #[test]
@@ -142,9 +133,9 @@ fn a_draft_is_kept_until_it_is_finished() {
     // 再加代码时接着写它。
     add(&mut notes, Side::Now, 1..2);
     assert_eq!(notes.all().len(), 1);
-    assert_eq!(written(&notes), "还没写完 [2] ");
+    assert_eq!(written(&notes), "还没写完");
     assert_eq!(notes.save(), Ok(()));
-    assert_eq!(notes.all()[0].text, "还没写完 [2]");
+    assert_eq!(notes.all()[0].text, "还没写完");
     assert!(!notes.all()[0].is_draft);
 
     // 存好之后就是新的一条了；什么都没写、代码也去掉了的不留。
@@ -210,9 +201,8 @@ fn label(path: &Path) -> String {
 fn the_summary_puts_the_text_first_and_the_code_after() {
     let mut notes = Notes::default();
     add(&mut notes, Side::Before, 0..3);
-    write(&mut notes, "改动后丢了 [1] 的检查，照");
     add(&mut notes, Side::Now, 4..5);
-    write(&mut notes, "的写法补回来");
+    write(&mut notes, "改动后丢了 [1] 的检查，照 [2] 的写法补回来");
     notes.save().unwrap();
     add(&mut notes, Side::Now, 5..6);
     write(&mut notes, "改个名字");
@@ -220,9 +210,7 @@ fn the_summary_puts_the_text_first_and_the_code_after() {
     add(&mut notes, Side::Now, 6..7);
     notes.close();
 
-    let expected = "请参考以下我的review结果：
-
-1. 改动后丢了 [1] 的检查，照 [2] 的写法补回来
+    let expected = "1. 改动后丢了 [1] 的检查，照 [2] 的写法补回来
 
 [1] a.rs:1-3（改动前）
 ```rust

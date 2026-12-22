@@ -52,7 +52,7 @@ static COMMANDS: &[(&str, &str, Command)] = &[
         Command::RemoveSecondaryCursors,
     ),
     ("Changes: Review All", "", Command::ReviewChanges),
-    ("Notes: Add Code", "", Command::AddNote),
+    ("Notes: Cite Code", "", Command::AddNote),
     ("Notes: Show All", "", Command::ShowNotes),
     ("Notes: Copy All", "", Command::CopyNotes),
     ("Changes: Show or Hide Old Code", "", Command::ToggleChange),

@@ -1,4 +1,4 @@
-//! 把批注汇总成一段文字，贴给 Claude 去改。
+//! 把所有批注拼成一段文字，贴给 Claude。话都是用户自己写的，这里不添别的。
 
 use super::{Note, Place, Side};
 use crate::kernel::code_block::{fenced, location};
@@ -17,10 +17,11 @@ pub fn summary_count(notes: &[Note]) -> usize {
 
 /// 意见在前，代码在后。`file` 给出路径该怎么写。
 pub fn summary(notes: &[Note], file: impl Fn(&Path) -> String) -> String {
-    let mut text = String::from("请参考以下我的review结果：\n");
+    let mut text = String::new();
     let notes = notes.iter().filter(|note| !note.is_draft);
     for (index, note) in notes.enumerate() {
-        text.push_str(&format!("\n{}. {}\n\n", index + 1, note.text));
+        let gap = if index == 0 { "" } else { "\n" };
+        text.push_str(&format!("{gap}{}. {}\n\n", index + 1, note.text));
         let is_numbered = note.places.len() > 1 || note.text.contains("[1]");
         for (index, place) in note.places.iter().enumerate() {
             if is_numbered {

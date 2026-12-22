@@ -29,7 +29,7 @@ impl Workbench {
             is_focused: state.ui.focus == FocusTarget::NoteBar,
             files: note.places.iter().map(file).collect(),
             hint: match add {
-                Some(key) => format!("{key} add code · Enter save · Esc hide"),
+                Some(key) => format!("{key} add cite · Enter save · Esc hide"),
                 None => "Enter save · Esc hide".to_string(),
             },
             theme: &self.theme.core,

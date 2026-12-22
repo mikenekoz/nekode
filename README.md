@@ -260,11 +260,11 @@ nekode only reads from git: it never stages, commits, or switches branches.
 
 ### Notes
 
-Jot down comments while reading code, then copy them all at once and paste them to an AI assistant to act on. Notes work in the editor and in the review, and one note can point at several pieces of code, across files, before or after a change.
+Jot down questions and comments while reading code, then copy them all at once and paste them to an AI assistant. Notes work in the editor and in the review. A note is one question or comment, and it can cite several pieces of code, across files, before or after a change.
 
-1. Select code and press `F4` (without a selection, it takes the current line). The note bar opens at the bottom, and this code is `[1]`.
-2. If you need to, select more code elsewhere and press `F4` again. It becomes `[2]`, and its number is inserted where you are typing. Pressing `F4` again on the same code inserts only its number.
-3. Write your comment and press `Enter`.
+1. Select code and press `F4` (without a selection, it takes the current line). The note bar opens at the bottom, and this code is the first cite, `[1]`.
+2. If you need to, select more code elsewhere and press `F4` again. It becomes `[2]`. The title of the bar shows how many cites this note has.
+3. Write whatever you want to say and press `Enter` to save it; the next `F4` starts a new note. The wording is entirely yours. To refer to a particular cite, type its number, as in "Could the second half of `[1]` slow down the startup of `[2]`?"
 
 While the bar is open you can still scroll, switch files, and enter or leave the review. Click the bar to keep writing; click the code to go back to it. `Esc` hides the bar and keeps your draft: press `F4` or open it from the list to continue. To drop code you added by mistake, click the `×` next to it, or select it with `↑` and press `Backspace`.
 
@@ -276,9 +276,9 @@ Code with a note has a `◆` next to its line number; click it to read or edit t
 | --- | --- |
 | `Enter` | Go to this code; code from before a change opens in the review |
 | `e` | Edit |
-| `d` | Delete the note, or only the selected piece of code if it has several |
+| `d` | Delete the note, or only the selected cite if it has several |
 | `D` | Delete all notes, after asking once |
-| `y` | Copy all notes as one text, each comment followed by its code (the few fixed phrases in it are in Chinese) |
+| `y` | Join all notes into one text and copy it, each note followed by the code it cites (the few fixed phrases in it are in Chinese) |
 
 To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes last until you quit nekode; they are not saved to disk.
 

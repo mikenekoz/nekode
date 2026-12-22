@@ -1,4 +1,5 @@
-//! 看代码时随手写的批注：一段意见，指着一处或几处代码。
+//! 看代码时随手写的批注：一条是一次询问，引用一处或几处代码。引用的编号从 1 数起，
+//! 意见里提不提、怎么提，都由写的人决定。
 //!
 //! 写到一半的也在这里，收起批注栏、关掉文件都不会丢。退出就没了，不存盘。
 
@@ -8,7 +9,6 @@ mod summary;
 pub use place::{moved_rows, Place, Side};
 pub use summary::{summary, summary_count};
 
-use crate::core::text_input;
 use crate::kernel::ListSelectionState;
 use crate::models::diff_edited;
 use ropey::Rope;
@@ -159,8 +159,8 @@ impl Notes {
         self.places_in(path, Side::Now).map(NoteMark::new).collect()
     }
 
-    /// 加上按一次 F4 选中的代码，多半只有一处。第一次只是打开批注栏，之后的把编号插到意见里
-    /// 正在写的地方。
+    /// 引用按一次 F4 选中的代码，多半只有一处；已经引用过的不重复加。批注栏没开着就打开，
+    /// 意见和光标都不动。
     pub(super) fn add(&mut self, places: Vec<(Place, Rope)>) {
         for (place, text) in &places {
             if place.side == Side::Now {
@@ -184,22 +184,13 @@ impl Notes {
         });
         self.open(id);
 
-        let Some((note, writing)) = self.writing_mut() else {
+        let Some((note, _)) = self.writing_mut() else {
             return;
         };
-        let is_first = note.places.is_empty();
-        let mut numbers = Vec::new();
         for (place, _) in places {
-            // 同一处再按一次，是想在意见里提到它。
-            let known = note.places.iter().position(|known| known.is_same(&place));
-            numbers.push(known.unwrap_or(note.places.len()) + 1);
-            if known.is_none() {
+            if !note.places.iter().any(|known| known.is_same(&place)) {
                 note.places.push(place);
             }
-        }
-        if !is_first {
-            let numbers: Vec<_> = numbers.iter().map(|number| format!("[{number}]")).collect();
-            insert_words(&mut note.text, &mut writing.cursor, &numbers.join(" "));
         }
         self.update_list();
     }
@@ -386,20 +377,6 @@ impl Notes {
         let rows = rows.collect();
         self.list.set_items(rows);
     }
-}
-
-/// 在光标处插入 `words`，和前后的字隔开一格。
-fn insert_words(text: &mut String, cursor: &mut usize, words: &str) {
-    let (before, after) = text.split_at(*cursor);
-    let lead = match before.is_empty() || before.ends_with(char::is_whitespace) {
-        true => "",
-        false => " ",
-    };
-    let trail = match after.starts_with(char::is_whitespace) {
-        true => "",
-        false => " ",
-    };
-    text_input::insert(text, cursor, &format!("{lead}{words}{trail}"));
 }
 
 /// 一共 `count` 个位置，去掉了第 `removed` 个：意见里提到它的地方删掉，后面的编号减一。
