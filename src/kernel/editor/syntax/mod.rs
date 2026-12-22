@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tree_sitter::{InputEdit, Tree};
+use tree_sitter::{InputEdit, Node, Tree};
 
 pub use highlight::{highlight_lines, CodeSnippet};
 use highlight::{visit_nodes, AbsHighlightSpan};
@@ -286,17 +286,35 @@ impl SyntaxDocument {
 
     /// 和 `bytes` 有重叠的字符串和注释，按位置排好。
     fn strings_and_comments(&self, bytes: Range<usize>) -> Vec<Range<usize>> {
-        let mut found = Vec::new();
-        visit_nodes(&self.trees.main, bytes, |node| {
+        let mut found: Vec<Range<usize>> = Vec::new();
+        visit_nodes(&self.trees.main, bytes.clone(), |node| {
             // SQL 的语法把字符串和数字都叫 literal，这里不必分开。
             let is_match = is_comment_kind(node.kind())
                 || is_string_kind(node.kind())
                 || node.kind() == "literal";
-            if is_match {
-                found.push(node.byte_range());
+            if !is_match {
+                return true;
             }
-            !is_match
+            // 字符串自己的零件，已经算进去了。
+            let whole = node.byte_range();
+            let is_part = found
+                .iter()
+                .any(|found| found.start <= whole.start && whole.end <= found.end);
+            if is_part {
+                return false;
+            }
+            let mut start = whole.start;
+            let holes = interpolations(*node);
+            let has_holes = !holes.is_empty();
+            for hole in holes {
+                found.push(start..hole.start);
+                start = hole.end;
+            }
+            found.push(start..whole.end);
+            found.retain(|literal| literal.start < bytes.end && bytes.start < literal.end);
+            has_holes
         });
+        found.sort_unstable_by_key(|literal| literal.start);
         found
     }
 
@@ -324,6 +342,23 @@ impl SyntaxDocument {
             comment.end == byte_offset && !opens_with("/*") && !opens_with("<!--")
         })
     }
+}
+
+/// 字符串里嵌着的代码，例如 `${name}`；两头的 `${` 和 `}` 还算字符串。
+fn interpolations(string: Node<'_>) -> Vec<Range<usize>> {
+    let mut cursor = string.walk();
+    let children = string.children(&mut cursor);
+    let holes = children.filter_map(|child| {
+        let opening = match child.kind() {
+            "template_substitution" => "${".len(),
+            "interpolation" => "{".len(),
+            _ => return None,
+        };
+        let is_closed = child.child(child.child_count().checked_sub(1)?);
+        let is_closed = is_closed.is_some_and(|last| last.kind() == "}" && !last.is_missing());
+        Some(child.start_byte() + opening..child.end_byte() - usize::from(is_closed))
+    });
+    holes.collect()
 }
 
 /// 逐个字符地扫描时，判断它在不在字符串或注释里。一次查一小段，不必每个字符都从树根找起。

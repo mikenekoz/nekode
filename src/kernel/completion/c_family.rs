@@ -97,7 +97,9 @@ impl CompletionRules for CFamilyRules {
         let is_bare_call = is_callable(item.kind)
             && insertion.tabstops.is_empty()
             && is_identifier(&insertion.text);
-        if is_bare_call && !is_member && directive_at(at).is_none() {
+        let end = at.word.as_ref().map_or(at.cursor, |word| word.end);
+        let has_arguments = at.tab.buffer.rope().get_char(end) == Some('(');
+        if is_bare_call && !has_arguments && !is_member && directive_at(at).is_none() {
             Snippet::parse(&format!("{}($0)", insertion.text))
         } else {
             insertion

@@ -144,6 +144,9 @@ fn only_c_family_functions_get_call_parentheses() {
         ("a.rs", "pr|", "print", "print"),
         ("A.java", "pr|", "print", "print"),
         ("a.cpp", "pr|", "printf", "printf()"),
+        // 已经有括号了，不再加一对。
+        ("a.cpp", "pr|(1)", "printf", "printf"),
+        ("a.cpp", "pr|i(1)", "printf", "printf"),
         ("a.cpp", "obj->|", "push_back", "push_back"),
         ("a.cpp", "std::|", "move", "move"),
         ("a.cpp", "#include <vec|", "vector", "vector"),

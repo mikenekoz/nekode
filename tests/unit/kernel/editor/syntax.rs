@@ -1918,3 +1918,32 @@ fn sql_comment_statements_are_not_comments() {
     assert!(!doc.is_in_string_or_comment(1));
     assert!(doc.is_in_string_or_comment(code.find("hi").unwrap()));
 }
+
+#[test]
+fn code_inside_a_string_is_not_text() {
+    // `^` 下面的是代码，其余都是字符串；最后的空格和分号不看。
+    let cases = [
+        ("a.ts", "`a ${user.na} b`", "     ^^^^^^^   "),
+        ("a.ts", "`${f(`${x}`)}${y}`", "   ^^   ^  ^   ^  "),
+        // 还没写完时连引号都不成字符串，要紧的是里面的算代码。
+        ("a.js", "`a ${user.", "^  ^^^^^^^"),
+        ("a.py", "f\"{foo(x)}\"", "   ^^^^^^  "),
+        ("a.py", "f\"{a}{b['k']}\"", "   ^  ^^   ^  "),
+        ("a.py", "'plain {x}'", "           "),
+    ];
+    for (path, text, code) in cases {
+        let rope = Rope::from_str(text);
+        let doc = SyntaxDocument::for_path(Path::new(path), &rope).unwrap();
+        let mut scan = LiteralScan::new(Some(&doc));
+        let found = (0..text.len()).map(|byte| {
+            assert_eq!(doc.is_in_string_or_comment(byte), scan.contains(byte));
+            if scan.contains(byte) {
+                ' '
+            } else {
+                '^'
+            }
+        });
+        let found: String = found.collect();
+        assert_eq!(found.trim_end(), code.trim_end(), "{text}");
+    }
+}
