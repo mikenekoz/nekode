@@ -2472,6 +2472,48 @@ fn pictures_take_rows_below_their_line_in_markdown() {
     assert_eq!(source, caption, "nothing moves when the cursor gets there");
 }
 
+#[test]
+fn formulas_cover_their_source_until_the_cursor_gets_there() {
+    let dir = tempdir().unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
+    workbench.dispatch_editor(EditorAction::OpenFile {
+        pane: 0,
+        path: dir.path().join("a.md"),
+        content: "top\n$$\\frac{a+b}{c}$$\nso $x^2$\n$$\n\\frac{a}{b\n$$\n".to_string(),
+    });
+    let rows = screen(&mut workbench, 100, 30);
+    let row_of = |rows: &[String], text| find_on_screen(rows, text).expect(text).1;
+    // 一行原文，三行公式，下面空出两行。
+    let top = row_of(&rows, "top");
+    assert_eq!(row_of(&rows, "a + b"), top + 1);
+    assert_eq!(row_of(&rows, "─────"), top + 2);
+    assert_eq!(row_of(&rows, "so x²"), top + 4);
+    assert_eq!(find_on_screen(&rows, "frac{a+b}"), None);
+    let (error, y) = find_on_screen(&rows, "Unexpected").expect("what is wrong");
+    assert_eq!(y, top + 7, "after the last row of the formula");
+    assert!(rows[y as usize][..error as usize].contains("$$"));
+
+    // 点公式就回到原文，公式挪到原文下面。
+    click(&mut workbench, find_on_screen(&rows, "a + b").unwrap());
+    let rows = screen(&mut workbench, 100, 30);
+    assert_eq!(row_of(&rows, "$$\\frac{a+b}{c}$$"), top + 1);
+    assert_eq!(row_of(&rows, "a + b"), top + 2);
+    assert_eq!(row_of(&rows, "so x²"), top + 5);
+
+    // 写到一半时留着上一次的样子。
+    let (x, y) = find_on_screen(&rows, "\\frac{a+b}").unwrap();
+    click(&mut workbench, (x, y));
+    workbench.dispatch_editor(EditorAction::InsertText {
+        pane: 0,
+        text: "\\frac{".to_string(),
+    });
+    let rows = screen(&mut workbench, 100, 30);
+    assert_eq!(row_of(&rows, "Unexpected"), top + 1);
+    assert_eq!(row_of(&rows, "a + b"), top + 2);
+    assert_eq!(row_of(&rows, "so x²"), top + 5);
+}
+
 /// 打开审阅，等它读好。
 fn open_review(test: &crate::test_support::TestRepo) -> (Workbench, mpsc::Receiver<AppMessage>) {
     let (runtime, rx) = create_test_runtime();

@@ -44,7 +44,7 @@ impl MarkdownTextCache {
 
 pub(super) fn lay_out(markdown: &str, max_width: u16, tab_size: u8) -> MarkdownText {
     let rope = Rope::from_str(markdown.trim_end());
-    let doc = MarkdownDocument::new(&rope, 0);
+    let doc = MarkdownDocument::new(&rope, 0, None);
     let mut lines = Vec::new();
     let mut rules = Vec::new();
     for row in 0..rope.len_lines() {

@@ -5,6 +5,7 @@
 //! - Editor: 纯渲染/命中测试
 //! - doc: 排版好的一行文字，以及怎样画出来
 //! - markdown: Markdown 所见即所得，建立在 doc 之上
+//! - math: 排版 LaTeX 公式
 //! - picture: 图片缩放
 //! - review: 审阅所有没提交的改动
 
@@ -12,6 +13,7 @@ pub mod doc;
 pub mod editor;
 pub mod explorer;
 pub mod markdown;
+pub mod math;
 mod picture;
 mod review;
 mod severity;

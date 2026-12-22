@@ -5,6 +5,7 @@
 //! （render/interaction/...）直接访问"等价的可见性，不对外泄漏。
 
 mod background;
+mod formula;
 mod frame_layout;
 mod git;
 mod interaction;
@@ -20,6 +21,7 @@ mod theme;
 mod ui_display;
 
 use background::Background;
+pub(in crate::app::workbench) use formula::FormulaState;
 pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
 pub(in crate::app::workbench) use git::GitState;
 pub(in crate::app::workbench) use interaction::InteractionState;

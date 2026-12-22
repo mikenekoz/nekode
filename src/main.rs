@@ -9,6 +9,7 @@ mod logging;
 
 use zcode::app::{EventResult, Workbench};
 use zcode::core::env::flag;
+use zcode::core::isolate::is_isolated;
 use zcode::core::wakeup::{wakeup_pipe, WakeupSender};
 use zcode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use zcode::tui::input::{read_pending_input, wait_for_input};
@@ -65,7 +66,9 @@ fn main() -> io::Result<()> {
         "starting"
     );
 
-    let guard = tui::terminal_guard::TerminalGuard::new()
+    let stderr_log = logging_guard.as_ref();
+    let stderr_log = stderr_log.map(|guard| guard.log_dir().join("stderr.log"));
+    let guard = tui::terminal_guard::TerminalGuard::new(stderr_log)
         .inspect_err(|e| tracing::error!(error = ?e, "terminal setup failed"))?;
     let restorer = guard.restorer();
 
@@ -73,7 +76,9 @@ fn main() -> io::Result<()> {
         let prev = std::panic::take_hook();
         let restorer = restorer.clone();
         std::panic::set_hook(Box::new(move |info| {
-            let _ = restorer.restore();
+            if !is_isolated() {
+                let _ = restorer.restore();
+            }
             prev(info);
         }));
     }

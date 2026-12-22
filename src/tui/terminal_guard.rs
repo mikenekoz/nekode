@@ -2,6 +2,9 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::stderr::DivertedStderr;
+use std::path::PathBuf;
+
 pub trait TerminalOps: Send + Sync + 'static {
     fn setup(&self) -> io::Result<()>;
     fn restore(&self) -> io::Result<()>;
@@ -44,9 +47,19 @@ const RESTORE_TITLE: &str = "\x1b]2;\x1b\\\x1b[23;2t";
 #[derive(Debug, Default)]
 pub struct CrosstermTerminalOps {
     keyboard: Mutex<KeyboardProtocol>,
+    /// 占着屏幕期间 stderr 写到哪个文件，没有就丢掉。
+    stderr_log: Option<PathBuf>,
+    stderr: Mutex<Option<DivertedStderr>>,
 }
 
 impl CrosstermTerminalOps {
+    fn new(stderr_log: Option<PathBuf>) -> Self {
+        Self {
+            stderr_log,
+            ..Self::default()
+        }
+    }
+
     fn swap_keyboard(&self, protocol: KeyboardProtocol) -> KeyboardProtocol {
         let mut current = self.keyboard.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::replace(&mut current, protocol)
@@ -72,6 +85,10 @@ impl TerminalOps for CrosstermTerminalOps {
             EnableBracketedPaste,
             cursor::SetCursorStyle::BlinkingBar
         )?;
+        let diverted = DivertedStderr::to(self.stderr_log.as_deref());
+        let diverted =
+            diverted.inspect_err(|error| tracing::warn!(?error, "stderr stays on the terminal"));
+        *self.stderr.lock().unwrap_or_else(|e| e.into_inner()) = diverted.ok();
         Ok(())
     }
 
@@ -104,6 +121,8 @@ impl TerminalOps for CrosstermTerminalOps {
         ) {
             first_err.get_or_insert(err);
         }
+
+        self.stderr.lock().unwrap_or_else(|e| e.into_inner()).take();
 
         match first_err {
             Some(err) => Err(err),
@@ -139,8 +158,9 @@ pub struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    pub fn new() -> io::Result<Self> {
-        Self::with_ops(Arc::new(CrosstermTerminalOps::default()))
+    /// `stderr_log`：占着屏幕期间，写到 stderr 的内容改记在哪个文件里。
+    pub fn new(stderr_log: Option<PathBuf>) -> io::Result<Self> {
+        Self::with_ops(Arc::new(CrosstermTerminalOps::new(stderr_log)))
     }
 
     pub fn with_ops(ops: Arc<dyn TerminalOps>) -> io::Result<Self> {

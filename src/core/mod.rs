@@ -12,6 +12,7 @@ pub mod escape;
 pub mod event;
 pub mod fuzzy;
 pub mod grapheme;
+pub mod isolate;
 pub mod perf;
 pub mod service;
 pub mod text_input;

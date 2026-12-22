@@ -45,7 +45,7 @@ impl Workbench {
         if size.0 > 0 && size.1 > 0 {
             self.render_cache.editor_size.set(size);
         }
-        self.make_room_for_pictures(&layout, backend.cell_pixels());
+        self.make_room_for_embedded(&layout, backend.cell_pixels());
 
         let pane = self.active_editor_pane();
         let editor = &self.store.state().editor;
@@ -81,7 +81,7 @@ impl Workbench {
             self.paint_start_page(&mut painter, layout.editor_area);
         }
         backend.draw(layout.area, painter.cmds());
-        self.render_embedded_pictures(backend, &layout);
+        self.render_embedded(backend, &layout);
         self.render_minimap(backend, &layout);
     }
 }

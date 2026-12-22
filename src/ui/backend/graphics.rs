@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 pub(super) const PLACEHOLDER: char = '\u{10EEEE}';
 /// 同时留在终端里的图片数，超过就覆盖最久没用的。编号写在 256 色的颜色号里，不能超过 255。
-const MAX_IMAGES: usize = 48;
+const MAX_IMAGES: usize = 200;
 /// 协议规定每段数据最多这么长。
 const CHUNK: usize = 4096;
 

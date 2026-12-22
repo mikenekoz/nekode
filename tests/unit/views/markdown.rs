@@ -1,5 +1,7 @@
 use super::popup::lay_out;
 use super::*;
+use crate::ui::core::style::Style;
+use crate::ui::core::theme::Theme;
 use DocSpanKind::*;
 
 /// 原文、显示出来的文字、有样式的各段。
@@ -11,7 +13,7 @@ type Case = (
 
 fn render(source: &str, row: usize) -> DocLine {
     let rope = Rope::from_str(source);
-    MarkdownDocument::new(&rope, 0).render_line(row, &rope, 12)
+    MarkdownDocument::new(&rope, 0, None).render_line(row, &rope, 12)
 }
 
 /// 每一段有样式的文字。
@@ -96,7 +98,7 @@ fn every_shown_byte_knows_where_it_came_from() {
 fn a_fence_ends_at_a_matching_one() {
     let text = "~~~rust ignore\nlet a = 1;\n```\n# b\n~~~~\n# c\n```\nlast";
     let rope = Rope::from_str(text);
-    let doc = MarkdownDocument::new(&rope, 0);
+    let doc = MarkdownDocument::new(&rope, 0, None);
     let lines: Vec<String> = (0..rope.len_lines())
         .map(|row| doc.render_line(row, &rope, 16).text)
         .collect();
@@ -128,7 +130,7 @@ fn code_is_highlighted_in_its_own_language() {
 
     // 光标所在的行显示原文，颜色不变。
     let rope = Rope::from_str(text);
-    let spans = MarkdownDocument::new(&rope, 0).source_highlights(2, &rope);
+    let spans = MarkdownDocument::new(&rope, 0, None).source_highlights(2, &rope);
     let spans: Vec<_> = spans.iter().map(|s| (s.start, s.end, s.kind)).collect();
     assert_eq!(spans, [(0, 4, HighlightKind::Comment)]);
 }
@@ -140,14 +142,14 @@ fn code_is_parsed_again_only_when_it_changes() {
         code.collect::<Vec<bool>>()
     };
     let before = Rope::from_str("```rust\nfn a() {}\n```\n```rust\nfn b() {}\n```\n");
-    let old = MarkdownDocument::new(&before, 0);
+    let old = MarkdownDocument::new(&before, 0, None);
     assert_eq!(parsed(&old), [false, false]);
     old.render_line(1, &before, 0);
     old.render_line(4, &before, 0);
 
     // 前面加了一块，第一块没变，第二块改了。
     let after = Rope::from_str("```\n```\n\n```rust\nfn a() {}\n```\n```rust\nfn bb() {}\n```\n");
-    let mut new = MarkdownDocument::new(&after, 1);
+    let mut new = MarkdownDocument::new(&after, 1, None);
     new.reuse(old, &after);
     assert_eq!(parsed(&new), [false, true, false]);
     let keyword = Syntax(HighlightKind::Keyword);
@@ -158,7 +160,7 @@ fn code_is_parsed_again_only_when_it_changes() {
 fn the_cursor_row_dims_its_marks() {
     let dimmed = |source: &str| {
         let rope = Rope::from_str(source);
-        let spans = MarkdownDocument::new(&rope, 0).source_highlights(0, &rope);
+        let spans = MarkdownDocument::new(&rope, 0, None).source_highlights(0, &rope);
         let spans = spans
             .iter()
             .map(|span| source[span.start..span.end].to_string());
@@ -184,7 +186,7 @@ long name | 1234567 | x
 | only | two |
 ";
     let rope = Rope::from_str(source);
-    let doc = MarkdownDocument::new(&rope, 0);
+    let doc = MarkdownDocument::new(&rope, 0, None);
     let rows: Vec<String> = (0..5)
         .map(|row| doc.render_line(row, &rope, 0).text)
         .collect();
@@ -207,7 +209,7 @@ long name | 1234567 | x
 fn task_markers_are_found_in_lists() {
     let marker = |source: &str| {
         let rope = Rope::from_str(source);
-        MarkdownDocument::new(&rope, 0).task_marker(0, &rope)
+        MarkdownDocument::new(&rope, 0, None).task_marker(0, &rope)
     };
     let found = |is_done, range| Some(TaskMarker { is_done, range });
     assert_eq!(marker("- [ ] a"), found(false, 2..5));
@@ -289,7 +291,7 @@ fn a_line_with_only_a_picture_shows_its_caption() {
     ];
     for (source, caption, path) in cases {
         let rope = Rope::from_str(source);
-        let doc = MarkdownDocument::new(&rope, 0);
+        let doc = MarkdownDocument::new(&rope, 0, None);
         let found = doc.pictures().first().unwrap_or_else(|| panic!("{source}"));
         assert_eq!(
             found.path("/doc".as_ref()),
@@ -310,8 +312,87 @@ fn a_line_with_only_a_picture_shows_its_caption() {
     ];
     for (source, text) in inline {
         let rope = Rope::from_str(source);
-        let doc = MarkdownDocument::new(&rope, 0);
+        let doc = MarkdownDocument::new(&rope, 0, None);
         assert!(doc.pictures().is_empty(), "{source}");
         assert_eq!(doc.render_line(0, &rope, 80).text, text, "{source}");
     }
+}
+
+/// 能显示公式、但只能用字符的文档。
+fn with_math(source: &str) -> (Rope, MarkdownDocument) {
+    let rope = Rope::from_str(source);
+    let doc = MarkdownDocument::new(&rope, 0, Some(Rc::default()));
+    (rope, doc)
+}
+
+#[test]
+fn dollars_around_a_formula_are_hidden() {
+    const BROKEN: &str = r"$\frac{a}{b$";
+    let cases: &[Case] = &[
+        ("so $E = mc^2$.", "so E = mc².", &[]),
+        ("质量$m$很大", "质量m很大", &[]),
+        ("$$a^2$$ in text", "a² in text", &[]),
+        ("**$x$**", "x", &[("x", Bold)]),
+        ("`$x$`", "$x$", &[("$x$", Code)]),
+        ("$5 and $10", "$5 and $10", &[]),
+        ("$HOME/$PATH", "$HOME/$PATH", &[]),
+        ("a $ b $ c", "a $ b $ c", &[]),
+        (r"\$x\$", "$x$", &[]),
+        ("$a_1$ and _b_", "a₁ and b", &[("b", Italic)]),
+        (BROKEN, BROKEN, &[(BROKEN, Invalid)]),
+    ];
+    for (source, text, spans) in cases {
+        let (rope, doc) = with_math(source);
+        let line = doc.render_line(0, &rope, 80);
+        assert_eq!(line.text, *text, "{source:?}");
+        assert_eq!(styled(&line), *spans, "{source:?}");
+    }
+    assert_eq!(render("so $E$.", 0).text, "so $E$.");
+}
+
+#[test]
+fn formulas_on_their_own_lines_are_found() {
+    let source = "a\n$$x^2$$\n$$\nx +\ny\n$$\n$$\nnever closed\n\n$$ no $$ tail\n```math\nz\n\nw\n```\n```\n$$q$$\n```\n";
+    let (rope, doc) = with_math(source);
+    let found: Vec<(Range<usize>, &str)> = doc
+        .math()
+        .iter()
+        .map(|math| (math.rows.clone(), math.latex.trim()))
+        .collect();
+    assert_eq!(found, [(1..2, "x^2"), (2..6, "x +\ny"), (10..15, "z\n\nw")]);
+    assert_eq!(doc.source_rows(4), 2..6);
+    assert_eq!(doc.source_rows(0), 0..1);
+    // 公式盖在原文上面，原文先让开；没写完的照样显示。
+    assert_eq!(doc.render_line(3, &rope, 80).text, "");
+    assert_eq!(doc.render_line(7, &rope, 80).text, "never closed");
+
+    for unfinished in [
+        "$$",
+        "$$\nx",
+        "$$\nx\n",
+        "$$$$",
+        "```math\nx",
+        "```math\n```",
+    ] {
+        let (_, doc) = with_math(unfinished);
+        assert_eq!(doc.math(), [], "{unfinished:?}");
+    }
+}
+
+#[test]
+fn tables_leave_room_for_what_formulas_look_like() {
+    let (rope, mut doc) = with_math("| a | b |\n|---|---|\n| $x^2$ | 1 |\n| long | 2 |\n");
+    assert_eq!(doc.render_line(2, &rope, 80).text, "x²   │ 1  ");
+    assert_eq!(doc.render_line(3, &rope, 80).text, "long │ 2  ");
+
+    // 换成很大的格子，公式画成图片，只占一两格。
+    doc.formulas.as_ref().unwrap().set_cell(Some((60, 120)));
+    doc.measure_again();
+    let line = doc.render_line(2, &rope, 80);
+    let columns: Vec<u32> = line
+        .formulas(4, &Theme::default(), Style::default())
+        .map(|(column, ..)| column)
+        .collect();
+    assert_eq!(columns, [0]);
+    assert_eq!(line.text, "     │ 1  ");
 }

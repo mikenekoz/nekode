@@ -50,6 +50,14 @@ signal-hook = "0.3"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 imara-diff = { version = "0.2", default-features = false }
+# 画数学公式。这个项目还新，版本写死，升级时要对着图再看一遍。
+ratex-types = "=0.1.16"
+ratex-font = "=0.1.16"
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-render = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-unicode-font = "=0.1.16"
+ttf-parser = "0.25"
 
 [dev-dependencies]
 tempfile = "3.23.0"

@@ -1,9 +1,11 @@
 //! Markdown 所见即所得：给每一行分类，再把它排成 [`DocLine`]。
 
 mod inline;
+mod math;
 mod picture;
 mod popup;
 
+pub use math::MathBlock;
 pub use picture::MarkdownPicture;
 pub use popup::{MarkdownText, MarkdownTextCache};
 
@@ -12,10 +14,12 @@ use crate::kernel::editor::{CodeSnippet, HighlightKind, HighlightSpan};
 use crate::kernel::language::LanguageId;
 use crate::models::slice_to_cow;
 use crate::views::doc::{DocLine, DocSpanKind};
+use crate::views::math::{FormulaView, Formulas};
 use ropey::{Rope, RopeSlice};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// 超过这么多字节的代码块不高亮：在里面每改一个字都要重新解析。
 const MAX_CODE_LEN: usize = 128 * 1024;
@@ -26,6 +30,9 @@ pub struct MarkdownDocument {
     code: Vec<CodeBlock>,
     tables: Vec<Table>,
     pictures: Vec<MarkdownPicture>,
+    math: Vec<MathBlock>,
+    /// 公式怎么显示；没有时 `$` 只是普通的字。
+    formulas: Option<Rc<Formulas>>,
     version: u64,
 }
 
@@ -46,6 +53,8 @@ enum Block {
     Table(usize),
     /// 第几张图片，自己占一行。
     Picture(usize),
+    /// 第几个公式里的一行。
+    Math(usize),
 }
 
 struct CodeBlock {
@@ -80,18 +89,26 @@ pub struct TaskMarker {
 }
 
 impl MarkdownDocument {
-    pub fn new(rope: &Rope, version: u64) -> Self {
+    pub fn new(rope: &Rope, version: u64, formulas: Option<Rc<Formulas>>) -> Self {
         let mut doc = Self {
             blocks: Vec::with_capacity(rope.len_lines()),
             code: Vec::new(),
             tables: Vec::new(),
             pictures: Vec::new(),
+            math: Vec::new(),
+            formulas,
             version,
         };
         while doc.blocks.len() < rope.len_lines() {
             let row = doc.blocks.len();
             let line = line_text(rope, row);
-            if let Some(fence) = Fence::parse(&line) {
+            let math = doc.formulas.as_ref();
+            let math = math.and_then(|_| MathBlock::starting_at(rope, row));
+            if let Some(math) = math {
+                doc.blocks
+                    .resize(math.rows.end, Block::Math(doc.math.len()));
+                doc.math.push(math);
+            } else if let Some(fence) = Fence::parse(&line) {
                 doc.push_code_block(rope, row, fence);
             } else if let Some(table) = Table::starting_at(rope, row) {
                 let index = doc.tables.len();
@@ -150,6 +167,34 @@ impl MarkdownDocument {
         &self.pictures
     }
 
+    /// 自己占几行的公式，从上到下。
+    pub fn math(&self) -> &[MathBlock] {
+        &self.math
+    }
+
+    /// 和第 `row` 行一起显示成原文的是哪几行：光标进了公式，整个公式都要看得到原文。
+    pub fn source_rows(&self, row: usize) -> Range<usize> {
+        match self.block(row) {
+            Block::Math(index) => self.math[index].rows.clone(),
+            _ => row..row + 1,
+        }
+    }
+
+    /// 第几个公式在 `width` 列宽的地方怎么显示。
+    pub fn math_view(&self, math: &MathBlock, width: u16) -> FormulaView {
+        let formulas = self.formulas.as_ref();
+        formulas.map_or(FormulaView::Source, |formulas| {
+            formulas.display(&math.latex, width)
+        })
+    }
+
+    /// 公式的宽度变了，用到它们的表格要重新量。
+    pub fn measure_again(&mut self) {
+        for table in &mut self.tables {
+            table.widths.take();
+        }
+    }
+
     /// 解析的是哪个版本的文本。
     pub fn version(&self) -> u64 {
         self.version
@@ -165,31 +210,32 @@ impl MarkdownDocument {
         let source = line_text(rope, row);
         let marker = marker(block, &source);
         let body = marker.end..source.len();
+        let math = self.formulas.as_deref();
         let mut line = DocLine::default();
         match block {
             Block::Blank => {}
-            Block::Paragraph => inline::render(&mut line, &source, body),
+            Block::Paragraph => inline::render(&mut line, &source, body, math),
             Block::Heading(level) => {
-                inline::render(&mut line, &source, body);
+                inline::render(&mut line, &source, body, math);
                 line.mark(0, DocSpanKind::Heading(level));
             }
             Block::Bullet => {
                 line.copy(&source, 0..marker.start);
                 line.decorate("• ", marker.start);
                 line.mark(marker.start, DocSpanKind::Marker);
-                inline::render(&mut line, &source, body);
+                inline::render(&mut line, &source, body, math);
             }
             Block::Numbered => {
                 line.copy(&source, 0..marker.end);
                 line.mark(marker.start, DocSpanKind::Marker);
-                inline::render(&mut line, &source, body);
+                inline::render(&mut line, &source, body, math);
             }
             Block::Quote => {
                 line.copy(&source, 0..marker.start);
                 line.decorate("│ ", marker.start);
                 line.mark(marker.start, DocSpanKind::QuoteBar);
                 let start = line.text.len();
-                inline::render(&mut line, &source, body);
+                inline::render(&mut line, &source, body, math);
                 line.mark(start, DocSpanKind::Quote);
             }
             Block::Rule => {
@@ -200,8 +246,19 @@ impl MarkdownDocument {
             Block::Code(index) => {
                 line = DocLine::code(&source, &self.code[index].highlights(row, rope));
             }
-            Block::Table(index) => self.tables[index].render(&mut line, row, rope),
+            Block::Table(index) => self.tables[index].render(&mut line, row, rope, math),
             Block::Picture(index) => self.pictures[index].render(&mut line, &source),
+            Block::Math(index) => {
+                let width = u16::try_from(width).unwrap_or(u16::MAX);
+                match self.math_view(&self.math[index], width) {
+                    // 公式盖在这几行上面，这里只留出空白。
+                    FormulaView::Pixels(_) | FormulaView::Text(_) => {}
+                    view => {
+                        line.copy(&source, 0..source.len());
+                        line.mark(0, math_source_kind(&view));
+                    }
+                }
+            }
         }
         line.finish(source.len());
         line
@@ -214,6 +271,7 @@ impl MarkdownDocument {
         let marker = match block {
             Block::Code(index) => return self.code[index].highlights(row, rope),
             Block::Fence(_) | Block::Rule => 0..source.len(),
+            Block::Math(_) => return math_marks(&source),
             _ => marker(block, &source),
         };
         let task = self.task_marker(row, rope);
@@ -303,22 +361,22 @@ impl Table {
         })
     }
 
-    fn widths(&self, rope: &Rope) -> &[usize] {
+    fn widths(&self, rope: &Rope, math: Option<&Formulas>) -> &[usize] {
         self.widths.get_or_init(|| {
             let mut widths = vec![3; self.aligns.len()];
             for row in self.rows.clone().filter(|row| *row != self.rows.start + 1) {
                 let source = line_text(rope, row);
                 let cells = table_cells(&source).unwrap_or_default();
                 for (width, cell) in widths.iter_mut().zip(cells) {
-                    *width = (*width).max(inline_width(&source, cell));
+                    *width = (*width).max(inline_width(&source, cell, math));
                 }
             }
             widths
         })
     }
 
-    fn render(&self, line: &mut DocLine, row: usize, rope: &Rope) {
-        let widths = self.widths(rope);
+    fn render(&self, line: &mut DocLine, row: usize, rope: &Rope, math: Option<&Formulas>) {
+        let widths = self.widths(rope, math);
         if row == self.rows.start + 1 {
             let columns: Vec<String> = widths.iter().map(|width| "─".repeat(*width)).collect();
             line.decorate(&columns.join("─┼─"), 0);
@@ -333,7 +391,8 @@ impl Table {
                 line.decorate(" │ ", cell.start);
                 line.mark(start, DocSpanKind::Marker);
             }
-            let extra = widths[column].saturating_sub(inline_width(&source, cell.clone()));
+            let width = inline_width(&source, cell.clone(), math);
+            let extra = widths[column].saturating_sub(width);
             let before = match self.aligns[column] {
                 Align::Left => 0,
                 Align::Center => extra / 2,
@@ -341,7 +400,7 @@ impl Table {
             };
             line.decorate(&" ".repeat(before), cell.start);
             let start = line.text.len();
-            inline::render(line, &source, cell.clone());
+            inline::render(line, &source, cell.clone(), math);
             if row == self.rows.start {
                 line.mark(start, DocSpanKind::Bold);
             }
@@ -365,9 +424,9 @@ impl Align {
     }
 }
 
-fn inline_width(source: &str, range: Range<usize>) -> usize {
+fn inline_width(source: &str, range: Range<usize>, math: Option<&Formulas>) -> usize {
     let mut line = DocLine::default();
-    inline::render(&mut line, source, range);
+    inline::render(&mut line, source, range, math);
     column_of(&line.text, usize::MAX, 1) as usize
 }
 
@@ -422,6 +481,25 @@ impl<'a> Fence<'a> {
     fn closes(&self, open: &Fence<'_>) -> bool {
         self.mark == open.mark && self.len >= open.len && self.info.is_empty()
     }
+}
+
+/// 公式显示成原文时是什么颜色：写错的要看得出来。
+fn math_source_kind(view: &FormulaView) -> DocSpanKind {
+    match view {
+        FormulaView::Invalid(_) => DocSpanKind::Invalid,
+        _ => DocSpanKind::Code,
+    }
+}
+
+/// 光标在公式里时，`$$` 用淡色。
+fn math_marks(source: &str) -> Vec<HighlightSpan> {
+    let marks = source.match_indices("$$");
+    let marks = marks.map(|(at, mark)| HighlightSpan {
+        start: at,
+        end: at + mark.len(),
+        kind: HighlightKind::Comment,
+    });
+    marks.collect()
 }
 
 /// 只看这一行自己是什么。

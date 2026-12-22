@@ -4,8 +4,9 @@ use crate::core::text_window::{cells, Cell};
 use crate::kernel::editor::{HighlightKind, HighlightSpan};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Mod, Style};
+use crate::ui::core::style::{Color, Mod, Style};
 use crate::ui::core::theme::Theme;
+use crate::views::math::PlacedFormula;
 use std::ops::Range;
 
 /// 显示出来的文字、各段的样子，以及每个字来自原文的哪里。
@@ -15,6 +16,8 @@ pub struct DocLine {
     /// 叠在一起时后面的盖住前面的。
     pub spans: Vec<DocSpan>,
     origins: Vec<Origin>,
+    /// 画成图片的公式，以及文字里给它留的空白从哪个字节开始。
+    formulas: Vec<(usize, PlacedFormula)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub enum DocSpanKind {
     /// 改过的行里去掉和加上的词。
     Removed,
     Added,
+    /// 写错的公式。
+    Invalid,
 }
 
 /// 从 `display` 起的文字对应原文的 `source`，一直到下一条为止。
@@ -80,7 +85,28 @@ impl DocLine {
         self.text.push_str(text);
     }
 
-    /// 其中的一段，不再记得来自原文的哪里。
+    /// 给画成图片的公式留出空白。
+    pub fn formula(&mut self, formula: PlacedFormula, source: usize) {
+        let blank = " ".repeat(formula.place.cols.into());
+        self.formulas.push((self.text.len(), formula));
+        self.decorate(&blank, source);
+    }
+
+    /// 画成图片的公式从第几列开始，是什么颜色。
+    pub fn formulas<'a>(
+        &'a self,
+        tab_size: u8,
+        theme: &'a Theme,
+        base: Style,
+    ) -> impl Iterator<Item = (u32, Option<Color>, &'a PlacedFormula)> {
+        let mut cells = cells(&self.text, 0, tab_size);
+        self.formulas.iter().filter_map(move |(byte, formula)| {
+            let cell = cells.find(|cell| cell.byte == *byte)?;
+            Some((cell.column, self.style_at(*byte, theme, base).fg, formula))
+        })
+    }
+
+    /// 其中的一段，不再记得来自原文的哪里，也不带图片。
     pub fn slice(&self, part: Range<usize>) -> Self {
         let spans = self.spans.iter().filter_map(|span| {
             let start = span.range.start.max(part.start);
@@ -93,7 +119,7 @@ impl DocLine {
         Self {
             text: self.text[part.clone()].to_string(),
             spans: spans.collect(),
-            origins: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -181,6 +207,7 @@ impl DocSpanKind {
             Self::Match(false) => style.bg(theme.search_match_bg),
             Self::Removed => style.bg(theme.deleted_word_bg),
             Self::Added => style.bg(theme.added_word_bg),
+            Self::Invalid => style.fg(theme.error_fg),
             Self::Selection => Style::default()
                 .bg(theme.palette_selected_bg)
                 .fg(theme.palette_selected_fg),

@@ -18,6 +18,7 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
 use super::changes::{change_color, paint_change_mark, paint_old_rows};
+use super::coord::shows_source;
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
 use super::search_bar_layout::{
@@ -547,7 +548,8 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         }
 
         // Markdown 按排版后的样子显示，光标所在的行显示原文。
-        if let Some(markdown) = ctx.markdown.filter(|_| !tab.has_cursor_on(row)) {
+        let rendered = ctx.markdown.filter(|md| !shows_source(tab, md, row));
+        if let Some(markdown) = rendered {
             paint_markdown_row(painter, tab, &ctx, markdown, &content);
             continue;
         }

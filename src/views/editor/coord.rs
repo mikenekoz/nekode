@@ -62,6 +62,11 @@ fn screen_to_col_markdown(
     graphemes(&source[..byte.min(source.len())]).count()
 }
 
+/// 光标所在的地方显示原文，不显示排版后的样子。
+pub fn shows_source(tab: &EditorTabState, md: &MarkdownDocument, row: usize) -> bool {
+    md.source_rows(row).any(|row| tab.has_cursor_on(row))
+}
+
 /// 屏幕上第 `x` 格对应这一行的第几列。
 pub fn resolve_source_col(
     tab: &EditorTabState,
@@ -70,7 +75,7 @@ pub fn resolve_source_col(
     x: u16,
     tab_size: u8,
 ) -> Option<usize> {
-    match md.filter(|_| !tab.has_cursor_on(row)) {
+    match md.filter(|md| !shows_source(tab, md, row)) {
         Some(md) => Some(screen_to_col_markdown(md, tab, row, x, tab_size)),
         None => screen_to_col(&tab.viewport, &tab.buffer, tab_size, row, x),
     }

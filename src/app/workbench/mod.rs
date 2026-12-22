@@ -42,9 +42,9 @@ mod util;
 
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
-    is_picture, FrameLayout, GitState, InteractionState, LspSyncState, MinimapState, OutlineState,
-    PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis, SmoothScroll, ThemeState,
-    UiDisplayState,
+    is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MinimapState,
+    OutlineState, PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis, SmoothScroll,
+    ThemeState, UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -127,6 +127,7 @@ pub struct Workbench {
     outline: OutlineState,
     minimap: MinimapState,
     pictures: PictureState,
+    formulas: FormulaState,
     git: GitState,
     review: ReviewState,
     preview: PreviewState,
@@ -144,6 +145,7 @@ impl Workbench {
 
         let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
+        let formulas = FormulaState::new(runtime.tokio_handle(), runtime.wakeup());
         let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
         let review = ReviewState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
@@ -213,6 +215,7 @@ impl Workbench {
             outline: OutlineState::default(),
             minimap,
             pictures,
+            formulas,
             git,
             review,
             preview: PreviewState::default(),
@@ -469,7 +472,8 @@ impl Workbench {
         };
         let docs = &mut self.render_cache.markdown_docs;
         if docs.get(&tab.id).map(MarkdownDocument::version) != Some(tab.edit_version) {
-            let mut doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version);
+            let formulas = Some(self.formulas.shared.clone());
+            let mut doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version, formulas);
             if let Some(old) = docs.remove(&tab.id) {
                 doc.reuse(old, tab.buffer.rope());
             }

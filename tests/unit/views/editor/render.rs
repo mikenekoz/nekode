@@ -572,7 +572,7 @@ fn painted(
 ) -> Vec<(String, String)> {
     let config = EditorConfig::default();
     let mut pane = EditorPaneState::new();
-    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0, None);
     pane.tabs.push(tab);
     setup(&mut pane);
     let area = Rect::new(0, 0, 24, 8);
@@ -672,7 +672,7 @@ fn every_cursor_is_visible_in_markdown_too() {
         let mut tab = EditorTabState::from_file(TabId::new(1), path.into(), text, &config);
         tab.add_cursor_at(1, 2, config.tab_size);
         let mut pane = EditorPaneState::new();
-        let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+        let markdown = MarkdownDocument::new(tab.buffer.rope(), 0, None);
         pane.tabs.push(tab);
         let area = Rect::new(0, 0, 24, 6);
         let layout = crate::views::compute_editor_pane_layout(area, &pane, &config);
@@ -716,7 +716,7 @@ fn clicking_in_a_markdown_code_block_counts_tabs() {
     let config = EditorConfig::default();
     let text = "top\n```\n\tab\n```\n";
     let tab = EditorTabState::from_file(TabId::new(1), "a.md".into(), text, &config);
-    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0, None);
     let click = |x| super::super::coord::resolve_source_col(&tab, Some(&markdown), 2, x, 4);
     assert_eq!([0, 3, 4, 5, 6].map(click), [0, 1, 1, 2, 3].map(Some));
 }
