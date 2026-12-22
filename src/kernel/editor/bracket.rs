@@ -23,7 +23,7 @@ impl EditorTabState {
         let cursor = self.buffer.pos_to_char(self.buffer.cursor());
 
         for off in [Some(cursor), cursor.checked_sub(1)].into_iter().flatten() {
-            if off >= len || self.bracket_in_string_or_comment(off) {
+            if off >= len || self.is_in_string_or_comment_at_char(off) {
                 continue;
             }
             let ch = rope.char(off);
@@ -51,7 +51,7 @@ impl EditorTabState {
                     return None;
                 }
                 let c = rope.char(i);
-                if c != open && c != close || self.bracket_in_string_or_comment(i) {
+                if c != open && c != close || self.is_in_string_or_comment_at_char(i) {
                     continue;
                 }
                 if c == open {
@@ -72,7 +72,7 @@ impl EditorTabState {
                     return None;
                 }
                 let c = rope.char(i);
-                if c != open && c != close || self.bracket_in_string_or_comment(i) {
+                if c != open && c != close || self.is_in_string_or_comment_at_char(i) {
                     continue;
                 }
                 if c == close {
@@ -87,17 +87,6 @@ impl EditorTabState {
             None
         } else {
             None
-        }
-    }
-
-    /// 该 char 偏移是否落在字符串/注释里（无语法树时一律否）。
-    fn bracket_in_string_or_comment(&self, char_off: usize) -> bool {
-        match self.syntax() {
-            Some(syntax) => {
-                let byte = self.buffer.rope().char_to_byte(char_off);
-                syntax.is_in_string_or_comment(byte)
-            }
-            None => false,
         }
     }
 }

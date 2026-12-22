@@ -344,14 +344,22 @@ impl EditorTabState {
         ch == '_' || UnicodeXID::is_xid_continue(ch)
     }
 
+    /// `char_offset` 处的字符是不是字符串或注释的一部分。
     pub fn is_in_string_or_comment_at_char(&self, char_offset: usize) -> bool {
-        let Some(syntax) = self.syntax.as_ref() else {
-            return false;
-        };
+        let byte_offset = self.buffer.rope().char_to_byte(char_offset);
+        self.syntax()
+            .is_some_and(|syntax| syntax.is_in_string_or_comment(byte_offset))
+    }
+
+    /// 在 `char_offset` 处打字会不会写进字符串或注释。和上面只差在单行注释的末尾：
+    /// 那里没有注释的字符了，打的字却还是注释。
+    pub fn writes_string_or_comment_at_char(&self, char_offset: usize) -> bool {
         let rope = self.buffer.rope();
-        let char_offset = char_offset.min(rope.len_chars());
         let byte_offset = rope.char_to_byte(char_offset);
-        syntax.is_in_string_or_comment(byte_offset)
+        self.syntax().is_some_and(|syntax| {
+            syntax.is_in_string_or_comment(byte_offset)
+                || syntax.is_at_end_of_line_comment(rope, byte_offset)
+        })
     }
 
     /// 第 `lines` 行各自的高亮；没有这种语言的语法时返回 `None`。

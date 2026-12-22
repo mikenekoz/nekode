@@ -948,7 +948,9 @@ impl EditorTabState {
                     }
                 }
                 Command::InsertNewline => {
-                    if config.auto_indent && !self.in_string_or_comment_at(record.cursor_char) {
+                    if config.auto_indent
+                        && !self.writes_string_or_comment_at_char(record.cursor_char)
+                    {
                         if let Some(block) = self.empty_block_at(record.cursor_char) {
                             return block.start;
                         }
@@ -971,12 +973,6 @@ impl EditorTabState {
             .selection
             .map(|sel| sel.anchor_char.min(sel.cursor_char))
             .unwrap_or(record.cursor_char)
-    }
-
-    fn in_string_or_comment_at(&self, char_offset: usize) -> bool {
-        let byte_offset = self.buffer.rope().char_to_byte(char_offset);
-        self.syntax()
-            .is_some_and(|syntax| syntax.is_in_string_or_comment(byte_offset))
     }
 
     fn delete_to_line_end_op(&mut self, parent: OpId) -> Option<EditOp> {
@@ -1022,10 +1018,8 @@ impl EditorTabState {
     }
 
     fn in_string_or_comment(&mut self) -> bool {
-        let char_offset = self.buffer.cursor_char_offset();
-        let byte_offset = self.buffer.rope().char_to_byte(char_offset);
-        self.syntax()
-            .is_some_and(|syntax| syntax.is_in_string_or_comment(byte_offset))
+        let cursor = self.buffer.cursor_char_offset();
+        self.writes_string_or_comment_at_char(cursor)
     }
 
     fn cursor_left(&mut self, tab_size: u8) -> bool {

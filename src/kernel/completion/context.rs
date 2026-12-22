@@ -37,7 +37,7 @@ impl<'a> CodeContext<'a> {
         Self {
             tab,
             cursor,
-            in_string_or_comment: tab.is_in_string_or_comment_at_char(cursor),
+            in_string_or_comment: tab.writes_string_or_comment_at_char(cursor),
             member_access: member_access_before(rope, cursor)
                 .or_else(|| member_access_before(rope, before_word?))
                 .filter(|access| *access != MemberAccess::Arrow || has_arrow),

@@ -61,6 +61,7 @@ fn completion_is_offered_on_names_but_not_in_text() {
         ("a.rs", "let x = |", false),
         ("a.rs", "let x = \"fo|\"", false),
         ("a.rs", "/* fo| */", false),
+        ("a.rs", "// fo|", false),
         ("a.md", "hel|lo", true),
         ("a.cpp", "p->|", true),
         ("a.cpp", "#|", true),

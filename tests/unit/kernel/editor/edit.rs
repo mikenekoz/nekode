@@ -293,6 +293,48 @@ fn test_auto_pair_and_skip_closing() {
 }
 
 #[test]
+fn a_line_comment_goes_on_at_its_end_but_a_block_comment_does_not() {
+    // 光标都在第一行末尾。
+    let cases = [
+        ("a.rs", "// see", true),
+        ("a.rs", "// see\nlet x;", true),
+        ("a.rs", "/// see\nfn f() {}", true),
+        ("a.py", "x = 1  # see", true),
+        ("a.go", "//", true),
+        ("a.rs", "/* see */", false),
+        ("a.rs", "/* see\n*/", true),
+        ("a.css", "/**/", false),
+        ("a.html", "<!-- see -->", false),
+        ("a.rs", "let s = \"see\"", false),
+        ("a.txt", "// see", false),
+    ];
+    let config = EditorConfig::default();
+    for (path, text, expected) in cases {
+        let tab = EditorTabState::from_file(TabId::new(1), path.into(), text, &config);
+        let end = tab.buffer.pos_to_char((0, tab.buffer.line_grapheme_len(0)));
+        let writes_comment = tab.writes_string_or_comment_at_char(end);
+        assert_eq!(writes_comment, expected, "{path}: {text}");
+    }
+}
+
+#[test]
+fn brackets_are_paired_again_on_the_line_after_a_comment() {
+    let config = EditorConfig::default();
+    let mut tab = EditorTabState::from_file(TabId::new(1), "a.rs".into(), "/// f", &config);
+    tab.buffer.set_cursor(0, 5);
+    let typed = [
+        Command::InsertChar('('),
+        Command::InsertChar('{'),
+        Command::InsertNewline,
+        Command::InsertChar('('),
+    ];
+    for command in typed {
+        let _ = tab.apply_command(command, 0, &config);
+    }
+    assert_eq!(tab.buffer.text(), "/// f({\n()");
+}
+
+#[test]
 fn test_c_auto_pair_and_electric_enter() {
     let config = EditorConfig::default();
     let mut tab = EditorTabState::from_file(

@@ -18,7 +18,7 @@ use crate::models::OpKind;
 use ropey::Rope;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tree_sitter::{InputEdit, Tree};
+use tree_sitter::{InputEdit, Node, Tree};
 
 use highlight::AbsHighlightSpan;
 pub use highlight::{highlight_lines, highlight_snippet};
@@ -235,15 +235,34 @@ impl SyntaxDocument {
     }
 
     pub fn is_in_string_or_comment(&self, byte_offset: usize) -> bool {
+        self.ancestors_at(byte_offset)
+            .any(|node| is_comment_kind(node.kind()) || is_string_kind(node.kind()))
+    }
+
+    /// `byte_offset` 是不是紧跟在一条单行注释的末尾，接着打的字还算注释。
+    pub fn is_at_end_of_line_comment(&self, rope: &Rope, byte_offset: usize) -> bool {
+        // 有的语法把换行也算进注释，那时已经是下一行了。
+        let Some(last) = byte_offset
+            .checked_sub(1)
+            .filter(|&last| rope.byte(last) != b'\n')
+        else {
+            return false;
+        };
+        let opens_with = |node: Node, mark: &str| {
+            let text = rope.bytes_at(node.start_byte());
+            text.take(mark.len()).eq(mark.bytes())
+        };
+        let is_block = |node| opens_with(node, "/*") || opens_with(node, "<!--");
+        self.ancestors_at(last)
+            .find(|node| is_comment_kind(node.kind()))
+            .is_some_and(|node| node.end_byte() == byte_offset && !is_block(node))
+    }
+
+    /// `byte_offset` 处的节点，从最里层到根。
+    fn ancestors_at(&self, byte_offset: usize) -> impl Iterator<Item = Node<'_>> {
         let root = self.trees.main.root_node();
-        let mut node = root.descendant_for_byte_range(byte_offset, byte_offset);
-        while let Some(current) = node {
-            if is_comment_kind(current.kind()) || is_string_kind(current.kind()) {
-                return true;
-            }
-            node = current.parent();
-        }
-        false
+        let innermost = root.descendant_for_byte_range(byte_offset, byte_offset);
+        std::iter::successors(innermost, Node::parent)
     }
 }
 
