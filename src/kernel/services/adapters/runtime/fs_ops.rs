@@ -5,7 +5,7 @@ use crate::kernel::services::ports::{LspPositionEncoding, LspResourceOp, LspText
 use ropey::Rope;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn write_rope(path: &Path, rope: &Rope) -> io::Result<()> {
     let mut writer = BufWriter::new(File::create(path)?);
@@ -49,6 +49,32 @@ fn rename_with(
             remove(from)
         }
         result => result,
+    }
+}
+
+/// `path` 旁边一个还没人用的名字：`a.c` 的副本叫 `a copy.c`、`a copy 2.c`……
+pub fn free_copy_name(path: &Path) -> PathBuf {
+    let extension = path.extension().filter(|_| !path.is_dir());
+    let stem = match extension {
+        Some(_) => path.file_stem(),
+        None => path.file_name(),
+    };
+    let mut number = 1;
+    loop {
+        let mut name = stem.unwrap_or_default().to_os_string();
+        name.push(" copy");
+        if number > 1 {
+            name.push(format!(" {number}"));
+        }
+        if let Some(extension) = extension {
+            name.push(".");
+            name.push(extension);
+        }
+        let candidate = path.with_file_name(name);
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        number += 1;
     }
 }
 

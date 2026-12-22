@@ -1,10 +1,10 @@
 use crate::core::Command;
 use crate::kernel::state::{
     ContextMenuAction, ContextMenuEntry, ContextMenuRequest, ContextMenuState,
-    ExplorerClipboardMode, ExplorerMenuAction, TabMenuAction,
+    ExplorerClipboardMode, ExplorerClipboardPayload, ExplorerMenuAction, TabMenuAction,
 };
 use crate::kernel::{Action, Effect, FocusTarget};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::DispatchResult;
 
@@ -77,46 +77,48 @@ impl super::Store {
         self.state.ui.context_menu != prev
     }
 
-    fn explorer_paste_target_path(&self, source: &Path, source_is_dir: bool) -> Option<PathBuf> {
+    /// 粘贴到哪里。复制的文件贴回原处时就是它自己的路径，写盘时另取一个名字。
+    fn explorer_paste_target_path(&self, payload: &ExplorerClipboardPayload) -> Option<PathBuf> {
+        let source = payload.path.as_path();
         if !self.state.is_workspace_entry(source) {
             return None;
         }
-
-        let destination_dir = self.state.explorer.selected_create_parent_dir();
-        if !destination_dir.starts_with(&self.state.workspace_root) {
+        let is_copy = payload.mode == ExplorerClipboardMode::Copy;
+        let mut dir = self.state.explorer.selected_create_parent_dir();
+        // 复制了文件夹，又在它自己上面粘贴，是要在旁边多一份。
+        if is_copy && dir == source {
+            dir = source.parent()?.to_path_buf();
+        }
+        if !dir.starts_with(&self.state.workspace_root) {
             return None;
         }
-
-        let file_name = source.file_name()?;
-        let target = destination_dir.join(file_name);
-        if target.as_path() == source {
-            return None;
-        }
-
-        if source_is_dir && target.starts_with(source) {
-            return None;
-        }
-
-        Some(target)
+        let target = dir.join(source.file_name()?);
+        let is_allowed = match target == source {
+            true => is_copy,
+            false => !(payload.is_dir && target.starts_with(source)),
+        };
+        is_allowed.then_some(target)
     }
 
-    pub(super) fn set_explorer_clipboard_from_selection(
-        &mut self,
-        mode: ExplorerClipboardMode,
-    ) -> bool {
-        let Some((path, is_dir)) = self.state.explorer.selected_path_and_kind() else {
-            return false;
+    /// 复制或剪切选中的文件，等着粘贴到别处。
+    pub(super) fn pick_up_selected(&mut self, mode: ExplorerClipboardMode) -> DispatchResult {
+        let selected = self.state.explorer.selected_path_and_kind();
+        let Some((path, is_dir)) = selected.filter(|(path, _)| self.state.is_workspace_entry(path))
+        else {
+            return DispatchResult::changed(false);
         };
-        if !self.state.is_workspace_entry(&path) {
-            return false;
-        }
-
-        self.state.explorer.set_clipboard(path, is_dir, mode)
+        let done = match mode {
+            ExplorerClipboardMode::Cut => "Cut",
+            ExplorerClipboardMode::Copy => "Copied",
+        };
+        let notice = format!("{done} {}", self.state.relative_label(&path));
+        self.state.explorer.set_clipboard(path, is_dir, mode);
+        self.set_notice(notice, false)
     }
 
     pub(super) fn explorer_paste_effect(&self) -> Option<Effect> {
         let payload = self.state.explorer.clipboard()?.clone();
-        let to = self.explorer_paste_target_path(payload.path.as_path(), payload.is_dir)?;
+        let to = self.explorer_paste_target_path(&payload)?;
 
         Some(match payload.mode {
             ExplorerClipboardMode::Cut => Effect::RenamePath {
@@ -394,12 +396,8 @@ impl super::Store {
                     state_changed: true,
                 }
             }
-            ExplorerMenuAction::Cut => DispatchResult::changed(
-                self.set_explorer_clipboard_from_selection(ExplorerClipboardMode::Cut),
-            ),
-            ExplorerMenuAction::Copy => DispatchResult::changed(
-                self.set_explorer_clipboard_from_selection(ExplorerClipboardMode::Copy),
-            ),
+            ExplorerMenuAction::Cut => self.pick_up_selected(ExplorerClipboardMode::Cut),
+            ExplorerMenuAction::Copy => self.pick_up_selected(ExplorerClipboardMode::Copy),
             ExplorerMenuAction::Paste => {
                 let Some(effect) = self.explorer_paste_effect() else {
                     return DispatchResult::changed(false);

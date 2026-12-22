@@ -45,6 +45,10 @@ pub enum AppMessage {
         /// 写进磁盘的是哪个状态。
         revision: Revision,
     },
+    /// 用户新建的文件，接着要打开它。
+    FileCreated {
+        path: PathBuf,
+    },
     PathCreated {
         path: PathBuf,
         is_dir: bool,

@@ -2387,6 +2387,125 @@ fn typing_over_a_merely_hovered_tree_goes_to_the_editor() {
     assert!(app.workbench.store.state().ui.confirm_dialog.is_some());
 }
 
+fn press_ctrl(app: &mut ExplorerDrag, ch: char) {
+    let _ = app.workbench.handle_input(&InputEvent::Key(KeyEvent {
+        code: KeyCode::Char(ch),
+        modifiers: KeyModifiers::CONTROL,
+        kind: KeyEventKind::Press,
+    }));
+}
+
+fn click_on(app: &mut ExplorerDrag, path: &str) {
+    let at = app.row_of(path);
+    app.mouse(MouseEventKind::Down(MouseButton::Left), at);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), at);
+}
+
+#[test]
+fn files_are_copied_cut_and_deleted_with_ctrl_keys() {
+    let (mut app, ..) = workbench_with_tree();
+    // 贴回原处就在旁边多一份，再贴一次又是一份。
+    click_on(&mut app, "src/b.txt");
+    press_ctrl(&mut app, 'c');
+    assert!(has_notice(&app.workbench, "Copied src/b.txt"));
+    for copy in ["src/b copy.txt", "src/b copy 2.txt"] {
+        press_ctrl(&mut app, 'v');
+        let copy = app.root.join(copy);
+        app.wait(|_| copy.exists());
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "b");
+    }
+    // 文件夹贴在自己身上也是这样。
+    click_on(&mut app, "src");
+    press_ctrl(&mut app, 'c');
+    press_ctrl(&mut app, 'v');
+    let copied = app.root.join("src copy/b copy 2.txt");
+    app.wait(|_| copied.exists());
+
+    // 剪切的文件贴回原处没有意义。
+    render_once(&mut app.workbench, 120, 40);
+    click_on(&mut app, "src/b.txt");
+    press_ctrl(&mut app, 'x');
+    press_ctrl(&mut app, 'v');
+    click_on(&mut app, "src copy");
+    press_ctrl(&mut app, 'v');
+    assert!(app.workbench.store.state().ui.confirm_dialog.is_some());
+    press(&mut app.workbench, KeyCode::Esc);
+    assert_eq!(app.read("src/b.txt"), "b");
+
+    // 删除先问一句。
+    click_on(&mut app, "src/b.txt");
+    press_ctrl(&mut app, 'd');
+    assert_eq!(app.read("src/b.txt"), "b");
+    press(&mut app.workbench, KeyCode::Enter);
+    let deleted = app.root.join("src/b.txt");
+    app.wait(|_| !deleted.exists());
+}
+
+#[test]
+fn ctrl_keys_over_a_merely_hovered_tree_go_to_the_editor() {
+    for ch in ['c', 'x', 'd', 'v'] {
+        let (mut app, tree, _) = workbench_with_tree();
+        click_on(&mut app, "src/b.txt");
+        app.workbench.run_command(Command::FocusEditor);
+        app.workbench.interaction.pointer_area = None;
+        app.mouse(MouseEventKind::Moved, tree);
+        press_ctrl(&mut app, ch);
+        let ui = &app.workbench.store.state().ui;
+        assert!(ui.confirm_dialog.is_none(), "{ch}");
+        assert!(ui.notice.is_none(), "{ch}");
+        assert_eq!(ui.focus, FocusTarget::Editor, "{ch}");
+    }
+}
+
+#[test]
+fn ctrl_n_creates_a_file_where_the_user_is_and_opens_it() {
+    let (mut app, ..) = workbench_with_tree();
+    let title = |app: &ExplorerDrag| app.workbench.store.state().ui.input_dialog.title.clone();
+    let create = |app: &mut ExplorerDrag, name: &str| {
+        press(
+            &mut app.workbench,
+            KeyCode::Char(name.chars().next().unwrap()),
+        );
+        press(&mut app.workbench, KeyCode::Enter);
+    };
+    let is_open = |workbench: &Workbench, path: &Path| {
+        let tab = workbench.active_editor_tab();
+        tab.is_some_and(|tab| tab.path.as_deref() == Some(path))
+    };
+    // 正在编辑 `src/a.txt`，新文件和它放在一起。
+    press_ctrl(&mut app, 'n');
+    assert_eq!(title(&app), "New File in src");
+    create(&mut app, "x");
+    let created = app.root.join("src/x");
+    app.wait(|w| is_open(w, &created));
+    assert_eq!(app.workbench.store.state().ui.focus, FocusTarget::Editor);
+
+    // 快速打开和命令行让开。
+    for opened_first in [Command::OpenFile, Command::OpenCommandLine] {
+        app.workbench.run_command(opened_first);
+        press_ctrl(&mut app, 'n');
+        assert_eq!(title(&app), "New File in src");
+        let ui = &app.workbench.store.state().ui;
+        assert!(ui.overlay.active.is_none() && !ui.command_line.active);
+        press(&mut app.workbench, KeyCode::Esc);
+    }
+
+    // 在文件树里点了根目录下的东西，就放在根目录。
+    std::fs::write(app.root.join("top.txt"), "").unwrap();
+    app.workbench
+        .dispatch_kernel(KernelAction::ExplorerPathCreated {
+            path: app.root.join("top.txt"),
+            is_dir: false,
+        });
+    render_once(&mut app.workbench, 120, 40);
+    click_on(&mut app, "top.txt");
+    press_ctrl(&mut app, 'n');
+    assert_eq!(title(&app), "New File");
+    create(&mut app, "y");
+    let created = app.root.join("y");
+    app.wait(|w| is_open(w, &created));
+}
+
 #[test]
 fn outline_and_breadcrumbs_follow_what_is_on_screen() {
     let (mut app, _, editor) = workbench_with_tree();

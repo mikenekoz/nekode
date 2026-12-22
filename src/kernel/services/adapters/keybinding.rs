@@ -163,6 +163,7 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
 
     bindings.insert(Key::ctrl(KeyCode::Char('q')), Command::Quit);
     bindings.insert(Key::ctrl(KeyCode::Char('p')), Command::OpenFile);
+    bindings.insert(Key::ctrl(KeyCode::Char('n')), Command::ExplorerNewFile);
     bindings.insert(Key::ctrl(KeyCode::Char('s')), Command::Save);
     bindings.insert(Key::ctrl(KeyCode::Char('w')), Command::CloseTab);
     bindings.insert(Key::ctrl(KeyCode::Tab), Command::NextTab);
@@ -367,6 +368,10 @@ fn default_sidebar_explorer_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::simple(KeyCode::Char('a')), Command::ExplorerNewFile);
     bindings.insert(Key::shift(KeyCode::Char('a')), Command::ExplorerNewFolder);
     bindings.insert(Key::simple(KeyCode::Char('d')), Command::ExplorerDelete);
+    bindings.insert(Key::ctrl(KeyCode::Char('d')), Command::ExplorerDelete);
+    bindings.insert(Key::ctrl(KeyCode::Char('c')), Command::ExplorerCopy);
+    bindings.insert(Key::ctrl(KeyCode::Char('x')), Command::ExplorerCut);
+    bindings.insert(Key::ctrl(KeyCode::Char('v')), Command::ExplorerPaste);
 
     bindings
 }

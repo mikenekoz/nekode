@@ -175,7 +175,8 @@ impl AsyncRuntime {
     pub fn create_file(&self, path: PathBuf) {
         self.change_file(FileOp::Create, path, |path| {
             std::fs::File::create_new(path)?;
-            Ok(created(path, false))
+            let path = path.to_path_buf();
+            Ok(AppMessage::FileCreated { path })
         });
     }
 

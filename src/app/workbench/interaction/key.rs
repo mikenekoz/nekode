@@ -22,6 +22,20 @@ fn typed_char(event: &KeyEvent) -> Option<char> {
     }
 }
 
+/// 管理文件的命令。指针只是停在文件树上时，这些键归编辑器：那里 `Ctrl+C`、`Ctrl+D` 另有用处。
+fn manages_files(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ExplorerNewFile
+            | Command::ExplorerNewFolder
+            | Command::ExplorerRename
+            | Command::ExplorerDelete
+            | Command::ExplorerCut
+            | Command::ExplorerCopy
+            | Command::ExplorerPaste
+    )
+}
+
 impl Workbench {
     /// 用户有了新动作：停下等着触发的刷新，收起悬停说明。返回界面是否变了。
     pub(in super::super) fn record_user_input(&mut self) -> bool {
@@ -93,7 +107,10 @@ impl Workbench {
         }
 
         let mut command = self.command_for(event);
-        if (command.is_none() || typed_char(event).is_some()) && self.leave_hovered_tree() {
+        let is_for_tree = command
+            .as_ref()
+            .is_some_and(|command| !manages_files(command));
+        if (!is_for_tree || typed_char(event).is_some()) && self.leave_hovered_tree() {
             command = self.command_for(event);
         }
         let context = self.keybinding_context();

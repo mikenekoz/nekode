@@ -92,6 +92,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | --- | --- |
 | `Ctrl + q` | Quit (asks first if there are unsaved changes) |
 | `Ctrl + s` | Save current file |
+| `Ctrl + n` | Create a file and open it, next to the file being edited; right after a click in the explorer, in the selected folder |
 | `Ctrl + p` | Quick open: type part of a file name to find and open it; `name:line` goes straight to that line |
 | `F1` / `Ctrl + Shift + p` | Open the command line (see [Command Line](#command-line)) |
 | `Ctrl + ,` | Open `setting.json` |
@@ -189,16 +190,18 @@ While the search bar is open:
 
 Signature help and Format Document / Selection have no default key; run them from the [command line](#command-line).
 
-**Explorer** (when focused; `a` and `d` need a click on the list or `Ctrl + Shift + e` first)
+**Explorer** (when focused; creating, copying, and deleting need a click on the list or `Ctrl + Shift + e` first: while the pointer merely rests on it, keys still go to the editor)
 
 | Key | Action |
 | --- | --- |
 | `↑` / `↓` | Move selection |
 | `Enter` / `→` | Open file / expand folder |
 | `←` | Collapse folder |
-| `a` | New file |
+| `Ctrl + n` / `a` | New file |
 | `Shift + a` | New folder |
-| `d` | Delete |
+| `Ctrl + d` / `d` | Delete, after asking once; deleted files do not go to the trash |
+| `Ctrl + c` / `Ctrl + x` | Copy / cut the selected file or folder |
+| `Ctrl + v` | Paste into the selected folder; pasting a copy where it came from adds a `name copy` next to it |
 
 **Overlay lists** (quick open, global search, diagnostics, references, symbols, etc.)
 

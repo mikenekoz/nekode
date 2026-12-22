@@ -52,6 +52,29 @@ fn text_edits_follow_the_encoding_and_do_not_shift_each_other() {
 }
 
 #[test]
+fn a_copy_gets_a_name_nobody_uses() {
+    let dir = dir_with(&[
+        ("a.c", ""),
+        ("b.c", ""),
+        ("b copy.c", ""),
+        (".env", ""),
+        ("Makefile", ""),
+        ("v1.2/x", ""),
+    ]);
+    let cases = [
+        ("a.c", "a copy.c"),
+        ("b.c", "b copy 2.c"),
+        (".env", ".env copy"),
+        ("Makefile", "Makefile copy"),
+        ("v1.2", "v1.2 copy"),
+    ];
+    for (name, copy) in cases {
+        let path = dir.path().join(name);
+        assert_eq!(free_copy_name(&path), dir.path().join(copy));
+    }
+}
+
+#[test]
 fn an_existing_destination_is_only_replaced_when_asked() {
     type Transfer = fn(&Path, &Path, bool) -> io::Result<()>;
     for (transfer, keeps_source) in [(rename as Transfer, false), (copy as Transfer, true)] {

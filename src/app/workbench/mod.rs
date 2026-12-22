@@ -347,6 +347,14 @@ impl Workbench {
                     revision,
                 });
             }
+            AppMessage::FileCreated { path } => {
+                self.dispatch_kernel(KernelAction::ExplorerPathCreated {
+                    path: path.clone(),
+                    is_dir: false,
+                });
+                self.run_command(Command::FocusEditor);
+                self.dispatch_kernel(KernelAction::OpenPath(path));
+            }
             AppMessage::PathCreated { path, is_dir } => {
                 self.dispatch_kernel(KernelAction::ExplorerPathCreated { path, is_dir });
             }

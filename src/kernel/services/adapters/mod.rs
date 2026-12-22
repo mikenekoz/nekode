@@ -20,6 +20,6 @@ pub use git::{text_on_disk, ChangedFile, GitRepo, HeadStamp};
 pub use keybinding::{KeybindingContext, KeybindingService};
 pub use lsp::{LspLaunchSettings, LspServerSettings, LspService};
 pub use recent_files::RecentFiles;
-pub use runtime::{is_same_entry, AppMessage, AsyncRuntime, FileOp, Task};
+pub use runtime::{free_copy_name, is_same_entry, AppMessage, AsyncRuntime, FileOp, Task};
 pub use session::{SavedSession, SavedTab};
 pub use settings::{ensure_settings_file, get_settings_path};

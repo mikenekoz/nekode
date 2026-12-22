@@ -1,7 +1,7 @@
 use super::Workbench;
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
-use crate::kernel::services::adapters::{is_same_entry, ClipboardService};
+use crate::kernel::services::adapters::{free_copy_name, is_same_entry, ClipboardService};
 use crate::kernel::state::{ConfirmDialog, DialogChoice, PendingAction};
 use crate::kernel::{Action as KernelAction, EditorAction, Effect as KernelEffect};
 use std::path::{Path, PathBuf};
@@ -72,6 +72,10 @@ impl Workbench {
         if !self.is_workspace_entry(&from) || !self.is_workspace_entry(&to) {
             return;
         }
+        let to = match copy && from == to {
+            true => free_copy_name(&from),
+            false => to,
+        };
         let existing = std::fs::symlink_metadata(&to).ok();
         let asks = |_: &std::fs::Metadata| !overwrite && !is_same_entry(&from, &to);
         if let Some(existing) = existing.filter(asks) {
