@@ -1,8 +1,7 @@
 //! 命令系统：语义命令定义
 //!
-//! `Command` 是与具体按键解耦的语义命令枚举。`Command::Custom(String)` 是未知 `:command`
-//! 的兜底 sink——`from_name` 把无法识别的名字归入它，下游 reducer 记录结构化 warn 后忽略，
-//! 不会静默吞掉拼错的命令。
+//! `Command` 是与具体按键解耦的语义命令枚举。`from_name` 不认识的名字成为
+//! `Command::Custom`，执行时在状态栏说明没有这个命令。
 
 use super::edit::{Edit, Motion, Operator, Target};
 use super::vim::VimCommand;

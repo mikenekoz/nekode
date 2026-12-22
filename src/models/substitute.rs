@@ -85,9 +85,12 @@ impl Substitution {
         for piece in &self.template {
             let part = match piece {
                 Piece::Case(new) => {
-                    case = *new;
-                    if !matches!(new, Case::UpperNext | Case::LowerNext) {
-                        lasting = *new;
+                    let is_waiting = matches!(case, Case::UpperNext | Case::LowerNext);
+                    match new {
+                        Case::UpperNext | Case::LowerNext => case = *new,
+                        // `\u\L`：先把一个字符变成大写，再轮到后面的小写。
+                        Case::Upper | Case::Lower if is_waiting => lasting = *new,
+                        _ => (case, lasting) = (*new, *new),
                     }
                     continue;
                 }

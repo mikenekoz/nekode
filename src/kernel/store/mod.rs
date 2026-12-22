@@ -662,6 +662,7 @@ impl Store {
             | Command::LspFoldingRange
             | Command::LspCodeAction) => self.reduce_lsp_command(cmd),
             Command::Vim(cmd) => self.reduce_vim(cmd),
+            Command::Custom(name) => self.fail(format!("No such command: {name}")),
             cmd if vim::goes_far(&cmd) || self.confirms_search(&cmd) => self.move_far(cmd),
             cmd => match vim::formats(&cmd) {
                 Some(edit) => self.format_touched(edit),

@@ -248,6 +248,40 @@ fn files_are_named_from_the_workspace() {
 }
 
 #[test]
+fn only_the_named_lines_are_written_to_another_file() {
+    for (before, line, expected) in [
+        ("a\nb\nc\n", "1,2w part.txt", "a\nb\n"),
+        ("a\nb\nc", "2,$w part.txt", "b\nc"),
+        ("a\nb\nc", "w part.txt", "a\nb\nc"),
+    ] {
+        let mut store = open(before, 0);
+        let effects = ex(&mut store, line);
+        let [Effect::SaveCopy { rope, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(rope.to_string(), expected, "{line}");
+    }
+}
+
+#[test]
+fn finding_nothing_can_be_allowed() {
+    let mut store = open("a\nb\n", 0);
+    ex(&mut store, "%s/zzz//e | 1d");
+    assert_eq!(text(&store), "b\n");
+    assert_eq!(notice(&store), "");
+    ex(&mut store, "%s/zzz// | 1d");
+    assert_eq!(text(&store), "b\n");
+    assert_eq!(notice(&store), "Not found: zzz");
+}
+
+#[test]
+fn a_key_bound_to_an_unknown_command_says_so() {
+    let mut store = open("a\n", 0);
+    run(&mut store, Command::from_name("sav"));
+    assert_eq!(notice(&store), "No such command: sav");
+}
+
+#[test]
 fn paths_ask_for_the_folder_they_are_in() {
     let mut store = open("a\n", 0);
     let effects = type_line(&mut store, "e src/m");

@@ -47,6 +47,8 @@ pub struct Substitute {
     pub confirms: bool,
     /// 只数有几处，不换。
     pub counts: bool,
+    /// 一处都没找到也不算出错。
+    pub may_find_nothing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +571,7 @@ impl<'a> Reader<'a> {
             ignore_case: flags.contains('i'),
             confirms: flags.contains('c'),
             counts: flags.contains('n'),
+            may_find_nothing: flags.contains('e'),
         })))
     }
 

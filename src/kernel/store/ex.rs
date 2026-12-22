@@ -56,10 +56,7 @@ impl super::Store {
             (_, Ok(lines)) => lines,
             (_, Err(ExError::Invalid(message))) => return self.fail(message),
             (_, Err(ExError::Unknown(_))) => {
-                return match Command::from_name(input) {
-                    Command::Custom(name) => self.fail(format!("No such command: {name}")),
-                    command => self.dispatch_command(command),
-                };
+                return self.dispatch_command(Command::from_name(input));
             }
         };
         let mut result = DispatchResult::changed(false);
@@ -79,7 +76,7 @@ impl super::Store {
         result
     }
 
-    fn fail(&mut self, message: String) -> DispatchResult {
+    pub(super) fn fail(&mut self, message: String) -> DispatchResult {
         self.state.editor.vim.failed = true;
         self.set_notice(message, true)
     }
@@ -161,7 +158,10 @@ impl super::Store {
             Ex::Write {
                 path: Some(path),
                 force,
-            } => self.save_copy(&path, force),
+            } => {
+                let part = (rows != Rows::Unsaid).then_some(first..=end);
+                self.save_copy(&path, part, force)
+            }
             Ex::Close { force } => {
                 let tab_ids = vec![tab_id];
                 match force {
@@ -405,6 +405,7 @@ impl super::Store {
                 Substitute {
                     every_match: false,
                     confirms: false,
+                    may_find_nothing: false,
                     ..last.ok_or("No replacement to repeat")?
                 }
             }
@@ -417,6 +418,9 @@ impl super::Store {
         let found = found.replacements(&rope, rows);
         self.remember_search(&wanted.pattern, wanted.ignore_case);
         if found.is_empty() {
+            if wanted.may_find_nothing {
+                return Ok(DispatchResult::changed(false));
+            }
             return Err(match wanted.pattern.as_str() {
                 "" => "No more matches".to_string(),
                 pattern => format!("Not found: {pattern}"),
@@ -637,7 +641,12 @@ impl super::Store {
         self.ask_to_save(others, PendingAction::Quit)
     }
 
-    fn save_copy(&mut self, path: &str, overwrite: bool) -> DispatchResult {
+    fn save_copy(
+        &mut self,
+        path: &str,
+        part: Option<RangeInclusive<usize>>,
+        overwrite: bool,
+    ) -> DispatchResult {
         let path = self.resolve_path(path);
         let Some(tab) = self.state.active_tab() else {
             return DispatchResult::changed(false);
@@ -645,7 +654,12 @@ impl super::Store {
         if tab.path.as_ref() == Some(&path) {
             return self.save_tab(tab.id, overwrite);
         }
-        let rope = tab.buffer.rope().clone();
+        let mut rope = tab.buffer.rope().clone();
+        if let Some(rows) = part {
+            let start = rope.line_to_char(*rows.start());
+            let end = rope.line_to_char((rows.end() + 1).min(rope.len_lines()));
+            rope = rope.slice(start..end).into();
+        }
         Effect::SaveCopy {
             path,
             rope,

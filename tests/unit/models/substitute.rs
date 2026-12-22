@@ -25,6 +25,14 @@ fn the_template_can_reuse_what_was_found() {
     assert_eq!(replaced("ab", r"\(a\)\(b\)", r"\2\1", false), "ba");
     assert_eq!(replaced("ab", "ab", r"[&] \& \0", false), "[ab] & ab");
     assert_eq!(replaced("foo bar", r"\w\+", r"\u&", true), "Foo Bar");
+    for template in [r"\u\L&", r"\L\u&"] {
+        assert_eq!(
+            replaced("HELLO wORLD", r"\w\+", template, true),
+            "Hello World"
+        );
+    }
+    assert_eq!(replaced("hello", r"\w\+", r"\l\U&", true), "hELLO");
+    assert_eq!(replaced("foo", r"\w\+", r"\u\E&", true), "foo");
     assert_eq!(
         replaced("foo bar", r"\(foo\) \(bar\)", r"\U\1\E-\2", false),
         "FOO-bar"
