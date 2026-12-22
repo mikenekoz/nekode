@@ -1,5 +1,6 @@
 use super::answers::action_for;
 use super::process::Outbox;
+use super::reader::Reader;
 use super::requests::LspRequestKind;
 use super::*;
 use crate::kernel::services::ports::{
@@ -11,7 +12,7 @@ use crate::kernel::state::HoverSection;
 #[cfg(unix)]
 use crate::test_support::{write_executable, TestEnv};
 use convert::{definition_target, hover_blocks, resolved_completion};
-use lsp_server::Message;
+use lsp_server::{ErrorCode, Message, Response};
 use serde_json::json;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -239,7 +240,7 @@ fn changes_are_incremental_only_right_after_the_known_version() {
 }
 
 #[test]
-fn an_empty_answer_clears_lists_but_does_not_act() {
+fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
     use LspRequestKind as Kind;
     let null = || serde_json::Value::Null;
     assert!(matches!(
@@ -255,16 +256,57 @@ fn an_empty_answer_clears_lists_but_does_not_act() {
         Some(Action::LspHover { session: 7, blocks, .. }) if blocks.is_empty()
     ));
     let path = PathBuf::from(FILE);
-    let nothing_to_do = [
-        Kind::Definition,
-        Kind::Rename,
-        Kind::Format { path },
-        Kind::CompletionResolve { item_id: 1 },
-        Kind::ExecuteCommand,
-    ];
-    for kind in nothing_to_do {
+    for (kind, text) in [
+        (Kind::Definition, "No definition found"),
+        (Kind::Rename, "Nothing to rename here"),
+        (Kind::Format { path }, "Nothing to format"),
+    ] {
+        let action = action_for(kind, null());
+        assert!(matches!(action, Some(Action::ShowNotice(shown)) if shown == text));
+    }
+    for kind in [Kind::CompletionResolve { item_id: 1 }, Kind::ExecuteCommand] {
         assert!(action_for(kind.clone(), null()).is_none(), "{kind:?}");
     }
+}
+
+#[test]
+fn a_failed_request_is_explained_or_asked_again() {
+    let host = KernelServiceHost::new(None);
+    let reader = Reader {
+        server: LspServerKind::RustAnalyzer,
+        root: PathBuf::from("."),
+        ctx: host.context(),
+        init_id: 0.into(),
+        outbox: Arc::new(Mutex::new(Outbox::new(channel().0))),
+        in_flight: Default::default(),
+        exiting: Default::default(),
+        workspace_folder: lsp_types::WorkspaceFolder {
+            uri: "file:///tmp".parse().unwrap(),
+            name: String::new(),
+        },
+    };
+    let fail = |kind: LspRequestKind, code: ErrorCode| {
+        lock(&reader.in_flight).insert(1, kind);
+        let message = "no such name\ndetails".to_string();
+        reader.on_response(Response::new_err(1.into(), code as i32, message));
+        std::iter::from_fn(|| host.next_action()).collect::<Vec<_>>()
+    };
+
+    // 最后说的是服务器给的原因。
+    let actions = fail(LspRequestKind::Rename, ErrorCode::InvalidParams);
+    let Some(Action::ShowNotice(text)) = actions.last() else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(text, "Language server: no such name");
+
+    let hint = LspRequestKind::SignatureHelp;
+    let actions = fail(hint.clone(), ErrorCode::InternalError);
+    assert!(matches!(actions[..], [Action::LspSignatureHelp { .. }]));
+    let actions = fail(hint, ErrorCode::ContentModified);
+    let command = crate::core::Command::LspSignatureHelp;
+    assert!(
+        matches!(&actions[..], [Action::LspAnswerOutdated { command: asked }] if *asked == command)
+    );
 }
 
 #[test]

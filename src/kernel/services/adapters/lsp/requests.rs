@@ -57,6 +57,21 @@ pub(super) enum LspRequestKind {
 }
 
 impl LspRequestKind {
+    /// 用户按了键在等结果，出错要让他知道；其余的是编辑器自己顺带问的。
+    pub(super) fn is_asked_by_user(&self) -> bool {
+        matches!(
+            self,
+            Self::Definition
+                | Self::References
+                | Self::DocumentSymbols { .. }
+                | Self::WorkspaceSymbols
+                | Self::CodeAction
+                | Self::Rename
+                | Self::Format { .. }
+                | Self::ExecuteCommand
+        )
+    }
+
     fn replaces(&self, older: &Self) -> bool {
         // 命令有副作用，每一条都要执行完。
         std::mem::discriminant(self) == std::mem::discriminant(older)
@@ -88,7 +103,7 @@ impl InFlightRequests {
         self.0.clear();
     }
 
-    fn insert(&mut self, id: i32, kind: LspRequestKind) {
+    pub(super) fn insert(&mut self, id: i32, kind: LspRequestKind) {
         self.0.push((id, kind));
     }
 

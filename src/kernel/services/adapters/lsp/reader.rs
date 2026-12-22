@@ -68,7 +68,7 @@ impl Reader {
         });
     }
 
-    fn on_response(&self, response: Response) {
+    pub(super) fn on_response(&self, response: Response) {
         if response.id == self.init_id {
             return self.on_initialized(response);
         }
@@ -80,14 +80,19 @@ impl Reader {
             let exit = Notification::new(notification::Exit::METHOD.to_string(), ());
             return lock(&self.outbox).send_now(Message::Notification(exit));
         }
+        let mut failure = None;
         if let Some(err) = &response.error {
             let is_outdated = err.code == ErrorCode::ContentModified as i32;
             if let Some(command) = command_to_ask_again(&kind).filter(|_| is_outdated) {
                 return self.ctx.dispatch(Action::LspAnswerOutdated { command });
             }
             tracing::warn!(?kind, code = err.code, error = %err.message, "lsp request failed");
+            let reason = err.message.lines().next().unwrap_or_default();
+            let text = || format!("Language server: {reason}");
+            failure = kind.is_asked_by_user().then(text);
         }
-        if let Some(action) = action_for(kind, response.result.unwrap_or_default()) {
+        let answer = action_for(kind, response.result.unwrap_or_default());
+        for action in answer.into_iter().chain(failure.map(Action::ShowNotice)) {
             self.ctx.dispatch(action);
         }
     }

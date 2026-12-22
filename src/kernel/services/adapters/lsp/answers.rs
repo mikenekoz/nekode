@@ -15,7 +15,7 @@ use crate::kernel::state::HoverSection;
 use crate::kernel::Action;
 use serde_json::Value;
 
-/// 请求出错时 `result` 是 `Null`，和“什么都没有”一样处理：该清空的清空。
+/// 请求出错时 `result` 是 `Null`，和“什么都没有”一样处理：该清空的清空，用户在等的说一声没有。
 pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> {
     let result = Some(result);
     Some(match kind {
@@ -34,14 +34,14 @@ pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> 
             section: HoverSection::Definition,
             blocks: source_preview("Definition", result, max_lines).unwrap_or_default(),
         },
-        LspRequestKind::Definition => {
-            let DefinitionTarget { path, anchor, .. } = definition_target(parse(result)?)?;
-            Action::LspDefinition {
+        LspRequestKind::Definition => match parse(result).and_then(definition_target) {
+            Some(DefinitionTarget { path, anchor, .. }) => Action::LspDefinition {
                 path,
                 line: anchor.line,
                 column: anchor.character,
-            }
-        }
+            },
+            None => notice("No definition found"),
+        },
         LspRequestKind::References => Action::LspReferences {
             items: parse(result).map(locations_from_lsp).unwrap_or_default(),
         },
@@ -87,9 +87,12 @@ pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> 
                 .map(signature_help_payload)
                 .unwrap_or_default(),
         },
-        LspRequestKind::Rename => apply_edit(workspace_edit_from_lsp(parse(result)?))?,
+        LspRequestKind::Rename => parse(result)
+            .map(workspace_edit_from_lsp)
+            .and_then(apply_edit)
+            .unwrap_or_else(|| notice("Nothing to rename here")),
         LspRequestKind::Format { path } => {
-            let edits = text_edits_from_lsp(parse(result)?);
+            let edits = parse(result).map(text_edits_from_lsp).unwrap_or_default();
             let changes = match edits.is_empty() {
                 true => Vec::new(),
                 false => vec![LspWorkspaceFileEdit { path, edits }],
@@ -97,7 +100,8 @@ pub(super) fn action_for(kind: LspRequestKind, result: Value) -> Option<Action> 
             apply_edit(LspWorkspaceEdit {
                 changes,
                 ..Default::default()
-            })?
+            })
+            .unwrap_or_else(|| notice("Nothing to format"))
         }
         LspRequestKind::ExecuteCommand | LspRequestKind::Shutdown => return None,
     })
@@ -111,6 +115,10 @@ pub(super) fn command_to_ask_again(kind: &LspRequestKind) -> Option<Command> {
         LspRequestKind::SignatureHelp => Some(Command::LspSignatureHelp),
         _ => None,
     }
+}
+
+fn notice(text: &str) -> Action {
+    Action::ShowNotice(text.to_string())
 }
 
 fn apply_edit(edit: LspWorkspaceEdit) -> Option<Action> {

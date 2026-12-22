@@ -1,7 +1,7 @@
 use super::*;
 use crate::kernel::services::ports::{
     EditorConfig, LspFoldingRange, LspHoverBlock, LspInlayHint, LspMarkup, LspParameterLabel,
-    LspPosition, LspRange, LspSignatureHelpPayload, LspSignatureInfo,
+    LspPosition, LspRange, LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo,
 };
 use crate::kernel::state::HoverSection;
 use crate::models::FileTree;
@@ -215,4 +215,40 @@ fn an_outdated_answer_is_asked_for_again_while_it_is_still_wanted() {
     run(&mut store, Command::InsertChar(';'));
     assert_eq!(ask_again(&mut store, completion), None);
     assert_eq!(store.state.ui.completion.pending_request, None);
+}
+
+#[test]
+fn a_command_the_file_cannot_use_says_why() {
+    let (mut store, path) = store_with_rust_file();
+    let run = |store: &mut Store, command| {
+        store.state.ui.notice = None;
+        let result = store.dispatch(Action::RunCommand(command));
+        let notice = store.state.ui.notice.take();
+        (result.effects.len(), notice.map(|notice| notice.text))
+    };
+    // 服务器还没说自己会什么时先问着。
+    assert_eq!(run(&mut store, Command::LspDefinition), (1, None));
+
+    let key = store.state.lsp_client_key(&path).unwrap();
+    let _ = store.dispatch(Action::LspServerCapabilities {
+        server: key.server,
+        root: key.root,
+        capabilities: LspServerCapabilities {
+            range_format: true,
+            ..Default::default()
+        },
+    });
+    let refused = "This language server has no support for go to definition";
+    let refused = (0, Some(refused.to_string()));
+    assert_eq!(run(&mut store, Command::LspDefinition), refused);
+    let _ = store.dispatch(Action::RunCommand(Command::SelectAll));
+    assert_eq!(run(&mut store, Command::LspFormatSelection), (1, None));
+
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: path.with_file_name("notes.txt"),
+        content: String::new(),
+    }));
+    let refused = (0, Some("No language server for this file".to_string()));
+    assert_eq!(run(&mut store, Command::LspRename), refused);
 }

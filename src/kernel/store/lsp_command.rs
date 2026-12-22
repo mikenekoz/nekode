@@ -71,7 +71,30 @@ impl super::Store {
         })
     }
 
+    /// 用户要的功能这个文件用不了时，说明原因。
+    fn why_unavailable(&self, command: &Command) -> Option<String> {
+        let (name, feature): (_, Feature) = match command {
+            Command::LspDefinition => ("go to definition", |c| c.definition),
+            Command::LspReferences => ("find references", |c| c.references),
+            Command::LspCodeAction => ("code actions", |c| c.code_action),
+            Command::LspDocumentSymbols => ("document symbols", |c| c.document_symbols),
+            Command::LspRename => ("rename", |c| c.rename),
+            Command::LspFormat => ("formatting", |c| c.format),
+            Command::LspFormatSelection => ("formatting", |c| c.format || c.range_format),
+            _ => return None,
+        };
+        let path = self.state.active_tab()?.path.as_deref();
+        match path.filter(|path| is_lsp_source_path(path)) {
+            Some(path) if self.lsp_supports(path, feature) => None,
+            Some(_) => Some(format!("This language server has no support for {name}")),
+            None => Some("No language server for this file".to_string()),
+        }
+    }
+
     pub(super) fn reduce_lsp_command(&mut self, command: Command) -> DispatchResult {
+        if let Some(reason) = self.why_unavailable(&command) {
+            return self.show_notice(reason);
+        }
         match command {
             Command::LspHover => self.hover_at_cursor(),
             Command::LspCompletion => self.invoke_completion(),
