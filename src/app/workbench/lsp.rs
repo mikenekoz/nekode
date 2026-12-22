@@ -12,7 +12,6 @@ use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding, LspRange, LspTextChange};
 use crate::kernel::{Action as KernelAction, FocusTarget};
 use crate::models::text_change::replay;
-use rustc_hash::FxHashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -137,18 +136,14 @@ impl Workbench {
             return;
         };
         let state = self.store.state();
+        let tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let tabs = tabs.filter_map(|tab| {
+            let path = tab.path.as_deref();
+            Some((path.filter(|path| is_lsp_source_path(path))?, tab))
+        });
 
         if state.editor.open_paths_version != self.lsp_sync.open_paths_version {
-            let mut open_paths = FxHashSet::default();
-            for tab in state.editor.panes.iter().flat_map(|pane| &pane.tabs) {
-                let Some(path) = tab.path.as_ref().filter(|path| is_lsp_source_path(path)) else {
-                    continue;
-                };
-                if !self.lsp_sync.open_paths.contains(path) && !open_paths.contains(path) {
-                    service.sync_document(path, tab.edit_version, Vec::new(), || tab.buffer.text());
-                }
-                open_paths.insert(path.clone());
-            }
+            let open_paths = tabs.clone().map(|(path, _)| path.to_path_buf()).collect();
             for path in self.lsp_sync.open_paths.difference(&open_paths) {
                 service.close_document(path);
             }
@@ -156,15 +151,16 @@ impl Workbench {
             self.lsp_sync.open_paths_version = state.editor.open_paths_version;
         }
 
-        let Some(tab) = state.active_tab() else {
-            return;
-        };
-        let Some(path) = tab.path.as_deref().filter(|path| is_lsp_source_path(path)) else {
-            return;
-        };
-        if service.needs_sync(path, tab.edit_version) {
-            let changes = last_changes(tab, state.lsp_position_encoding(path));
-            service.sync_document(path, tab.edit_version, changes, || tab.buffer.text());
+        // 后台的标签页也会变：改名、从磁盘重新读，或者服务器重启后什么都不知道了。
+        for (path, tab) in tabs {
+            if !service.needs_sync(path, tab.edit_version) {
+                continue;
+            }
+            // 还不知道服务器怎么数列时，只能发全文。
+            let capabilities = state.lsp_capabilities(path);
+            let changes = capabilities.map(|can| last_changes(tab, can.position_encoding));
+            let text = || tab.buffer.text();
+            service.sync_document(path, tab.edit_version, changes.unwrap_or_default(), text);
         }
     }
 

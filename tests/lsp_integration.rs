@@ -2007,3 +2007,80 @@ fn test_lsp_progress_end_triggers_inlay_hints_refresh() {
         trace_count(&trace_path, "request textDocument/inlayHint") == 2
     });
 }
+
+/// 假服务器收到的 `path` 里的全文。
+fn sent_text(trace_path: &Path, text: &str) -> bool {
+    traced(trace_path, &format!("text {}", serde_json::json!(text)))
+}
+
+#[test]
+fn the_server_hears_about_changes_in_background_tabs() {
+    let dir = tempdir().unwrap();
+    let (a_path, b_path) = (dir.path().join("a.rs"), dir.path().join("b.rs"));
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    std::fs::write(&a_path, "a\n").unwrap();
+    std::fs::write(&b_path, "b\n").unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    open(&mut workbench, &b_path);
+    open(&mut workbench, &a_path);
+    // 别的程序改了后台的 b.rs，编辑器会重新读一遍。
+    std::fs::write(&b_path, "from another program\n").unwrap();
+    drive_until(&mut workbench, &rx, Duration::from_secs(10), |_| {
+        sent_text(&trace_path, "from another program\n")
+    });
+}
+
+#[test]
+fn a_restarted_server_gets_every_open_file_again() {
+    let dir = tempdir().unwrap();
+    let (a_path, b_path) = (dir.path().join("a.rs"), dir.path().join("b.rs"));
+    let (trace_path, crash) = (dir.path().join("lsp_trace.txt"), dir.path().join("crash"));
+    let _env = stub_env(&trace_path).set("NEKODE_LSP_STUB_CRASH_ONCE", &crash);
+    std::fs::write(&a_path, "a\n").unwrap();
+    std::fs::write(&b_path, "b\n").unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    open(&mut workbench, &a_path);
+    open(&mut workbench, &b_path);
+    let opened = || trace_count(&trace_path, "didOpen");
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
+        opened() == 2
+    });
+    std::fs::write(&crash, "").unwrap();
+    let start = Instant::now();
+    while opened() < 4 {
+        assert!(start.elapsed() < Duration::from_secs(5), "never reopened");
+        press(&mut workbench, KeyCode::Char('x'));
+        drain_runtime_messages(&mut workbench, &rx);
+        workbench.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn typing_before_the_server_is_ready_sends_the_whole_text() {
+    let dir = tempdir().unwrap();
+    let a_path = dir.path().join("a.rs");
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    std::fs::write(&a_path, "中x\n").unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    open(&mut workbench, &a_path);
+    press(&mut workbench, KeyCode::End);
+    press(&mut workbench, KeyCode::Char('y'));
+    let detail = |version: u32, full: bool, text: &str| {
+        let changes = serde_json::json!([{ "full": full, "text": text }]);
+        let detail = serde_json::json!({ "version": version, "changes": changes });
+        format!("didChange detail {detail}")
+    };
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
+        !w.state().lsp.server_capabilities.is_empty()
+    });
+    wait_for_trace(&trace_path, &detail(1, true, "中xy\n"));
+    press(&mut workbench, KeyCode::Char('z'));
+    wait_for_trace(&trace_path, &detail(2, false, "z"));
+}
+

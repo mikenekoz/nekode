@@ -146,6 +146,14 @@ fn main() {
             }
             Message::Notification(not) => {
                 trace.log(&format!("notification {}", not.method));
+                if not.method == lsp_types::notification::DidChangeWatchedFiles::METHOD {
+                    trace.log(&format!("watched {}", not.params["changes"]));
+                }
+                // 装作崩溃了，只崩一次。
+                let crash = std::env::var_os("NEKODE_LSP_STUB_CRASH_ONCE");
+                if crash.is_some_and(|path| std::fs::remove_file(path).is_ok()) {
+                    std::process::exit(1);
+                }
                 if let Some(uri) = notification_uri(&not) {
                     let marker = match not.method.as_str() {
                         m if m == lsp_types::notification::DidOpenTextDocument::METHOD => {
