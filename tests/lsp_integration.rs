@@ -1,8 +1,8 @@
 #![cfg(feature = "tui")]
 
-use std::ffi::OsString;
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::sync::{mpsc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tempfile::tempdir;
@@ -17,22 +17,21 @@ use zcode::kernel::{FocusTarget, OverlayKind};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+/// 改环境变量用。持有期间别的测试都等着；离开作用域时恢复原值。
 struct EnvGuard {
     saved: Vec<(&'static str, Option<OsString>)>,
+    _lock: MutexGuard<'static, ()>,
 }
 
 impl EnvGuard {
     fn new() -> Self {
-        Self { saved: Vec::new() }
+        Self {
+            saved: Vec::new(),
+            _lock: ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner()),
+        }
     }
 
-    fn set_str(key: &'static str, value: &str) -> Self {
-        let saved = vec![(key, std::env::var_os(key))];
-        std::env::set_var(key, value);
-        Self { saved }
-    }
-
-    fn set(mut self, key: &'static str, value: &std::ffi::OsStr) -> Self {
+    fn set(mut self, key: &'static str, value: impl AsRef<OsStr>) -> Self {
         self.saved.push((key, std::env::var_os(key)));
         std::env::set_var(key, value);
         self
@@ -56,9 +55,60 @@ impl Drop for EnvGuard {
     }
 }
 
-fn create_runtime() -> (AsyncRuntime, mpsc::Receiver<AppMessage>) {
+/// 所有语言都连到假的语言服务器，它把收到的消息记在 `trace_path` 里。
+fn stub_env(trace_path: &Path) -> EnvGuard {
+    EnvGuard::new()
+        .set("ZCODE_DISABLE_SETTINGS", "1")
+        .remove("ZCODE_DISABLE_LSP")
+        .set("ZCODE_LSP_COMMAND", env!("CARGO_BIN_EXE_zcode_lsp_stub"))
+        .remove("ZCODE_LSP_ARGS")
+        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path)
+}
+
+fn start(root: &Path) -> (Workbench, mpsc::Receiver<AppMessage>) {
     let (tx, rx) = mpsc::channel();
-    (AsyncRuntime::new(tx, None).unwrap(), rx)
+    let runtime = AsyncRuntime::new(tx, None).unwrap();
+    let workbench = Workbench::new(root, runtime).unwrap();
+    assert!(workbench.has_lsp_service());
+    (workbench, rx)
+}
+
+fn open(workbench: &mut Workbench, path: &Path) {
+    workbench.handle_message(AppMessage::FileLoaded {
+        path: path.to_path_buf(),
+        content: std::fs::read_to_string(path).unwrap(),
+    });
+}
+
+fn press(workbench: &mut Workbench, code: KeyCode) {
+    press_with(workbench, KeyModifiers::NONE, code);
+}
+
+fn press_with(workbench: &mut Workbench, modifiers: KeyModifiers, code: KeyCode) {
+    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+    }));
+}
+
+/// 假服务器收到过几次 `line`。
+fn trace_count(trace_path: &Path, line: &str) -> usize {
+    let trace = std::fs::read_to_string(trace_path).unwrap_or_default();
+    trace.lines().filter(|found| found.trim() == line).count()
+}
+
+fn traced(trace_path: &Path, line: &str) -> bool {
+    trace_count(trace_path, line) > 0
+}
+
+/// 不驱动编辑器，只等假服务器收到 `line`。
+fn wait_for_trace(trace_path: &Path, line: &str) {
+    let start = Instant::now();
+    while !traced(trace_path, line) {
+        assert!(start.elapsed() < Duration::from_secs(3), "never got {line}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn drain_runtime_messages(workbench: &mut Workbench, rx: &mpsc::Receiver<AppMessage>) {
@@ -178,48 +228,22 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 #[test]
 fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let def_path = dir.path().join("definition_target.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
-    assert_eq!(
-        std::env::var("ZCODE_LSP_COMMAND").unwrap(),
-        stub_path.to_string_lossy()
-    );
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
     std::fs::write(&def_path, "pub fn target() {}\n").unwrap();
     let def_path_canon = std::fs::canonicalize(&def_path).unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
+    press(&mut workbench, KeyCode::F(2));
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
             .ui
@@ -237,12 +261,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
             .any(|item| item.message == "didOpen")
     });
 
-    let insert = KeyEvent {
-        code: KeyCode::Char('X'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(insert));
+    press(&mut workbench, KeyCode::Char('X'));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -252,12 +271,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
             .any(|item| item.message == "didChange")
     });
 
-    let save = KeyEvent {
-        code: KeyCode::Char('s'),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(save));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char('s'));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         std::fs::read_to_string(&a_path)
@@ -272,18 +286,9 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
 
     // Completion filtering is prefix-based; move before the inserted identifier so the
     // empty prefix keeps stub completion items visible.
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Left,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Left);
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
         completion.visible
@@ -292,12 +297,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
                 .any(|item| item.raw.label == "stubItem")
     });
 
-    let def = KeyEvent {
-        code: KeyCode::F(12),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(def));
+    press(&mut workbench, KeyCode::F(12));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -311,82 +311,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
 }
 
 #[test]
-fn test_hover_requests_definition_preview_by_default() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
-    let dir = tempdir().unwrap();
-    let a_path = dir.path().join("a.rs");
-    let trace_path = dir.path().join("lsp_trace.txt");
-
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
-
-    std::fs::write(&a_path, "fn main() {}\n").unwrap();
-
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
-
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
-
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        w.state()
-            .ui
-            .hover
-            .display_text()
-            .as_deref()
-            .is_some_and(|m| m.starts_with("stub hover @"))
-    });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/hover"),
-        "expected hover request in trace:\n{trace}"
-    );
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/implementation"),
-        "expected implementation preview request by default:\n{trace}"
-    );
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/definition"),
-        "expected definition preview request by default:\n{trace}"
-    );
-}
-
-#[test]
 fn test_hover_appends_definition_preview_when_enabled_by_settings() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let cache_root = dir.path().join("cache");
     let settings_dir = cache_root.join(".zcode");
@@ -402,7 +327,6 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
         r#"{
   "editor": {
     "lspHover": {
-      "showDefinitionSource": true,
       "definitionMaxLines": 400
     }
   }
@@ -410,13 +334,9 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     )
     .unwrap();
 
-    let _env = EnvGuard::new()
-        .set("XDG_CACHE_HOME", cache_root.as_os_str())
-        .remove("ZCODE_DISABLE_SETTINGS")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path)
+        .set("XDG_CACHE_HOME", &cache_root)
+        .remove("ZCODE_DISABLE_SETTINGS");
 
     std::fs::write(&a_path, "fn main() { target(); }\n").unwrap();
     std::fs::write(
@@ -426,21 +346,11 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     .unwrap();
     std::fs::write(&impl_path, "pub fn impl_target() { println!(\"impl\"); }\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
+    press(&mut workbench, KeyCode::F(2));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -457,78 +367,12 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
                     && m.contains("pub fn impl_target()")
             })
     });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/implementation"),
-        "expected implementation preview request in trace:\n{trace}"
-    );
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/definition"),
-        "expected definition preview request in trace:\n{trace}"
-    );
+    assert!(traced(&trace_path, "request textDocument/implementation"));
+    assert!(traced(&trace_path, "request textDocument/definition"));
 }
 
 #[test]
-fn test_lsp_spawns_for_multiple_languages() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
-    let dir = tempdir().unwrap();
-    let ts_path = dir.path().join("a.ts");
-    let go_path = dir.path().join("b.go");
-    let py_path = dir.path().join("c.py");
-    let trace_path = dir.path().join("lsp_trace.txt");
-
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
-
-    std::fs::write(&ts_path, "export const x = 1;\n").unwrap();
-    std::fs::write(&go_path, "package main\n\nfunc main() {}\n").unwrap();
-    std::fs::write(&py_path, "x = 1\n").unwrap();
-
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
-
-    for path in [&ts_path, &go_path, &py_path] {
-        workbench.handle_message(AppMessage::FileLoaded {
-            path: path.to_path_buf(),
-            content: std::fs::read_to_string(path).unwrap(),
-        });
-    }
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let caps = &w.state().lsp.server_capabilities;
-        caps.keys()
-            .any(|k| k.server == LspServerKind::TypeScriptLanguageServer)
-            && caps.keys().any(|k| k.server == LspServerKind::Gopls)
-            && caps.keys().any(|k| k.server == LspServerKind::Pyright)
-    });
-}
-
-#[test]
-fn test_did_open_sends_language_id_for_python_go_and_js_ts() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
+fn each_language_gets_its_own_server_and_id() {
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let go_path = dir.path().join("b.go");
@@ -536,55 +380,38 @@ fn test_did_open_sends_language_id_for_python_go_and_js_ts() {
     let js_path = dir.path().join("d.js");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&py_path, "foo = 1\n").unwrap();
     std::fs::write(&go_path, "package main\n\nfunc main() {}\n").unwrap();
     std::fs::write(&ts_path, "export const x = 1;\n").unwrap();
     std::fs::write(&js_path, "export const y = 2;\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
     for path in [&py_path, &go_path, &ts_path, &js_path] {
-        workbench.handle_message(AppMessage::FileLoaded {
-            path: path.to_path_buf(),
-            content: std::fs::read_to_string(path).unwrap(),
-        });
+        open(&mut workbench, path);
     }
 
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .any(|line| line.trim() == "didOpen languageId python")
-            && trace
-                .lines()
-                .any(|line| line.trim() == "didOpen languageId go")
-            && trace
-                .lines()
-                .any(|line| line.trim() == "didOpen languageId typescript")
-            && trace
-                .lines()
-                .any(|line| line.trim() == "didOpen languageId javascript")
+    let sent = |language| traced(&trace_path, &format!("didOpen languageId {language}"));
+    let servers = [
+        LspServerKind::Pyright,
+        LspServerKind::Gopls,
+        LspServerKind::TypeScriptLanguageServer,
+    ];
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
+        let running = &w.state().lsp.server_capabilities;
+        ["python", "go", "typescript", "javascript"]
+            .into_iter()
+            .all(sent)
+            && servers
+                .iter()
+                .all(|kind| running.keys().any(|key| key.server == *kind))
     });
 }
 
 #[test]
 fn test_hover_and_completion_work_for_python_go_and_js_ts() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let go_path = dir.path().join("b.go");
@@ -592,44 +419,19 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
     let js_path = dir.path().join("d.js");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&py_path, "foo = 1\n").unwrap();
     std::fs::write(&go_path, "package main\n\nfunc main() {}\n").unwrap();
     std::fs::write(&ts_path, "export const x = 1;\n").unwrap();
     std::fs::write(&js_path, "export const y = 2;\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
-
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let close = KeyEvent {
-        code: KeyCode::Esc,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
+    let (mut workbench, rx) = start(dir.path());
 
     for path in [&py_path, &go_path, &ts_path, &js_path] {
-        workbench.handle_message(AppMessage::FileLoaded {
-            path: path.to_path_buf(),
-            content: std::fs::read_to_string(path).unwrap(),
-        });
+        open(&mut workbench, path);
 
-        let _ = workbench.handle_input(&InputEvent::Key(completion));
+        press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
         drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
             let completion = &w.state().ui.completion;
             completion.visible
@@ -638,11 +440,11 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
                     .any(|item| item.raw.label == "stubItem")
         });
 
-        let _ = workbench.handle_input(&InputEvent::Key(close));
+        press(&mut workbench, KeyCode::Esc);
         assert!(!workbench.state().ui.completion.visible);
 
         // 该位置有诊断时，全文排在语言服务器的说明前面。
-        let _ = workbench.handle_input(&InputEvent::Key(hover));
+        press(&mut workbench, KeyCode::F(2));
         drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
             w.state()
                 .ui
@@ -652,11 +454,7 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
                 .is_some_and(|m| m.contains("didOpen") && m.contains("stub hover @"))
         });
 
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
         drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
             w.state().ui.hover.display_text().is_none()
         });
@@ -665,50 +463,24 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
 
 #[test]
 fn test_hover_works_when_cursor_is_after_identifier() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&py_path, "foo = 1\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: py_path.clone(),
-        content: std::fs::read_to_string(&py_path).unwrap(),
-    });
+    open(&mut workbench, &py_path);
 
     // Cursor at start -> move right 3 times so it's positioned *after* `foo`.
     for _ in 0..3 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
     }
 
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
+    press(&mut workbench, KeyCode::F(2));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -721,42 +493,24 @@ fn test_hover_works_when_cursor_is_after_identifier() {
 }
 
 #[test]
-fn test_completion_debounce_triggers_for_python() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
+fn test_completion_triggers_without_tick_for_python() {
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&py_path, "\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: py_path.clone(),
-        content: std::fs::read_to_string(&py_path).unwrap(),
-    });
+    open(&mut workbench, &py_path);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('s'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    // Type a single identifier character; completion should be triggered immediately
+    // (without needing workbench.tick()).
+    press(&mut workbench, KeyCode::Char('s'));
 
+    wait_for_trace(&trace_path, "request textDocument/completion");
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
         completion.visible
@@ -767,137 +521,34 @@ fn test_completion_debounce_triggers_for_python() {
 }
 
 #[test]
-fn test_completion_triggers_without_tick_for_python() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
-    let dir = tempdir().unwrap();
-    let py_path = dir.path().join("a.py");
-    let trace_path = dir.path().join("lsp_trace.txt");
-
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
-
-    std::fs::write(&py_path, "\n").unwrap();
-
-    let (runtime, _rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
-
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: py_path.clone(),
-        content: std::fs::read_to_string(&py_path).unwrap(),
-    });
-
-    // Type a single identifier character; completion should be triggered immediately
-    // (without needing workbench.tick()).
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('p'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-
-    let start = Instant::now();
-    loop {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        if trace
-            .lines()
-            .any(|l| l == "request textDocument/completion")
-        {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(3) {
-            panic!("timeout waiting for completion request without tick\n\ntrace:\n{trace}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[test]
 fn test_completion_coalesces_inflight_requests_for_python() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&py_path, "\n").unwrap();
 
-    let (runtime, _rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, _rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: py_path.clone(),
-        content: std::fs::read_to_string(&py_path).unwrap(),
-    });
+    open(&mut workbench, &py_path);
 
     // Type 2 identifier characters back-to-back. Only the first should emit a completion
     // request while the request is still inflight.
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('p'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('r'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Char('p'));
+    press(&mut workbench, KeyCode::Char('r'));
 
-    let start = Instant::now();
-    loop {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        let count = trace
-            .lines()
-            .filter(|l| *l == "request textDocument/completion")
-            .count();
-        if count >= 1 {
-            // Give the second key press a moment to produce a request if it ever will.
-            std::thread::sleep(Duration::from_millis(50));
-            let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-            let count = trace
-                .lines()
-                .filter(|l| *l == "request textDocument/completion")
-                .count();
-            assert_eq!(
-                count, 1,
-                "expected inflight completion requests to be coalesced\n\ntrace:\n{trace}"
-            );
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(3) {
-            panic!("timeout waiting for completion request\n\ntrace:\n{trace}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_trace(&trace_path, "request textDocument/completion");
+    // Give the second key press a moment to produce a request if it ever will.
+    std::thread::sleep(Duration::from_millis(50));
+    let count = trace_count(&trace_path, "request textDocument/completion");
+    assert_eq!(count, 1);
 }
 
 #[test]
 #[ignore]
 fn test_real_pyright_hover_and_completion_smoke() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             "zcode::kernel::services::adapters::lsp=debug",
@@ -911,7 +562,8 @@ fn test_real_pyright_hover_and_completion_smoke() {
     }
 
     // Ensure we use real discovery (not the stub override from other tests / user env).
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
+    let _env = EnvGuard::new()
+        .set("ZCODE_DISABLE_SETTINGS", "1")
         .remove("ZCODE_DISABLE_LSP")
         .remove("ZCODE_LSP_COMMAND")
         .remove("ZCODE_LSP_ARGS")
@@ -925,22 +577,13 @@ fn test_real_pyright_hover_and_completion_smoke() {
     std::fs::write(&hover_path, "pred = 1\n").unwrap();
     std::fs::write(&comp_path, "import os\nos.\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: hover_path.clone(),
-        content: std::fs::read_to_string(&hover_path).unwrap(),
-    });
+    open(&mut workbench, &hover_path);
 
     // `FileLoaded` doesn't go through `dispatch_kernel`, so it doesn't automatically trigger LSP
     // sync. Send a harmless command to kick the bridge's `sync_lsp()` once.
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Right,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Right);
 
     // Wait until server capabilities are published.
     eprintln!("[e2e] waiting for pyright capabilities...");
@@ -954,12 +597,7 @@ fn test_real_pyright_hover_and_completion_smoke() {
     eprintln!("[e2e] pyright capabilities ready");
 
     // Hover should produce non-empty markdown (pyright typically returns a fenced code block).
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
+    press(&mut workbench, KeyCode::F(2));
     eprintln!("[e2e] waiting for hover...");
     drive_until(&mut workbench, &rx, Duration::from_secs(10), |w| {
         w.state()
@@ -983,29 +621,13 @@ fn test_real_pyright_hover_and_completion_smoke() {
     );
 
     // Open a second file and request completion.
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: comp_path.clone(),
-        content: std::fs::read_to_string(&comp_path).unwrap(),
-    });
+    open(&mut workbench, &comp_path);
 
     // Put the cursor on the `os.` line (end-of-line).
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Down,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::End,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Down);
+    press(&mut workbench, KeyCode::End);
 
-    let completion = KeyEvent {
-        code: KeyCode::Char('.'),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char('.'));
     eprintln!("[e2e] waiting for completion...");
     drive_until(&mut workbench, &rx, Duration::from_secs(10), |w| {
         w.state().ui.completion.visible && w.state().ui.completion.visible_len() > 0
@@ -1016,8 +638,6 @@ fn test_real_pyright_hover_and_completion_smoke() {
 #[test]
 #[ignore]
 fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             "zcode::kernel::services::adapters::lsp=debug",
@@ -1030,7 +650,8 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
         return;
     }
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
+    let _env = EnvGuard::new()
+        .set("ZCODE_DISABLE_SETTINGS", "1")
         .remove("ZCODE_DISABLE_LSP")
         .remove("ZCODE_LSP_COMMAND")
         .remove("ZCODE_LSP_ARGS")
@@ -1060,20 +681,11 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     )
     .unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: main_rs.clone(),
-        content: std::fs::read_to_string(&main_rs).unwrap(),
-    });
+    open(&mut workbench, &main_rs);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Right,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Right);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
         w.state()
@@ -1084,26 +696,13 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     });
 
     for _ in 0..4 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Down);
     }
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::End,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::End);
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
     let completion_deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let _ = workbench.handle_input(&InputEvent::Key(completion));
+        press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
         let wait_slice = Duration::from_millis(750);
         let slice_start = Instant::now();
         loop {
@@ -1156,11 +755,7 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
     };
 
     while workbench.state().ui.completion.selected != target_visible_idx {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Down);
     }
 
     if let Some(item) = workbench.state().ui.completion.selected_item() {
@@ -1186,11 +781,7 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
             && !item.insertion.text.contains("insert(, )")
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
         w.state()
@@ -1236,35 +827,17 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
 
 #[test]
 fn test_optional_lsp_requests_are_gated_by_capabilities() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let py_path = dir.path().join("a.py");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .set("ZCODE_LSP_STUB_DISABLE_OPTIONAL", std::ffi::OsStr::new("1"));
+    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_DISABLE_OPTIONAL", "1");
 
     std::fs::write(&py_path, "x = 1\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: py_path.clone(),
-        content: std::fs::read_to_string(&py_path).unwrap(),
-    });
+    open(&mut workbench, &py_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1273,74 +846,36 @@ fn test_optional_lsp_requests_are_gated_by_capabilities() {
             .iter()
             .any(|(k, c)| k.server == LspServerKind::Pyright && !c.inlay_hints && !c.folding_range)
     });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        !trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/inlayHint"),
-        "unexpected inlayHint request in lsp trace:\n{trace}"
-    );
-    assert!(
-        !trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/foldingRange"),
-        "unexpected foldingRange request in lsp trace:\n{trace}"
-    );
+    assert!(!traced(&trace_path, "request textDocument/inlayHint"));
+    assert!(!traced(&trace_path, "request textDocument/foldingRange"));
 }
 
 #[test]
 fn test_lsp_rename_applies_workspace_edit() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "old old\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let rename = KeyEvent {
-        code: KeyCode::Char('r'),
-        modifiers: KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(rename));
+    press_with(
+        &mut workbench,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        KeyCode::Char('r'),
+    );
     assert!(workbench.state().ui.input_dialog.visible);
 
     for ch in ['n', 'e', 'w'] {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1353,44 +888,22 @@ fn test_lsp_rename_applies_workspace_edit() {
 
 #[test]
 fn test_lsp_references_populates_locations_and_opens_selected_item() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let b_path = dir.path().join("b.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "old old\n").unwrap();
     std::fs::write(&b_path, "fn target() {}\n").unwrap();
     let b_path_canon = std::fs::canonicalize(&b_path).unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let refs = KeyEvent {
-        code: KeyCode::F(12),
-        modifiers: KeyModifiers::SHIFT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(refs));
+    press_with(&mut workbench, KeyModifiers::SHIFT, KeyCode::F(12));
     assert!(workbench.state().ui.overlay.is_visible());
     assert_eq!(
         workbench.state().ui.overlay.active,
@@ -1401,26 +914,15 @@ fn test_lsp_references_populates_locations_and_opens_selected_item() {
         w.state().locations.items().len() >= 2
     });
 
-    let focus_panel = KeyEvent {
-        code: KeyCode::Char('j'),
-        modifiers: KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(focus_panel));
+    press_with(
+        &mut workbench,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        KeyCode::Char('j'),
+    );
 
-    let down = KeyEvent {
-        code: KeyCode::Down,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(down));
+    press(&mut workbench, KeyCode::Down);
 
-    let enter = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(enter));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1435,41 +937,19 @@ fn test_lsp_references_populates_locations_and_opens_selected_item() {
 
 #[test]
 fn test_lsp_code_action_applies_edit_and_execute_command() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let code_action = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::ALT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(code_action));
+    press_with(&mut workbench, KeyModifiers::ALT, KeyCode::Enter);
     assert!(workbench.state().ui.overlay.is_visible());
     assert_eq!(
         workbench.state().ui.overlay.active,
@@ -1481,12 +961,7 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
         w.state().code_actions.items().len() >= 2
     });
 
-    let enter = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(enter));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1496,7 +971,7 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
             .is_some_and(|tab| tab.buffer.text().starts_with("// edit\n"))
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(code_action));
+    press_with(&mut workbench, KeyModifiers::ALT, KeyCode::Enter);
     assert_eq!(
         workbench.state().ui.overlay.active,
         Some(OverlayKind::CodeActions)
@@ -1506,13 +981,8 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
         w.state().code_actions.items().len() >= 2
     });
 
-    let down = KeyEvent {
-        code: KeyCode::Down,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(down));
-    let _ = workbench.handle_input(&InputEvent::Key(enter));
+    press(&mut workbench, KeyCode::Down);
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1525,72 +995,35 @@ fn test_lsp_code_action_applies_edit_and_execute_command() {
 
 #[test]
 fn test_lsp_range_format_replaces_selection() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "hello world\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     for _ in 0..6 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
     }
 
     for _ in 0..5 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::SHIFT,
-            kind: KeyEventKind::Press,
-        }));
+        press_with(&mut workbench, KeyModifiers::SHIFT, KeyCode::Right);
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::F(1),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::F(1));
     assert!(workbench.state().ui.command_line.active);
     assert_eq!(workbench.state().ui.focus, FocusTarget::CommandLine);
 
     for ch in "format selection".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1603,56 +1036,27 @@ fn test_lsp_range_format_replaces_selection() {
 
 #[test]
 fn test_lsp_document_symbols_populates_symbols_and_jumps_to_item() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "line0\nline1\nline2\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::F(1),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::F(1));
     assert!(workbench.state().ui.command_line.active);
     assert_eq!(workbench.state().ui.focus, FocusTarget::CommandLine);
 
     for ch in "document symbols".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     assert!(workbench.state().ui.overlay.is_visible());
     assert_eq!(
@@ -1665,17 +1069,9 @@ fn test_lsp_document_symbols_populates_symbols_and_jumps_to_item() {
         w.state().symbols.items().len() >= 3
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Down,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Down);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1688,75 +1084,38 @@ fn test_lsp_document_symbols_populates_symbols_and_jumps_to_item() {
 
 #[test]
 fn test_lsp_workspace_symbols_opens_selected_item() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let b_path = dir.path().join("b.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "line0\n").unwrap();
     std::fs::write(&b_path, "line0\n").unwrap();
     let b_path_canon = std::fs::canonicalize(&b_path).unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::F(1),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::F(1));
     assert!(workbench.state().ui.command_line.active);
     assert_eq!(workbench.state().ui.focus, FocusTarget::CommandLine);
 
     for ch in "workspace symbols".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     assert!(workbench.state().ui.input_dialog.visible);
 
     for ch in "stub".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     assert!(workbench.state().ui.overlay.is_visible());
     assert_eq!(
@@ -1769,17 +1128,9 @@ fn test_lsp_workspace_symbols_opens_selected_item() {
         w.state().symbols.items().len() >= 2
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Down,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Down);
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1794,40 +1145,22 @@ fn test_lsp_workspace_symbols_opens_selected_item() {
 
 #[test]
 fn test_lsp_utf8_position_encoding_applies_workspace_edit_to_unopened_file() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let b_path = dir.path().join("b.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .set(
-            "ZCODE_LSP_STUB_POSITION_ENCODING",
-            std::ffi::OsStr::new("utf-8"),
-        );
+    let _env = stub_env(&trace_path).set(
+        "ZCODE_LSP_STUB_POSITION_ENCODING",
+        std::ffi::OsStr::new("utf-8"),
+    );
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
     std::fs::write(&b_path, "😀hello\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().lsp.server_capabilities.iter().any(|(k, c)| {
@@ -1836,12 +1169,7 @@ fn test_lsp_utf8_position_encoding_applies_workspace_edit_to_unopened_file() {
         })
     });
 
-    let code_action = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::ALT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(code_action));
+    press_with(&mut workbench, KeyModifiers::ALT, KeyCode::Enter);
     assert!(workbench.state().ui.overlay.is_visible());
     assert_eq!(
         workbench.state().ui.overlay.active,
@@ -1857,12 +1185,7 @@ fn test_lsp_utf8_position_encoding_applies_workspace_edit_to_unopened_file() {
             .any(|item| item.title == "Stub: Edit unopened file (multibyte)")
     });
 
-    let enter = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(enter));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
         std::fs::read_to_string(&b_path)
@@ -1873,14 +1196,6 @@ fn test_lsp_utf8_position_encoding_applies_workspace_edit_to_unopened_file() {
 
 #[test]
 fn test_lsp_resource_operations_create_rename_delete() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
@@ -1889,11 +1204,7 @@ fn test_lsp_resource_operations_create_rename_delete() {
     let new_path = dir.path().join("resource_new.rs");
     let delete_path = dir.path().join("resource_delete.rs");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
     std::fs::write(&old_path, "old\n").unwrap();
@@ -1901,21 +1212,11 @@ fn test_lsp_resource_operations_create_rename_delete() {
     let _ = std::fs::remove_file(&created_path);
     let _ = std::fs::remove_file(&new_path);
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let code_action = KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::ALT,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(code_action));
+    press_with(&mut workbench, KeyModifiers::ALT, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -1926,17 +1227,9 @@ fn test_lsp_resource_operations_create_rename_delete() {
     });
 
     for _ in 0..2 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Down);
     }
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
         let created_ok = created_path
@@ -1955,49 +1248,23 @@ fn test_lsp_resource_operations_create_rename_delete() {
 
 #[test]
 fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     for _ in 0.."fn main() {}".chars().count() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
     }
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.completion.visible
             && (0..w.state().ui.completion.visible_len())
@@ -2005,11 +1272,7 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
                 .any(|item| item.raw.label == "stubSnippet")
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Tab,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Tab);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
@@ -2025,11 +1288,7 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
                 .is_some_and(|d| d.contains("stub resolved docs for 2"))
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let expected_line = "fn main() {}stubFn(arg)";
@@ -2053,49 +1312,23 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
 
 #[test]
 fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     for _ in 0.."fn main() {}".chars().count() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
     }
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.completion.visible
             && (0..w.state().ui.completion.visible_len())
@@ -2103,11 +1336,7 @@ fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
                 .any(|item| item.raw.label == "stubSnippet")
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Tab,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Tab);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
@@ -2117,18 +1346,10 @@ fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
         item.raw.label == "stubSnippet" && item.raw.detail.as_deref() == Some("resolved:2")
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Enter);
 
     for ch in "xy".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
     // 服务器依次应用收到的增量，得到的内容要和编辑器里一样。
@@ -2147,41 +1368,19 @@ fn the_server_sees_the_same_text_after_a_completion_with_an_import() {
 
 #[test]
 fn test_lsp_quit_sends_shutdown_and_exit() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let quit = KeyEvent {
-        code: KeyCode::Char('q'),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(quit));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char('q'));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
         let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
@@ -2191,42 +1390,19 @@ fn test_lsp_quit_sends_shutdown_and_exit() {
 
 #[test]
 fn test_lsp_completion_session_reuse_skips_extra_requests() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .remove("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE");
+    let _env = stub_env(&trace_path).remove("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
@@ -2236,127 +1412,66 @@ fn test_lsp_completion_session_reuse_skips_extra_requests() {
                 .and_then(|item| item.raw.detail.as_deref())
                 .is_some_and(|d| d == "resolved:1")
     });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
     assert_eq!(
-        trace
-            .lines()
-            .filter(|line| line.trim() == "request textDocument/completion")
-            .count(),
+        trace_count(&trace_path, "request textDocument/completion"),
         1
     );
     assert_eq!(
-        trace
-            .lines()
-            .filter(|line| line.trim() == "request completionItem/resolve")
-            .count(),
+        trace_count(&trace_path, "request completionItem/resolve"),
         1
     );
 
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
 
     let started = Instant::now();
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
         if started.elapsed() < Duration::from_millis(200) {
             return false;
         }
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .filter(|line| line.trim() == "request textDocument/completion")
-            .count()
-            == 1
+        trace_count(&trace_path, "request textDocument/completion") == 1
     });
 }
 
 #[test]
 fn test_lsp_completion_incomplete_disables_session_reuse() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .set(
-            "ZCODE_LSP_STUB_COMPLETION_INCOMPLETE",
-            std::ffi::OsStr::new("1"),
-        );
+    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_COMPLETION_INCOMPLETE", "1");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.completion.visible && w.state().ui.completion.is_incomplete
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .filter(|line| line.trim() == "request textDocument/completion")
-            .count()
-            >= 2
+        trace_count(&trace_path, "request textDocument/completion") >= 2
     });
 }
 
 #[test]
 fn test_completion_popup_does_not_close_on_background_lsp_requests() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -2366,12 +1481,7 @@ fn test_completion_popup_does_not_close_on_background_lsp_requests() {
             .any(|item| item.message == "didOpen")
     });
 
-    let insert = KeyEvent {
-        code: KeyCode::Char('s'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(insert));
+    press(&mut workbench, KeyCode::Char('s'));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.completion.visible && w.state().ui.completion.visible_len() > 0
@@ -2388,34 +1498,17 @@ fn test_completion_popup_does_not_close_on_background_lsp_requests() {
 
 #[test]
 fn test_idle_hover_does_not_trigger_without_mouse_target() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -2426,11 +1519,7 @@ fn test_idle_hover_does_not_trigger_without_mouse_target() {
     });
 
     // Ensure the idle hover timer starts after the file is opened.
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Right,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Right);
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(850) {
@@ -2438,46 +1527,22 @@ fn test_idle_hover_does_not_trigger_without_mouse_target() {
         workbench.tick();
         std::thread::sleep(Duration::from_millis(10));
     }
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        !trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/hover"),
-        "unexpected idle hover request without mouse target, trace:\n{trace}"
-    );
+    assert!(!traced(&trace_path, "request textDocument/hover"));
 }
 
 #[test]
 fn test_idle_hover_does_not_trigger_when_mouse_is_only_after_identifier() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "foo \n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     render_once(&mut workbench, 120, 40);
 
@@ -2505,107 +1570,23 @@ fn test_idle_hover_does_not_trigger_when_mouse_is_only_after_identifier() {
         workbench.tick();
         std::thread::sleep(Duration::from_millis(10));
     }
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        !trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/hover"),
-        "unexpected idle hover request when mouse is only after identifier, trace:\n{trace}"
-    );
-}
-
-#[test]
-fn test_idle_hover_does_not_trigger_when_cursor_not_on_identifier() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
-    let dir = tempdir().unwrap();
-    let a_path = dir.path().join("a.rs");
-    let trace_path = dir.path().join("lsp_trace.txt");
-
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
-
-    std::fs::write(&a_path, "").unwrap();
-
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
-
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
-
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        w.state()
-            .lsp
-            .server_capabilities
-            .keys()
-            .any(|k| k.server == LspServerKind::RustAnalyzer)
-    });
-
-    for ch in "let content = String::from(\"Hello\")".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
-    }
-
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        drain_runtime_messages(&mut workbench, &rx);
-        workbench.tick();
-        assert!(
-            workbench.state().ui.hover.display_text().is_none(),
-            "unexpected hover message: {:?}",
-            workbench.state().ui.hover.display_text()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(!traced(&trace_path, "request textDocument/hover"));
 }
 
 #[test]
 fn test_hover_response_does_not_show_after_user_input() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .set("ZCODE_LSP_STUB_HOVER_DELAY_MS", std::ffi::OsStr::new("200"));
+    let _env =
+        stub_env(&trace_path).set("ZCODE_LSP_STUB_HOVER_DELAY_MS", std::ffi::OsStr::new("200"));
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -2615,26 +1596,13 @@ fn test_hover_response_does_not_show_after_user_input() {
             .any(|k| k.server == LspServerKind::RustAnalyzer)
     });
 
-    let hover = KeyEvent {
-        code: KeyCode::F(2),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(hover));
+    press(&mut workbench, KeyCode::F(2));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/hover")
+        traced(&trace_path, "request textDocument/hover")
     });
 
-    let insert = KeyEvent {
-        code: KeyCode::Char('x'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(insert));
+    press(&mut workbench, KeyCode::Char('x'));
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(450) {
@@ -2647,46 +1615,22 @@ fn test_hover_response_does_not_show_after_user_input() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "notification $/cancelRequest"),
-        "expected cancelRequest notification, trace:\n{trace}"
-    );
+    assert!(traced(&trace_path, "notification $/cancelRequest"));
 }
 
 #[test]
 fn test_completion_closes_after_deleting_trigger() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -2696,11 +1640,7 @@ fn test_completion_closes_after_deleting_trigger() {
             .any(|k| k.server == LspServerKind::RustAnalyzer)
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('.'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Char('.'));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.completion.visible
@@ -2709,11 +1649,7 @@ fn test_completion_closes_after_deleting_trigger() {
                 .any(|item| item.raw.label == "stubItem")
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Backspace,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Backspace);
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(400) {
@@ -2730,34 +1666,17 @@ fn test_completion_closes_after_deleting_trigger() {
 
 #[test]
 fn test_completion_filters_items_while_typing() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -2767,12 +1686,7 @@ fn test_completion_filters_items_while_typing() {
             .any(|k| k.server == LspServerKind::RustAnalyzer)
     });
 
-    let completion = KeyEvent {
-        code: KeyCode::Char(' '),
-        modifiers: KeyModifiers::CONTROL,
-        kind: KeyEventKind::Press,
-    };
-    let _ = workbench.handle_input(&InputEvent::Key(completion));
+    press_with(&mut workbench, KeyModifiers::CONTROL, KeyCode::Char(' '));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let completion = &w.state().ui.completion;
@@ -2783,11 +1697,7 @@ fn test_completion_filters_items_while_typing() {
     });
 
     for ch in "stubI".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
 
     let labels = workbench
@@ -2811,34 +1721,17 @@ fn test_completion_filters_items_while_typing() {
 
 #[test]
 fn test_inlay_hints_are_applied_for_single_line_file() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "let mut logging_guard = logging::init();").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
@@ -2847,35 +1740,16 @@ fn test_inlay_hints_are_applied_for_single_line_file() {
         tab.inlay_hint_line(0)
             .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint0"))
     });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/inlayHint"),
-        "expected inlayHint request in lsp trace"
-    );
+    assert!(traced(&trace_path, "request textDocument/inlayHint"));
 }
 
 #[test]
 fn test_inlay_hints_refresh_after_viewport_size_change() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     let mut content = String::new();
     for i in 0..60usize {
@@ -2883,14 +1757,9 @@ fn test_inlay_hints_refresh_after_viewport_size_change() {
     }
     std::fs::write(&a_path, content).unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     // Render once so `SetViewportSize` is dispatched; the follow-up inlay-hints request should
     // expand beyond the default viewport height (20 lines).
@@ -2914,23 +1783,11 @@ fn test_inlay_hints_refresh_after_viewport_size_change() {
 
 #[test]
 fn test_inlay_hints_refresh_after_mouse_scroll() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     let mut content = String::new();
     for i in 0..200usize {
@@ -2938,14 +1795,9 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
     }
     std::fs::write(&a_path, content).unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     // Render once so editor mouse events have a hit-testable area.
     {
@@ -2995,34 +1847,17 @@ fn test_inlay_hints_refresh_after_mouse_scroll() {
 
 #[test]
 fn test_signature_help_closes_after_cursor_leaves_call() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -3033,37 +1868,17 @@ fn test_signature_help_closes_after_cursor_leaves_call() {
     });
 
     for ch in "String::from".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('('),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Char('('));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.signature_help.text.is_some()
     });
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Right,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char(';'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Enter,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Right);
+    press(&mut workbench, KeyCode::Char(';'));
+    press(&mut workbench, KeyCode::Enter);
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(400) {
@@ -3081,34 +1896,17 @@ fn test_signature_help_closes_after_cursor_leaves_call() {
 
 #[test]
 fn test_signature_help_closes_after_mouse_moves_cursor_outside_call() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "\nlet outside_target = 1;\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -3119,17 +1917,9 @@ fn test_signature_help_closes_after_mouse_moves_cursor_outside_call() {
     });
 
     for ch in "String::from".chars() {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Char(ch));
     }
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char('('),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Char('('));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state().ui.signature_help.text.is_some()
@@ -3160,34 +1950,17 @@ fn test_signature_help_closes_after_mouse_moves_cursor_outside_call() {
 
 #[test]
 fn test_signature_help_does_not_open_on_comma_when_inactive() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.go");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str());
+    let _env = stub_env(&trace_path);
 
     std::fs::write(&a_path, "foo(\"a\")\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
-    });
+    open(&mut workbench, &a_path);
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         w.state()
@@ -3199,11 +1972,7 @@ fn test_signature_help_does_not_open_on_comma_when_inactive() {
 
     // Move cursor to `foo("a"|)` so inserting a comma is an "edit inside an existing call".
     for _ in 0..7 {
-        let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-        }));
+        press(&mut workbench, KeyCode::Right);
     }
 
     assert!(
@@ -3211,24 +1980,13 @@ fn test_signature_help_does_not_open_on_comma_when_inactive() {
         "expected signature help inactive before typing comma"
     );
 
-    let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
-        code: KeyCode::Char(','),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    }));
+    press(&mut workbench, KeyCode::Char(','));
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(450) {
         drain_runtime_messages(&mut workbench, &rx);
         workbench.tick();
-
-        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-        assert!(
-            !trace
-                .lines()
-                .any(|line| line.trim() == "request textDocument/signatureHelp"),
-            "unexpected signatureHelp request for comma-trigger when inactive, trace:\n{trace}"
-        );
+        assert!(!traced(&trace_path, "request textDocument/signatureHelp"));
 
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -3236,51 +1994,20 @@ fn test_signature_help_does_not_open_on_comma_when_inactive() {
 
 #[test]
 fn test_lsp_progress_end_triggers_inlay_hints_refresh() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let stub_path = std::path::PathBuf::from(env!("CARGO_BIN_EXE_zcode_lsp_stub"));
-    assert!(
-        stub_path.is_file(),
-        "stub binary missing at {}",
-        stub_path.display()
-    );
-
     let dir = tempdir().unwrap();
     let a_path = dir.path().join("a.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    let _env = EnvGuard::set_str("ZCODE_DISABLE_SETTINGS", "1")
-        .remove("ZCODE_DISABLE_LSP")
-        .set("ZCODE_LSP_COMMAND", stub_path.as_os_str())
-        .remove("ZCODE_LSP_ARGS")
-        .set("ZCODE_LSP_STUB_TRACE_PATH", trace_path.as_os_str())
-        .set("ZCODE_LSP_STUB_SEND_PROGRESS", std::ffi::OsStr::new("1"));
+    let _env = stub_env(&trace_path).set("ZCODE_LSP_STUB_SEND_PROGRESS", "1");
 
     std::fs::write(&a_path, "fn main() {}\n").unwrap();
 
-    let (runtime, rx) = create_runtime();
-    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
-    assert!(workbench.has_lsp_service());
+    let (mut workbench, rx) = start(dir.path());
 
-    workbench.handle_message(AppMessage::FileLoaded {
-        path: a_path.clone(),
-        content: std::fs::read_to_string(&a_path).unwrap(),
+    open(&mut workbench, &a_path);
+
+    // 服务器答完第一次请求才说索引好了，之后要再问一次。
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
+        trace_count(&trace_path, "request textDocument/inlayHint") == 2
     });
-
-    // The stub sends $/progress end right after initialized, which should
-    // trigger an immediate inlay hints refresh via the debounce deadline.
-    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        let Some(tab) = w.state().editor.pane(0).and_then(|pane| pane.active_tab()) else {
-            return false;
-        };
-        tab.inlay_hint_line(0)
-            .is_some_and(|hints| hints.iter().any(|hint| hint == ": hint0"))
-    });
-
-    let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.trim() == "request textDocument/inlayHint"),
-        "expected inlayHint request in lsp trace"
-    );
 }

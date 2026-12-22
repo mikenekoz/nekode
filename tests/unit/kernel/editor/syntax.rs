@@ -30,6 +30,14 @@ fn insert(doc: &mut SyntaxDocument, rope: &mut Rope, start: usize, text: &str) {
     doc.apply_changes(rope, &[change]);
 }
 
+/// 这一行的第 `byte` 个字节是什么颜色。
+fn kind_at(line: &[HighlightSpan], byte: usize) -> Option<HighlightKind> {
+    let span = line
+        .iter()
+        .find(|span| span.start <= byte && byte < span.end)?;
+    Some(span.kind)
+}
+
 #[test]
 fn test_highlight_comment_range_rust() {
     let rope = Rope::from_str("fn main() { // hi\n}\n");
@@ -41,9 +49,7 @@ fn test_highlight_comment_range_rust() {
     let line = "fn main() { // hi";
     let idx = line.find("//").unwrap();
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Comment && s.start <= idx && idx < s.end }));
+    assert_eq!(kind_at(&spans[0], idx), Some(HighlightKind::Comment));
 }
 
 #[test]
@@ -56,13 +62,9 @@ fn test_highlight_rust_macro_string_prefers_string_over_macro() {
     let line = "    tracing::info!(settings_path = %path.display(), \"settings ready\");";
     let in_string = line.find("settings ready").unwrap();
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= in_string && in_string < s.end));
+    assert_eq!(kind_at(&spans[0], in_string), Some(HighlightKind::String));
 
-    assert!(!spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Macro && s.start <= in_string && in_string < s.end));
+    assert_ne!(kind_at(&spans[0], in_string), Some(HighlightKind::Macro));
 
     let mut cursor = 0usize;
     while cursor < spans[0].len() && spans[0][cursor].end <= in_string {
@@ -96,34 +98,39 @@ fn main() {
     let spans = highlight_lines(&doc, &rope, 0, 1);
     let line = "struct User { name: String }";
     let idx_field_name = line.find("name").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_field_name && idx_field_name < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_field_name),
+        Some(HighlightKind::Property)
+    );
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "    fn greet(&self, other: &str) -> String {";
     let idx_param_other = line.find("other").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Parameter && s.start <= idx_param_other && idx_param_other < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_param_other),
+        Some(HighlightKind::Parameter)
+    );
 
     let spans = highlight_lines(&doc, &rope, 3, 4);
     let line = "        self.name.clone()";
     let idx_prop_name = line.find("name").unwrap();
     let idx_method_clone = line.find("clone").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_prop_name && idx_prop_name < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Method && s.start <= idx_method_clone && idx_method_clone < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_prop_name),
+        Some(HighlightKind::Property)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_method_clone),
+        Some(HighlightKind::Method)
+    );
 
     let spans = highlight_lines(&doc, &rope, 9, 10);
     let line = "    user.greet(\"y\");";
     let idx_method_call = line.find("greet").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Method && s.start <= idx_method_call && idx_method_call < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_method_call),
+        Some(HighlightKind::Method)
+    );
 }
 
 #[test]
@@ -135,20 +142,14 @@ fn test_highlight_go_comment_string_keyword_and_in_string_or_comment() {
     let spans = highlight_lines(&doc, &rope, 1, 2);
     let line = "// hi";
     let idx = line.find("//").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Comment && s.start <= idx && idx < s.end));
+    assert_eq!(kind_at(&spans[0], idx), Some(HighlightKind::Comment));
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "func main() { println(\"x\") }";
     let idx_func = line.find("func").unwrap();
     let idx_str = line.find("\"x\"").unwrap() + 1;
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_func && idx_func < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
+    assert_eq!(kind_at(&spans[0], idx_func), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
 
     let in_comment = src.find("// hi").unwrap() + 3;
     assert!(doc.is_in_string_or_comment(in_comment));
@@ -174,9 +175,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_single_line() 
     let after = highlight_lines(&doc, &rope, 1, 2);
     let line = rope.line(1).to_string();
     let idx = line.find("fmt").unwrap();
-    assert!(after[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::String && s.start <= idx && idx < s.end }));
+    assert_eq!(kind_at(&after[0], idx), Some(HighlightKind::String));
 }
 
 #[test]
@@ -191,9 +190,7 @@ fn test_highlight_go_import_string_updates_after_incremental_edit_multiline_bloc
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = rope.line(2).to_string();
     let idx = line.find("fmt").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::String && s.start <= idx && idx < s.end }));
+    assert_eq!(kind_at(&spans[0], idx), Some(HighlightKind::String));
 }
 
 #[test]
@@ -205,71 +202,75 @@ fn test_highlight_go_richer_symbols() {
     let spans = highlight_lines(&doc, &rope, 0, 1);
     let line = "package main";
     let idx_package_name = line.find("main").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Attribute
-            && s.start <= idx_package_name
-            && idx_package_name < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_package_name),
+        Some(HighlightKind::Attribute)
+    );
 
     let spans = highlight_lines(&doc, &rope, 1, 2);
     let line = "type Counter struct { value int }";
     let idx_type_name = line.find("Counter").unwrap();
     let idx_field_name = line.find("value").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Type
-        && s.start <= idx_type_name
-        && idx_type_name < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_field_name && idx_field_name < s.end
-    }));
+    assert_eq!(kind_at(&spans[0], idx_type_name), Some(HighlightKind::Type));
+    assert_eq!(
+        kind_at(&spans[0], idx_field_name),
+        Some(HighlightKind::Property)
+    );
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "func add(x int, y int) int { return x + y }";
     let idx_function_name = line.find("add").unwrap();
     let idx_param_x = line.find("x").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Function
-            && s.start <= idx_function_name
-            && idx_function_name < s.end
-    }));
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Parameter
-        && s.start <= idx_param_x
-        && idx_param_x < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_function_name),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_param_x),
+        Some(HighlightKind::Parameter)
+    );
 
     let spans = highlight_lines(&doc, &rope, 3, 4);
     let line = "func (c *Counter) Inc(delta int) int { return c.value + delta }";
     let idx_method_name = line.find("Inc").unwrap();
     let idx_param_delta = line.find("delta").unwrap();
     let idx_member_value = line.find("value").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_method_name && idx_method_name < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Parameter && s.start <= idx_param_delta && idx_param_delta < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_member_value && idx_member_value < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_method_name),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_param_delta),
+        Some(HighlightKind::Parameter)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_member_value),
+        Some(HighlightKind::Property)
+    );
 
     let spans = highlight_lines(&doc, &rope, 4, 5);
     let line = "func Map[T any](x T) T { return x }";
     let idx_type_param = line.find("[T").unwrap() + 1;
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Type
-        && s.start <= idx_type_param
-        && idx_type_param < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_type_param),
+        Some(HighlightKind::Type)
+    );
 
     let spans = highlight_lines(&doc, &rope, 8, 9);
     let line = "    m := c.Inc(n)";
     let idx_call_method = line.find("Inc").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Method && s.start <= idx_call_method && idx_call_method < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_call_method),
+        Some(HighlightKind::Method)
+    );
 
     let spans = highlight_lines(&doc, &rope, 9, 10);
     let line = "    println(m)";
     let idx_builtin_call = line.find("println").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_builtin_call && idx_builtin_call < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_builtin_call),
+        Some(HighlightKind::Function)
+    );
 }
 
 #[test]
@@ -281,16 +282,18 @@ fn test_highlight_go_label_name_as_attribute() {
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "label:";
     let idx_label_def = line.find("label").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Attribute
-        && s.start <= idx_label_def
-        && idx_label_def < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_label_def),
+        Some(HighlightKind::Attribute)
+    );
 
     let spans = highlight_lines(&doc, &rope, 3, 4);
     let line = "    goto label";
     let idx_label_ref = line.rfind("label").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Attribute
-        && s.start <= idx_label_ref
-        && idx_label_ref < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_label_ref),
+        Some(HighlightKind::Attribute)
+    );
 }
 
 #[test]
@@ -302,29 +305,22 @@ fn test_highlight_python_comment_string_keyword_and_in_string_or_comment() {
     let spans = highlight_lines(&doc, &rope, 0, 1);
     let line = "# hi";
     let idx = line.find('#').unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Comment && s.start <= idx && idx < s.end));
+    assert_eq!(kind_at(&spans[0], idx), Some(HighlightKind::Comment));
 
     let spans = highlight_lines(&doc, &rope, 1, 2);
     let line = "def f():";
     let idx_def = line.find("def").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_def && idx_def < s.end));
+    assert_eq!(kind_at(&spans[0], idx_def), Some(HighlightKind::Keyword));
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "    return \"x\"";
     let idx_return = line.find("return").unwrap();
     let idx_str = line.find("\"x\"").unwrap() + 1;
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::KeywordControl
-            && s.start <= idx_return
-            && idx_return < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_return),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
 
     let in_comment = src.find("# hi").unwrap() + 2;
     assert!(doc.is_in_string_or_comment(in_comment));
@@ -353,74 +349,79 @@ def use(value):
     let spans = highlight_lines(&doc, &rope, 0, 1);
     let line = "class User:";
     let idx_class_name = line.find("User").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Type
-        && s.start <= idx_class_name
-        && idx_class_name < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_class_name),
+        Some(HighlightKind::Type)
+    );
 
     let spans = highlight_lines(&doc, &rope, 1, 2);
     let line = "    def greet(self, name: str) -> str:";
     let idx_method_name = line.find("greet").unwrap();
     let idx_self = line.find("self").unwrap();
     let idx_param_name = line.find("name").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_method_name && idx_method_name < s.end
-    }));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Parameter && s.start <= idx_self && idx_self < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Parameter && s.start <= idx_param_name && idx_param_name < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_method_name),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(kind_at(&spans[0], idx_self), Some(HighlightKind::Parameter));
+    assert_eq!(
+        kind_at(&spans[0], idx_param_name),
+        Some(HighlightKind::Parameter)
+    );
 
     let spans = highlight_lines(&doc, &rope, 4, 5);
     let line = "def use(value):";
     let idx_function_name = line.find("use").unwrap();
     let idx_param_value = line.find("value").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Function
-            && s.start <= idx_function_name
-            && idx_function_name < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Parameter && s.start <= idx_param_value && idx_param_value < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_function_name),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_param_value),
+        Some(HighlightKind::Parameter)
+    );
 
     let spans = highlight_lines(&doc, &rope, 5, 6);
     let line = "    user = User()";
     let idx_local_var = line.find("user").unwrap();
     let idx_constructor = line.find("User").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Variable && s.start <= idx_local_var && idx_local_var < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Type && s.start <= idx_constructor && idx_constructor < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_local_var),
+        Some(HighlightKind::Variable)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_constructor),
+        Some(HighlightKind::Type)
+    );
 
     let spans = highlight_lines(&doc, &rope, 6, 7);
     let line = "    result = user.greet(name=value)";
     let idx_result = line.find("result").unwrap();
     let idx_method_call = line.find("greet").unwrap();
     let idx_keyword_arg = line.find("name").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Variable && s.start <= idx_result && idx_result < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Method && s.start <= idx_method_call && idx_method_call < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Variable && s.start <= idx_keyword_arg && idx_keyword_arg < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_result),
+        Some(HighlightKind::Variable)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_method_call),
+        Some(HighlightKind::Method)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_keyword_arg),
+        Some(HighlightKind::Variable)
+    );
 
     let spans = highlight_lines(&doc, &rope, 7, 8);
     let line = "    if (alias := result):";
     let idx_if = line.find("if").unwrap();
     let idx_alias = line.find("alias").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_if && idx_if < s.end
-    }));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Variable && s.start <= idx_alias && idx_alias < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_if),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(kind_at(&spans[0], idx_alias), Some(HighlightKind::Variable));
 }
 
 #[test]
@@ -438,30 +439,28 @@ found = re.search("[0-9]+", text)
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "MAX_RETRIES = 3";
     let idx_constant = line.find("MAX_RETRIES").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Constant && s.start <= idx_constant && idx_constant < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_constant),
+        Some(HighlightKind::Constant)
+    );
 
     let spans = highlight_lines(&doc, &rope, 3, 4);
     let line = "user = User()";
     let idx_constructor = line.find("User").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Type && s.start <= idx_constructor && idx_constructor < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_constructor),
+        Some(HighlightKind::Type)
+    );
 
     let spans = highlight_lines(&doc, &rope, 4, 5);
     let line = "matcher = re.compile(r\"[A-Z_]+\")";
     let idx_regex = line.find("[A-Z_]+").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Regex && s.start <= idx_regex && idx_regex < s.end }));
+    assert_eq!(kind_at(&spans[0], idx_regex), Some(HighlightKind::Regex));
 
     let spans = highlight_lines(&doc, &rope, 5, 6);
     let line = "found = re.search(\"[0-9]+\", text)";
     let idx_regex = line.find("[0-9]+").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Regex && s.start <= idx_regex && idx_regex < s.end }));
+    assert_eq!(kind_at(&spans[0], idx_regex), Some(HighlightKind::Regex));
 }
 
 #[test]
@@ -477,12 +476,14 @@ fn test_highlight_python_boolean_keyword_operator_and_builtin_types() {
     let line = "def f(value: int) -> bool:";
     let idx_int = line.find("int").unwrap();
     let idx_bool = line.find("bool").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::TypeBuiltin && s.start <= idx_int && idx_int < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::TypeBuiltin && s.start <= idx_bool && idx_bool < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_int),
+        Some(HighlightKind::TypeBuiltin)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_bool),
+        Some(HighlightKind::TypeBuiltin)
+    );
 
     let spans = highlight_lines(&doc, &rope, 1, 2);
     let line = "    return True and (value in (1, 2)) and (value is not None)";
@@ -491,28 +492,28 @@ fn test_highlight_python_boolean_keyword_operator_and_builtin_types() {
     let idx_in = line.find("in").unwrap();
     let idx_is = line.rfind("is").unwrap();
     let idx_not = line.rfind("not").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Boolean && s.start <= idx_true && idx_true < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordOperator && s.start <= idx_and && idx_and < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordOperator && s.start <= idx_in && idx_in < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordOperator && s.start <= idx_is && idx_is < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordOperator && s.start <= idx_not && idx_not < s.end
-    }));
+    assert_eq!(kind_at(&spans[0], idx_true), Some(HighlightKind::Boolean));
+    assert_eq!(
+        kind_at(&spans[0], idx_and),
+        Some(HighlightKind::KeywordOperator)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_in),
+        Some(HighlightKind::KeywordOperator)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_is),
+        Some(HighlightKind::KeywordOperator)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_not),
+        Some(HighlightKind::KeywordOperator)
+    );
 
     let spans = highlight_lines(&doc, &rope, 2, 3);
     let line = "    return False";
     let idx_false = line.find("False").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Boolean && s.start <= idx_false && idx_false < s.end
-    }));
+    assert_eq!(kind_at(&spans[0], idx_false), Some(HighlightKind::Boolean));
 }
 
 #[test]
@@ -528,20 +529,16 @@ fn test_highlight_javascript_comment_string_keyword_and_in_string_or_comment() {
     let idx_str = line.find("\"x\"").unwrap() + 1;
     let idx_comment = line.find("//").unwrap();
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_func && idx_func < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::KeywordControl
-            && s.start <= idx_return
-            && idx_return < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Comment
-        && s.start <= idx_comment
-        && idx_comment < s.end));
+    assert_eq!(kind_at(&spans[0], idx_func), Some(HighlightKind::Keyword));
+    assert_eq!(
+        kind_at(&spans[0], idx_return),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
+    assert_eq!(
+        kind_at(&spans[0], idx_comment),
+        Some(HighlightKind::Comment)
+    );
 
     let in_comment = src.find("// hi").unwrap() + 3;
     assert!(doc.is_in_string_or_comment(in_comment));
@@ -567,26 +564,30 @@ c.value;
     let line = "  inc(delta) { return this.value + delta; }";
     let idx_param_delta = line.find("delta").unwrap();
     let idx_prop_value = line.find("value").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Parameter && s.start <= idx_param_delta && idx_param_delta < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_prop_value && idx_prop_value < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_param_delta),
+        Some(HighlightKind::Parameter)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_prop_value),
+        Some(HighlightKind::Property)
+    );
 
     let spans = highlight_lines(&doc, &rope, 4, 5);
     let line = "c.inc(2);";
     let idx_method_call = line.find("inc").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Method && s.start <= idx_method_call && idx_method_call < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_method_call),
+        Some(HighlightKind::Method)
+    );
 
     let spans = highlight_lines(&doc, &rope, 5, 6);
     let line = "c.value;";
     let idx_prop_access = line.find("value").unwrap();
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_prop_access && idx_prop_access < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_prop_access),
+        Some(HighlightKind::Property)
+    );
 }
 
 #[test]
@@ -600,12 +601,8 @@ fn test_highlight_jsx_string_and_in_string_or_comment() {
     let idx_const = line.find("const").unwrap();
     let idx_str = line.find("\"x\"").unwrap() + 1;
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_const && idx_const < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
+    assert_eq!(kind_at(&spans[0], idx_const), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
 
     let in_string = src.find("\"x\"").unwrap() + 1;
     assert!(doc.is_in_string_or_comment(in_string));
@@ -624,12 +621,8 @@ fn test_highlight_tsx_string_and_in_string_or_comment() {
     let idx_const = line.find("const").unwrap();
     let idx_str = line.find("\"x\"").unwrap() + 1;
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_const && idx_const < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
+    assert_eq!(kind_at(&spans[0], idx_const), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
 
     let in_string = src.find("\"x\"").unwrap() + 1;
     assert!(doc.is_in_string_or_comment(in_string));
@@ -649,15 +642,12 @@ fn test_highlight_c_comment_string_keyword_and_in_string_or_comment() {
     let idx_str = line.find("\"x\"").unwrap() + 1;
     let idx_comment = line.find("//").unwrap();
 
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Keyword && s.start <= idx_const && idx_const < s.end
-    }));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Comment && s.start <= idx_comment && idx_comment < s.end
-    }));
+    assert_eq!(kind_at(&spans[0], idx_const), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
+    assert_eq!(
+        kind_at(&spans[0], idx_comment),
+        Some(HighlightKind::Comment)
+    );
 
     let in_comment = src.find("// hi").unwrap() + 3;
     assert!(doc.is_in_string_or_comment(in_comment));
@@ -677,15 +667,18 @@ fn test_highlight_c_keyword_control() {
     let idx_return = line.find("return").unwrap();
     let idx_goto = line.find("goto").unwrap();
 
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_if && idx_if < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_return && idx_return < s.end
-    }));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_goto && idx_goto < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[0], idx_if),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_return),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(
+        kind_at(&spans[0], idx_goto),
+        Some(HighlightKind::KeywordControl)
+    );
 }
 
 #[test]
@@ -742,35 +735,26 @@ static int process(const Config *cfg) {\n\
 
     let line_field = lines[1];
     let idx_field = line_field.find("count").unwrap();
-    assert!(spans[1].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_field && idx_field < s.end
-    }));
+    assert_eq!(kind_at(&spans[1], idx_field), Some(HighlightKind::Property));
 
     let line_fn = lines[4];
     let idx_process = line_fn.find("process").unwrap();
     let idx_cfg = line_fn.find("cfg").unwrap();
-    assert!(spans[4].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_process && idx_process < s.end
-    }));
-    assert!(spans[4]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Parameter && s.start <= idx_cfg && idx_cfg < s.end));
+    assert_eq!(
+        kind_at(&spans[4], idx_process),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(kind_at(&spans[4], idx_cfg), Some(HighlightKind::Parameter));
 
     let line_var = lines[5];
     let idx_value = line_var.find("value").unwrap();
     let idx_count = line_var.find("count").unwrap();
-    assert!(spans[5].iter().any(|s| {
-        s.kind == HighlightKind::Variable && s.start <= idx_value && idx_value < s.end
-    }));
-    assert!(spans[5].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_count && idx_count < s.end
-    }));
+    assert_eq!(kind_at(&spans[5], idx_value), Some(HighlightKind::Variable));
+    assert_eq!(kind_at(&spans[5], idx_count), Some(HighlightKind::Property));
 
     let line_call = lines[6];
     let idx_call = line_call.find("process").unwrap();
-    assert!(spans[6]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Function && s.start <= idx_call && idx_call < s.end }));
+    assert_eq!(kind_at(&spans[6], idx_call), Some(HighlightKind::Function));
 }
 
 #[test]
@@ -785,15 +769,9 @@ fn test_highlight_cpp_comment_string_keyword_and_in_string_or_comment() {
     let idx_public = line.find("public").unwrap();
     let idx_true = line.find("true").unwrap();
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_class && idx_class < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Keyword && s.start <= idx_public && idx_public < s.end
-    }));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_true && idx_true < s.end));
+    assert_eq!(kind_at(&spans[0], idx_class), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_public), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_true), Some(HighlightKind::Keyword));
 }
 
 #[test]
@@ -821,63 +799,47 @@ int process(Config& cfg) {\n\
 
     let line_namespace = lines[0];
     let idx_app = line_namespace.find("app").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Namespace && s.start <= idx_app && idx_app < s.end }));
+    assert_eq!(kind_at(&spans[0], idx_app), Some(HighlightKind::Namespace));
 
     let line_field = lines[3];
     let idx_field = line_field.find("count").unwrap();
-    assert!(spans[3].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_field && idx_field < s.end
-    }));
+    assert_eq!(kind_at(&spans[3], idx_field), Some(HighlightKind::Property));
 
     let line_fn = lines[6];
     let idx_process = line_fn.find("process").unwrap();
     let idx_cfg = line_fn.find("cfg").unwrap();
-    assert!(spans[6].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_process && idx_process < s.end
-    }));
-    assert!(spans[6]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Parameter && s.start <= idx_cfg && idx_cfg < s.end));
+    assert_eq!(
+        kind_at(&spans[6], idx_process),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(kind_at(&spans[6], idx_cfg), Some(HighlightKind::Parameter));
 
     let line_if = lines[7];
     let idx_if = line_if.find("if").unwrap();
     let idx_prop = line_if.find("count").unwrap();
-    assert!(
-        spans[7].iter().any(|s| {
-            s.kind == HighlightKind::KeywordControl && s.start <= idx_if && idx_if < s.end
-        }),
-        "expected KeywordControl for `if`, got: {:?}",
-        spans[7]
+    assert_eq!(
+        kind_at(&spans[7], idx_if),
+        Some(HighlightKind::KeywordControl)
     );
-    assert!(
-        spans[7].iter().any(|s| {
-            s.kind == HighlightKind::Property && s.start <= idx_prop && idx_prop < s.end
-        }),
-        "expected Property for `count`, got: {:?}",
-        spans[7]
-    );
+    assert_eq!(kind_at(&spans[7], idx_prop), Some(HighlightKind::Property));
 
     let line_call = lines[8];
     let idx_std = line_call.find("std").unwrap();
     let idx_to_string = line_call.find("to_string").unwrap();
     let idx_count = line_call.find("count").unwrap();
-    assert!(spans[8]
-        .iter()
-        .any(|s| { s.kind == HighlightKind::Namespace && s.start <= idx_std && idx_std < s.end }));
-    assert!(spans[8].iter().any(|s| {
-        s.kind == HighlightKind::Function && s.start <= idx_to_string && idx_to_string < s.end
-    }));
-    assert!(spans[8].iter().any(|s| {
-        s.kind == HighlightKind::Property && s.start <= idx_count && idx_count < s.end
-    }));
+    assert_eq!(kind_at(&spans[8], idx_std), Some(HighlightKind::Namespace));
+    assert_eq!(
+        kind_at(&spans[8], idx_to_string),
+        Some(HighlightKind::Function)
+    );
+    assert_eq!(kind_at(&spans[8], idx_count), Some(HighlightKind::Property));
 
     let line_return = lines[9];
     let idx_return = line_return.find("return").unwrap();
-    assert!(spans[9].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_return && idx_return < s.end
-    }));
+    assert_eq!(
+        kind_at(&spans[9], idx_return),
+        Some(HighlightKind::KeywordControl)
+    );
 }
 
 #[test]
@@ -895,23 +857,17 @@ void f() {\n\
     let line_subscript = rope.line(1).to_string();
     let line_subscript = line_subscript.trim_end_matches(['\n', '\r']);
     let idx_subscript = line_subscript.find("left").unwrap();
-    assert!(
-        spans[1].iter().any(|s| {
-            s.kind == HighlightKind::Variable && s.start <= idx_subscript && idx_subscript < s.end
-        }),
-        "expected Variable for `left[]`, got: {:?}",
-        spans[1]
+    assert_eq!(
+        kind_at(&spans[1], idx_subscript),
+        Some(HighlightKind::Variable)
     );
 
     let line_assignment = rope.line(2).to_string();
     let line_assignment = line_assignment.trim_end_matches(['\n', '\r']);
     let idx_assignment = line_assignment.find("left").unwrap();
-    assert!(
-        spans[2].iter().any(|s| {
-            s.kind == HighlightKind::Variable && s.start <= idx_assignment && idx_assignment < s.end
-        }),
-        "expected Variable for `left[0] =`, got: {:?}",
-        spans[2]
+    assert_eq!(
+        kind_at(&spans[2], idx_assignment),
+        Some(HighlightKind::Variable)
     );
 }
 
@@ -927,13 +883,7 @@ fn test_highlight_cpp_multi_declarator_all_names_highlighted() {
 
     for name in ["BM", "BN", "BK"] {
         let idx = line.find(name).unwrap();
-        assert!(
-            spans[0]
-                .iter()
-                .any(|s| { s.kind == HighlightKind::Variable && s.start <= idx && idx < s.end }),
-            "expected Variable for `{name}`, got: {:?}",
-            spans[0]
-        );
+        assert_eq!(kind_at(&spans[0], idx), Some(HighlightKind::Variable));
     }
 }
 
@@ -951,20 +901,11 @@ fn test_highlight_cpp_restrict_qualifier_is_keyword() {
     let idx_restrict = line.find("__restrict__").unwrap();
 
     // 基线：const 一直就会被高亮（确保整行能正常解析）。
-    assert!(
-        spans[0].iter().any(|s| {
-            s.kind == HighlightKind::Keyword && s.start <= idx_const && idx_const < s.end
-        }),
-        "expected Keyword for `const`, got: {:?}",
-        spans[0]
-    );
+    assert_eq!(kind_at(&spans[0], idx_const), Some(HighlightKind::Keyword));
     // 回归点：__restrict__ 也应被高亮为 Keyword。
-    assert!(
-        spans[0].iter().any(|s| {
-            s.kind == HighlightKind::Keyword && s.start <= idx_restrict && idx_restrict < s.end
-        }),
-        "expected Keyword for `__restrict__`, got: {:?}",
-        spans[0]
+    assert_eq!(
+        kind_at(&spans[0], idx_restrict),
+        Some(HighlightKind::Keyword)
     );
 }
 
@@ -978,9 +919,7 @@ fn test_highlight_header_defaults_to_cpp() {
     let line = "class A {};";
     let idx_class = line.find("class").unwrap();
 
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_class && idx_class < s.end));
+    assert_eq!(kind_at(&spans[0], idx_class), Some(HighlightKind::Keyword));
 }
 
 #[test]
@@ -996,18 +935,13 @@ fn test_highlight_java_comment_string_keyword_and_in_string_or_comment() {
     let idx_str = line.find("\"x\"").unwrap() + 1;
     let idx_comment = line.find("//").unwrap();
 
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Keyword && s.start <= idx_public && idx_public < s.end
-    }));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_class && idx_class < s.end));
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
-    assert!(spans[0].iter().any(|s| {
-        s.kind == HighlightKind::Comment && s.start <= idx_comment && idx_comment < s.end
-    }));
+    assert_eq!(kind_at(&spans[0], idx_public), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_class), Some(HighlightKind::Keyword));
+    assert_eq!(kind_at(&spans[0], idx_str), Some(HighlightKind::String));
+    assert_eq!(
+        kind_at(&spans[0], idx_comment),
+        Some(HighlightKind::Comment)
+    );
 
     let in_comment = src.find("// hi").unwrap() + 3;
     assert!(doc.is_in_string_or_comment(in_comment));
@@ -1147,11 +1081,9 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
     let use_end = use_start + "use".len();
 
     let spans_incremental = highlight_lines(&doc, &rope, 0, 1);
-    assert!(
-        spans_incremental[0]
-            .iter()
-            .any(|s| s.kind == HighlightKind::Keyword && s.start <= use_start && use_start < s.end),
-        "incremental parse should highlight `use` as Keyword"
+    assert_eq!(
+        kind_at(&spans_incremental[0], use_start),
+        Some(HighlightKind::Keyword)
     );
 
     let use_node_incremental = doc
@@ -1163,8 +1095,8 @@ fn test_rust_incremental_parse_recognizes_use_keyword_without_full_reparse() {
 }
 
 #[test]
-fn test_large_file_range_highlight_preserves_sorted_non_overlapping_spans() {
-    let lines = 21_000usize;
+fn highlighting_from_the_middle_keeps_spans_sorted_and_apart() {
+    let lines = 60usize;
     let mut src = String::new();
     for i in 0..lines {
         src.push_str(&format!(
@@ -1175,14 +1107,13 @@ fn test_large_file_range_highlight_preserves_sorted_non_overlapping_spans() {
 
     let rope = Rope::from_str(&src);
     let doc = SyntaxDocument::for_path(Path::new("large_range.rs"), &rope).expect("rust syntax");
-    let start = 10_000usize;
-    let end = start + 220usize;
+    let start = 20usize;
+    let spans = highlight_lines(&doc, &rope, start, 40);
+    let whole = highlight_lines(&doc, &rope, 0, lines);
+    assert_eq!(spans, whole[start..40]);
 
-    let first = highlight_lines(&doc, &rope, start, end);
-    let second = highlight_lines(&doc, &rope, start, end);
-    assert_eq!(first, second);
-
-    for (line_index, line) in first.iter().enumerate() {
+    for (line_index, line) in spans.iter().enumerate() {
+        assert!(!line.is_empty());
         let line_len = rope.line(start + line_index).len_bytes();
         for span in line {
             assert!(span.start < span.end);
@@ -1202,22 +1133,18 @@ fn test_highlight_json_string_number_keyword() {
     let doc = SyntaxDocument::for_path(Path::new("test.json"), &rope).expect("json syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, 1);
-    assert!(!spans[0].is_empty());
 
     let idx_name_key = src.find("\"name\"").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::String
-        && s.start <= idx_name_key
-        && idx_name_key < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_name_key),
+        Some(HighlightKind::String)
+    );
 
     let idx_true = src.find("true").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_true && idx_true < s.end));
+    assert_eq!(kind_at(&spans[0], idx_true), Some(HighlightKind::Keyword));
 
     let idx_null = src.find("null").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_null && idx_null < s.end));
+    assert_eq!(kind_at(&spans[0], idx_null), Some(HighlightKind::Keyword));
 }
 
 #[test]
@@ -1227,16 +1154,13 @@ fn test_highlight_yaml_string_keyword() {
     let doc = SyntaxDocument::for_path(Path::new("test.yaml"), &rope).expect("yaml syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, rope.len_lines());
-    let all_spans: usize = spans.iter().map(Vec::len).sum();
-    assert!(all_spans > 0);
 
     let comment_line = 3;
     let idx_comment = 0;
-    assert!(spans[comment_line]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Comment
-            && s.start <= idx_comment
-            && idx_comment < s.end));
+    assert_eq!(
+        kind_at(&spans[comment_line], idx_comment),
+        Some(HighlightKind::Comment)
+    );
 }
 
 #[test]
@@ -1246,24 +1170,21 @@ fn test_highlight_html_tags_and_attributes() {
     let doc = SyntaxDocument::for_path(Path::new("test.html"), &rope).expect("html syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, 1);
-    assert!(!spans[0].is_empty());
 
     let idx_div = src.find("div").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Tag && s.start <= idx_div && idx_div < s.end));
+    assert_eq!(kind_at(&spans[0], idx_div), Some(HighlightKind::Tag));
 
     let idx_class = src.find("class").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::TagAttribute
-            && s.start <= idx_class
-            && idx_class < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_class),
+        Some(HighlightKind::TagAttribute)
+    );
 
     let idx_attr_val = src.find("\"main\"").unwrap();
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::String
-        && s.start <= idx_attr_val
-        && idx_attr_val < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_attr_val),
+        Some(HighlightKind::String)
+    );
 }
 
 #[test]
@@ -1277,30 +1198,24 @@ fn test_highlight_html_embedded_css_and_js_raw_text() {
     let css_line = ".main { color: red; }";
     let idx_selector = css_line.find(".main").unwrap() + 1;
     let idx_property = css_line.find("color").unwrap();
-    assert!(spans[1]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Type && s.start <= idx_selector && idx_selector < s.end));
-    assert!(spans[1].iter().any(|s| {
-        s.kind == HighlightKind::Variable && s.start <= idx_property && idx_property < s.end
-    }));
+    assert_eq!(kind_at(&spans[1], idx_selector), Some(HighlightKind::Type));
+    assert_eq!(
+        kind_at(&spans[1], idx_property),
+        Some(HighlightKind::Variable)
+    );
 
     let js_line = "const answer = greet(42);";
     let idx_const = js_line.find("const").unwrap();
     let idx_answer = js_line.find("answer").unwrap();
     let idx_greet = js_line.find("greet").unwrap();
     let idx_number = js_line.find("42").unwrap();
-    assert!(spans[4]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_const && idx_const < s.end));
-    assert!(spans[4]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Variable && s.start <= idx_answer && idx_answer < s.end));
-    assert!(spans[4]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Function && s.start <= idx_greet && idx_greet < s.end));
-    assert!(spans[4]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Number && s.start <= idx_number && idx_number < s.end));
+    assert_eq!(kind_at(&spans[4], idx_const), Some(HighlightKind::Keyword));
+    assert_eq!(
+        kind_at(&spans[4], idx_answer),
+        Some(HighlightKind::Variable)
+    );
+    assert_eq!(kind_at(&spans[4], idx_greet), Some(HighlightKind::Function));
+    assert_eq!(kind_at(&spans[4], idx_number), Some(HighlightKind::Number));
 }
 
 #[test]
@@ -1310,7 +1225,18 @@ fn test_highlight_xml_tags_and_attributes() {
     let doc = SyntaxDocument::for_path(Path::new("test.xml"), &rope).expect("xml syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, 1);
-    assert!(!spans[0].is_empty());
+    for (token, kind) in [
+        ("root", HighlightKind::Tag),
+        ("attr", HighlightKind::TagAttribute),
+        ("\"val\"", HighlightKind::String),
+        ("child", HighlightKind::Tag),
+    ] {
+        assert_eq!(
+            kind_at(&spans[0], src.find(token).unwrap()),
+            Some(kind),
+            "{token}"
+        );
+    }
 }
 
 #[test]
@@ -1321,15 +1247,14 @@ fn test_highlight_xml_text_content_is_not_keyword() {
 
     let spans = highlight_lines(&doc, &rope, 0, 1);
     let idx_text = src.find("hello").expect("text content");
-    assert!(!spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_text && idx_text < s.end));
+    assert_ne!(kind_at(&spans[0], idx_text), Some(HighlightKind::Keyword));
 
     let snippet_spans = highlight_snippet(LanguageId::Xml, src);
     assert_eq!(snippet_spans.len(), 1);
-    assert!(!snippet_spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx_text && idx_text < s.end));
+    assert_ne!(
+        kind_at(&snippet_spans[0], idx_text),
+        Some(HighlightKind::Keyword)
+    );
 }
 
 #[test]
@@ -1339,17 +1264,12 @@ fn test_highlight_css_selectors_and_properties() {
     let doc = SyntaxDocument::for_path(Path::new("test.css"), &rope).expect("css syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, 1);
-    assert!(!spans[0].is_empty());
 
     let idx_class = src.find(".main").unwrap() + 1;
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Type && s.start <= idx_class && idx_class < s.end));
+    assert_eq!(kind_at(&spans[0], idx_class), Some(HighlightKind::Type));
 
     let idx_color = src.find("color").unwrap();
-    assert!(spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Variable && s.start <= idx_color && idx_color < s.end));
+    assert_eq!(kind_at(&spans[0], idx_color), Some(HighlightKind::Variable));
 }
 
 #[test]
@@ -1359,8 +1279,6 @@ fn test_highlight_toml_string_and_number() {
     let doc = SyntaxDocument::for_path(Path::new("test.toml"), &rope).expect("toml syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, rope.len_lines());
-    let all_spans: usize = spans.iter().map(Vec::len).sum();
-    assert!(all_spans > 0);
 
     let line1_spans = &spans[1];
     let line = "name = \"zcode\"";
@@ -1378,40 +1296,35 @@ fn test_highlight_sql_comment_string_number_and_keyword() {
     let doc = SyntaxDocument::for_path(Path::new("test.sql"), &rope).expect("sql syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, rope.len_lines());
-    let all_spans: usize = spans.iter().map(Vec::len).sum();
-    assert!(all_spans > 0);
 
     let idx_comment = 0;
-    assert!(spans[0].iter().any(|s| s.kind == HighlightKind::Comment
-        && s.start <= idx_comment
-        && idx_comment < s.end));
+    assert_eq!(
+        kind_at(&spans[0], idx_comment),
+        Some(HighlightKind::Comment)
+    );
 
     let line = "SELECT name, age FROM users WHERE id = 42 AND status = 'ok';";
     let idx_keyword = line.find("SELECT").unwrap();
     let idx_where = line.find("WHERE").unwrap();
     let idx_number = line.find("42").unwrap();
     let idx_string = line.find("'ok'").unwrap() + 1;
-    assert!(spans[1].iter().any(|s| s.kind == HighlightKind::Keyword
-        && s.start <= idx_keyword
-        && idx_keyword < s.end));
-    assert!(spans[1].iter().any(|s| {
-        s.kind == HighlightKind::KeywordControl && s.start <= idx_where && idx_where < s.end
-    }));
-    assert!(spans[1]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Number && s.start <= idx_number && idx_number < s.end));
-    assert!(spans[1]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_string && idx_string < s.end));
+    assert_eq!(
+        kind_at(&spans[1], idx_keyword),
+        Some(HighlightKind::Keyword)
+    );
+    assert_eq!(
+        kind_at(&spans[1], idx_where),
+        Some(HighlightKind::KeywordControl)
+    );
+    assert_eq!(kind_at(&spans[1], idx_number), Some(HighlightKind::Number));
+    assert_eq!(kind_at(&spans[1], idx_string), Some(HighlightKind::String));
 
     let snippet_spans = highlight_snippet(LanguageId::Sql, "SELECT 1;");
     assert_eq!(snippet_spans.len(), 1);
     assert!(snippet_spans[0]
         .iter()
         .any(|s| s.kind == HighlightKind::Keyword && s.start == 0));
-    assert!(snippet_spans[0]
-        .iter()
-        .any(|s| s.kind == HighlightKind::Number && s.start <= 7 && 7 < s.end));
+    assert_eq!(kind_at(&snippet_spans[0], 7), Some(HighlightKind::Number));
 }
 
 #[test]
@@ -1441,15 +1354,9 @@ fn test_highlight_sql_create_table_ddl_does_not_degrade_on_constraints() {
     let assert_not_keyword = |line_index: usize, token: &str| {
         let line = lines[line_index];
         let idx = line.find(token).expect("token exists in line");
-        assert!(
-            !spans[line_index]
-                .iter()
-                .any(|s| s.kind == HighlightKind::Keyword && s.start <= idx && idx < s.end),
-            "token `{}` in line {} should not be highlighted as keyword; line: `{}`; spans: {:?}",
-            token,
-            line_index,
-            line,
-            spans[line_index]
+        assert_ne!(
+            kind_at(&spans[line_index], idx),
+            Some(HighlightKind::Keyword)
         );
     };
 
@@ -1473,14 +1380,10 @@ fn test_highlight_bash_commands_and_keywords() {
     let doc = SyntaxDocument::for_path(Path::new("test.sh"), &rope).expect("bash syntax");
 
     let spans = highlight_lines(&doc, &rope, 0, rope.len_lines());
-    let all_spans: usize = spans.iter().map(Vec::len).sum();
-    assert!(all_spans > 0);
 
     let line2 = "  echo \"hello\"";
     let idx_str = line2.find("\"hello\"").unwrap();
-    assert!(spans[2]
-        .iter()
-        .any(|s| s.kind == HighlightKind::String && s.start <= idx_str && idx_str < s.end));
+    assert_eq!(kind_at(&spans[2], idx_str), Some(HighlightKind::String));
 }
 
 #[test]

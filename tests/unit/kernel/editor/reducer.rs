@@ -117,104 +117,33 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
 }
 
 #[test]
-fn test_file_reloaded_same_request_id_is_idempotent() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
+fn only_a_newer_reload_is_applied() {
+    let mut editor = EditorState::new(EditorConfig::default());
     let path = PathBuf::from("test.txt");
-
     let _ = editor.dispatch_action(EditorAction::OpenFile {
         pane: 0,
         path: path.clone(),
         content: "base".to_string(),
     });
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "disk-v1".to_string(),
-        request: ReloadRequest {
-            pane: 0,
-            path: path.clone(),
-            cause: ReloadCause::ExternalSync,
-            request_id: 1,
-        },
-    });
-    assert!(changed);
-    assert!(effects.is_empty());
-
-    let after_first = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
-    let version_after_first = after_first.edit_version;
-    assert_eq!(after_first.buffer.text(), "disk-v1");
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "disk-v2-should-be-ignored".to_string(),
-        request: ReloadRequest {
-            pane: 0,
-            path,
-            cause: ReloadCause::ExternalSync,
-            request_id: 1,
-        },
-    });
-    assert!(!changed);
-    assert!(effects.is_empty());
-
-    let after_second = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
-    assert_eq!(after_second.buffer.text(), "disk-v1");
-    assert_eq!(after_second.edit_version, version_after_first);
-}
-
-#[test]
-fn test_file_reloaded_lower_request_id_is_ignored() {
-    let config = EditorConfig::default();
-    let mut editor = EditorState::new(config);
-    let path = PathBuf::from("test.txt");
-
-    let _ = editor.dispatch_action(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "base".to_string(),
-    });
-
-    let (changed, _) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "disk-newer".to_string(),
-        request: ReloadRequest {
-            pane: 0,
-            path: path.clone(),
-            cause: ReloadCause::ExternalSync,
-            request_id: 2,
-        },
-    });
-    assert!(changed);
-
-    let after_newer = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
-    let version_after_newer = after_newer.edit_version;
-    assert_eq!(after_newer.buffer.text(), "disk-newer");
-
-    let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
-        content: "disk-older-ignored".to_string(),
-        request: ReloadRequest {
-            pane: 0,
-            path,
-            cause: ReloadCause::ExternalSync,
-            request_id: 1,
-        },
-    });
-    assert!(!changed);
-    assert!(effects.is_empty());
-
-    let after_older = editor
-        .pane(0)
-        .and_then(|pane| pane.active_tab())
-        .expect("tab exists");
-    assert_eq!(after_older.buffer.text(), "disk-newer");
-    assert_eq!(after_older.edit_version, version_after_newer);
+    let mut reload = |request_id: u64, content: &str| {
+        let (changed, effects) = editor.dispatch_action(EditorAction::FileReloaded {
+            content: content.to_string(),
+            request: ReloadRequest {
+                pane: 0,
+                path: path.clone(),
+                cause: ReloadCause::ExternalSync,
+                request_id,
+            },
+        });
+        assert!(effects.is_empty());
+        let tab = editor.pane(0).and_then(|pane| pane.active_tab()).unwrap();
+        (changed, tab.buffer.text(), tab.edit_version)
+    };
+    let (changed, text, version) = reload(2, "newest");
+    assert_eq!((changed, text.as_str()), (true, "newest"));
+    for old in [2, 1] {
+        assert_eq!(reload(old, "late"), (false, "newest".to_string(), version));
+    }
 }
 
 #[test]

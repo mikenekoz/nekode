@@ -103,6 +103,9 @@ fn main() {
     let mut next_server_request_id: i32 = 1;
     // 最近打开的那个文件，跟着编辑器发来的增量更新。
     let mut document = Rope::new();
+    // 答完第一次行内提示的请求，才说索引好了。
+    let mut has_progress =
+        std::env::var("ZCODE_LSP_STUB_SEND_PROGRESS").is_ok_and(|value| value == "1");
 
     loop {
         let msg = match Message::read(&mut reader) {
@@ -114,6 +117,7 @@ fn main() {
         match msg {
             Message::Request(req) => {
                 trace.log(&format!("request {}", req.method));
+                let is_inlay_hint = req.method == lsp_types::request::InlayHintRequest::METHOD;
                 let (resp, new_root, extra_msgs) =
                     handle_request(req, workspace_root.as_ref(), &mut next_server_request_id);
                 if let Some(root) = new_root {
@@ -126,6 +130,18 @@ fn main() {
                 }
                 if send(&mut writer, Message::Response(resp)).is_err() {
                     break;
+                }
+                if is_inlay_hint && std::mem::take(&mut has_progress) {
+                    for value in [
+                        json!({"kind": "begin", "title": "Indexing"}),
+                        json!({"kind": "end"}),
+                    ] {
+                        let params = json!({"token": "rustAnalyzer/cachePriming", "value": value});
+                        let message = Notification::new("$/progress".to_string(), params);
+                        if send(&mut writer, Message::Notification(message)).is_err() {
+                            return;
+                        }
+                    }
                 }
             }
             Message::Notification(not) => {
@@ -199,45 +215,6 @@ fn main() {
 
                 if not.method == lsp_types::notification::Exit::METHOD {
                     break;
-                }
-
-                if not.method == lsp_types::notification::Initialized::METHOD
-                    && std::env::var("ZCODE_LSP_STUB_SEND_PROGRESS")
-                        .ok()
-                        .is_some_and(|v| v == "1")
-                {
-                    let token =
-                        lsp_types::NumberOrString::String("rustAnalyzer/cachePriming".into());
-                    let begin = lsp_types::ProgressParams {
-                        token: token.clone(),
-                        value: lsp_types::ProgressParamsValue::WorkDone(
-                            lsp_types::WorkDoneProgress::Begin(lsp_types::WorkDoneProgressBegin {
-                                title: "Indexing".into(),
-                                cancellable: None,
-                                message: None,
-                                percentage: Some(0),
-                            }),
-                        ),
-                    };
-                    let msg =
-                        Message::Notification(Notification::new("$/progress".to_string(), begin));
-                    if send(&mut writer, msg).is_err() {
-                        break;
-                    }
-
-                    let end = lsp_types::ProgressParams {
-                        token,
-                        value: lsp_types::ProgressParamsValue::WorkDone(
-                            lsp_types::WorkDoneProgress::End(lsp_types::WorkDoneProgressEnd {
-                                message: None,
-                            }),
-                        ),
-                    };
-                    let msg =
-                        Message::Notification(Notification::new("$/progress".to_string(), end));
-                    if send(&mut writer, msg).is_err() {
-                        break;
-                    }
                 }
             }
             Message::Response(_) => {}
