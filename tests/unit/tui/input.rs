@@ -1,6 +1,7 @@
 use super::*;
 use crate::core::event::{KeyModifiers, MouseButton};
 use crate::core::wakeup::wakeup_pipe;
+use std::os::unix::io::FromRawFd;
 
 fn scroll(kind: MouseEventKind, row: u16, modifiers: KeyModifiers) -> InputEvent {
     InputEvent::Mouse(MouseEvent {
@@ -60,4 +61,21 @@ fn waiting_reports_a_wakeup() {
 fn waiting_fails_when_the_wakeup_pipe_is_gone() {
     // 比进程能打开的数量还大，不会是有效的文件描述符。
     assert!(wait_for_input(Duration::from_millis(1), i32::MAX).is_err());
+}
+
+#[test]
+fn a_terminal_can_be_opened_again_by_its_name() {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: 两个整数用来收下新开的伪终端，其余参数可以为空。
+    let opened = unsafe {
+        use std::ptr::null_mut;
+        libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut())
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: 刚打开，没有别处在用。
+    let ends = [master, slave].map(|fd| unsafe { File::from_raw_fd(fd) });
+    let terminal = open_terminal_of(ends[1].as_raw_fd()).expect("a terminal");
+    assert!(terminal.is_terminal());
+    let null = File::open("/dev/null").unwrap();
+    assert!(open_terminal_of(null.as_raw_fd()).is_none());
 }

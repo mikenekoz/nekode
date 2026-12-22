@@ -2,8 +2,13 @@
 
 use super::crossterm::into_input_event;
 use crate::core::event::{InputEvent, MouseEvent, MouseEventKind};
-use std::io;
-use std::os::unix::io::RawFd;
+use std::ffi::{CStr, OsStr};
+use std::fs::File;
+use std::io::{self, IsTerminal};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::{AsRawFd, RawFd};
+use std::path::Path;
 use std::time::Duration;
 
 /// 等到有输入、被唤醒或超时为止；返回是不是被唤醒的。
@@ -33,13 +38,38 @@ pub fn wait_for_input(timeout: Duration, wakeup_fd: RawFd) -> io::Result<bool> {
     Ok(ready & libc::POLLIN != 0)
 }
 
-/// 标准输入接着管道时，写的一头关了不等于终端没了：按键是从 `/dev/tty` 读的。
-fn is_pipe(fd: RawFd) -> bool {
-    // SAFETY: `stat` 全零是有效的值，`fstat` 只往里写。
-    unsafe {
-        let mut stat: libc::stat = std::mem::zeroed();
-        libc::fstat(fd, &mut stat) == 0 && stat.st_mode & libc::S_IFMT == libc::S_IFIFO
+/// 标准输入不是终端时（`xargs nekode`、`nekode < 文件`），换成屏幕所在的终端，按键从那里读。
+pub fn read_keys_from_terminal() -> io::Result<()> {
+    if io::stdin().is_terminal() {
+        return Ok(());
     }
+    // macOS 上没法等 `/dev/tty` 的输入，先找终端自己的名字。
+    let screen = [libc::STDOUT_FILENO, libc::STDERR_FILENO];
+    let terminal = match screen.into_iter().find_map(open_terminal_of) {
+        Some(terminal) => terminal,
+        None => open_terminal(Path::new("/dev/tty"))?,
+    };
+    // SAFETY: 两个都是打开着的文件描述符。
+    match unsafe { libc::dup2(terminal.as_raw_fd(), libc::STDIN_FILENO) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// `fd` 接着终端时，再打开一次那个终端。
+fn open_terminal_of(fd: RawFd) -> Option<File> {
+    let mut name = [0u8; 256];
+    // SAFETY: 给的长度就是 `name` 的长度。
+    let error = unsafe { libc::ttyname_r(fd, name.as_mut_ptr().cast(), name.len()) };
+    let name = CStr::from_bytes_until_nul(&name).ok()?;
+    let name = Path::new(OsStr::from_bytes(name.to_bytes()));
+    (error == 0).then(|| open_terminal(name).ok())?
+}
+
+fn open_terminal(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    options.custom_flags(libc::O_NOCTTY).open(path)
 }
 
 /// 终端窗口已经被关掉。
@@ -51,7 +81,7 @@ fn is_terminal_gone() -> bool {
     };
     // SAFETY: `stdin` 是一个有效的 `pollfd`。
     let ready = unsafe { libc::poll(&mut stdin, 1, 0) };
-    ready > 0 && stdin.revents & libc::POLLHUP != 0 && !is_pipe(libc::STDIN_FILENO)
+    ready > 0 && stdin.revents & libc::POLLHUP != 0
 }
 
 /// 取出已经到了的全部输入，不等待。

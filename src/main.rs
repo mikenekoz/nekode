@@ -16,7 +16,7 @@ use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
 use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use nekode::tui::host::HostTerminal;
-use nekode::tui::input::{read_pending_input, wait_for_input};
+use nekode::tui::input::{read_keys_from_terminal, read_pending_input, wait_for_input};
 use nekode::tui::input_source::{self, InputSource, Letters};
 use nekode::tui::osc52::Osc52Env;
 use nekode::tui::window::WindowStatus;
@@ -83,6 +83,11 @@ fn main() -> io::Result<()> {
         eprintln!("error: cannot open {}: {e}", path.unwrap_or("."));
         std::process::exit(1);
     });
+
+    if let Err(error) = read_keys_from_terminal() {
+        eprintln!("error: no terminal to read keys from: {error}");
+        std::process::exit(1);
+    }
 
     tracing::info!(
         root = %startup.root.display(),
