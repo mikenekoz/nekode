@@ -71,6 +71,8 @@ pub enum Effect {
         rope: Rope,
         /// `rope` 是哪个状态的内容，写完之后据此判断还有没有未保存的修改。
         revision: Revision,
+        /// 已经答应了盖掉别的程序写的内容。
+        overwrite: bool,
     },
     SetClipboardText(String),
     /// 读剪贴板。写了 `put` 就按 vim 的规矩贴上，否则当作打字。

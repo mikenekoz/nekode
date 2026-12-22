@@ -198,8 +198,9 @@ fn quitting_after_a_save_minds_everything_typed_meanwhile() {
     let saving = run(&mut store, Command::Save);
     run(&mut store, Command::InsertChar('z'));
     finish_writing(&mut store, quitting, true);
-    assert!(asks(&store) && !store.state().ui.should_quit);
+    assert!(!store.state().ui.should_quit, "still writing");
     finish_writing(&mut store, saving, true);
+    assert!(asks(&store) && !store.state().ui.should_quit);
     choose(&mut store, "Don't save");
     assert!(store.state().ui.should_quit);
 }
@@ -279,4 +280,55 @@ fn every_file_saved_before_quitting_ends_with_a_newline() {
         })
         .collect();
     assert_eq!(texts, ["x\n", "x\n"]);
+}
+
+/// 写之前发现这个文件被别的程序改过。
+fn refuse_writing(store: &mut Store, name: &str) {
+    let path = path(name);
+    let changed = EditorAction::FileExternallyModified { path: path.clone() };
+    let _ = store.dispatch(Action::Editor(changed));
+    let _ = store.dispatch(Action::SaveRefused(path));
+}
+
+#[test]
+fn a_change_found_right_before_writing_is_asked_about() {
+    let mut store = store_with_unsaved(&["a"]);
+    let writes = run(&mut store, Command::Save);
+    assert!(matches!(
+        writes[..],
+        [Effect::WriteFile {
+            overwrite: false,
+            ..
+        }]
+    ));
+    refuse_writing(&mut store, "a");
+    let writes = choose(&mut store, "Overwrite");
+    assert!(matches!(
+        writes[..],
+        [Effect::WriteFile {
+            overwrite: true,
+            ..
+        }]
+    ));
+    finish_writing(&mut store, writes, true);
+    assert!(!asks(&store));
+    assert!(store.unsaved_tabs(|_| true).is_empty());
+}
+
+#[test]
+fn quitting_goes_on_after_every_refused_file_was_answered() {
+    let mut store = store_with_unsaved(&["a", "b", "c"]);
+    run(&mut store, Command::Quit);
+    let mut writes = choose(&mut store, "Save");
+    let last = writes.pop().unwrap();
+    refuse_writing(&mut store, "a");
+    refuse_writing(&mut store, "b");
+    assert!(!asks(&store), "still writing");
+    finish_writing(&mut store, vec![last], true);
+
+    assert!(choose(&mut store, "Overwrite").is_empty());
+    let writes = choose(&mut store, "Overwrite");
+    assert_eq!(written(&writes), [path("a"), path("b")]);
+    finish_writing(&mut store, writes, true);
+    assert!(store.state().ui.should_quit);
 }

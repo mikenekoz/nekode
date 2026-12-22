@@ -194,6 +194,8 @@ pub enum Action {
     /// 选了确认框里的第几项。
     ConfirmDialogChoose(usize),
     ConfirmDialogCancel,
+    /// 写之前发现别的程序改过这个文件，没有写进去。
+    SaveRefused(PathBuf),
     ShowNotice(String),
     /// 说一声做了什么，不是出错。
     ShowInfo(String),

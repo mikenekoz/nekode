@@ -466,6 +466,7 @@ impl Store {
             }
             Action::ConfirmDialogChoose(index) => self.answer_confirm_dialog(Some(index)),
             Action::ConfirmDialogCancel => self.answer_confirm_dialog(None),
+            Action::SaveRefused(path) => self.refuse_save(&path),
             Action::ShowNotice(text) => self.show_notice(text),
             Action::ShowInfo(text) => self.set_notice(text, false),
         }

@@ -187,10 +187,12 @@ pub struct ConfirmDialog {
 }
 
 /// 写盘是异步的：等 `writing` 里的文件都写完，再做 `then`。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AfterSave {
     pub writing: Vec<PathBuf>,
-    pub then: PendingAction,
+    /// 被别的程序改过，没有写进去的。
+    pub refused: Vec<TabId>,
+    pub then: Option<PendingAction>,
 }
 
 /// 状态栏上短暂显示的一句话，用来告诉用户刚才的操作没有成功。
@@ -460,7 +462,7 @@ pub struct UiState {
     pub pending_editor_nav: Option<PendingEditorNavigation>,
     pub should_quit: bool,
     pub confirm_dialog: Option<ConfirmDialog>,
-    pub after_save: Option<AfterSave>,
+    pub after_save: AfterSave,
     pub notice: Option<Notice>,
     pub hover: HoverPopupState,
     pub signature_help: SignatureHelpPopupState,
@@ -486,7 +488,7 @@ impl Default for UiState {
             pending_editor_nav: None,
             should_quit: false,
             confirm_dialog: None,
-            after_save: None,
+            after_save: AfterSave::default(),
             notice: None,
             hover: HoverPopupState::default(),
             signature_help: SignatureHelpPopupState::default(),

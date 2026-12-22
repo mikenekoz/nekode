@@ -2,7 +2,6 @@
 
 use crate::core::event::KeyCode;
 use crate::kernel::editor::{DiskState, EditorTabState, ReloadCause, TabId};
-use crate::kernel::state::AfterSave;
 use crate::kernel::{EditorAction, Effect, PendingAction};
 use std::path::Path;
 
@@ -93,27 +92,14 @@ impl super::Store {
             result.state_changed |= changed;
             result.effects.extend(effects);
         }
-        let writes = self.write_tabs(&tab_ids);
-        match then {
-            // 没有要写的，直接做下一件事。
-            Some(then) if writes.is_empty() => {
-                let next = self.go_on(*then);
-                result.effects.extend(next.effects);
-                result.state_changed |= next.state_changed;
-            }
-            Some(then) => {
-                let writing = writes.iter().filter_map(|write| match write {
-                    Effect::WriteFile { path, .. } => Some(path.clone()),
-                    _ => None,
-                });
-                self.state.ui.after_save = Some(AfterSave {
-                    writing: writing.collect(),
-                    then: *then,
-                });
-            }
-            None => {}
+        result.effects.extend(self.write_tabs(&tab_ids, &overwrite));
+        if let Some(then) = then {
+            self.state.ui.after_save.then = Some(*then);
         }
-        result.effects.extend(writes);
+        // 没有要写的，直接做下一件事。
+        let next = self.finish_writes();
+        result.effects.extend(next.effects);
+        result.state_changed |= next.state_changed;
         result
     }
 
@@ -121,7 +107,7 @@ impl super::Store {
     pub(super) fn save_as_is(&mut self, tab_id: TabId) -> DispatchResult {
         match self.conflict_among(&[tab_id], &[]) {
             Some(_) => self.save_tab(tab_id, false),
-            None => (false, self.write_tabs(&[tab_id])).into(),
+            None => (false, self.write_tabs(&[tab_id], &[])).into(),
         }
     }
 
@@ -134,16 +120,18 @@ impl super::Store {
         })
     }
 
-    fn write_tabs(&self, tab_ids: &[TabId]) -> Vec<Effect> {
+    fn write_tabs(&mut self, tab_ids: &[TabId], overwrite: &[TabId]) -> Vec<Effect> {
         let mut effects = Vec::new();
         for (pane, state) in self.state.editor.panes.iter().enumerate() {
             for tab in state.tabs.iter().filter(|tab| tab_ids.contains(&tab.id)) {
                 if let Some(path) = tab.path.clone() {
+                    self.state.ui.after_save.writing.push(path.clone());
                     effects.push(Effect::WriteFile {
                         pane,
                         path,
                         rope: tab.buffer.rope().clone(),
                         revision: tab.history.revision(),
+                        overwrite: overwrite.contains(&tab.id),
                     });
                 }
             }
@@ -151,17 +139,47 @@ impl super::Store {
         effects
     }
 
-    /// 一个文件写完了。该写的都写完后，接着做保存之后的事；有一个没写成就不做了。
+    /// 一个文件写完了。有一个没写成，就不做保存之后的事了。
     pub(super) fn finish_save(&mut self, path: &Path, success: bool) -> DispatchResult {
-        let Some(mut after) = self.state.ui.after_save.take().filter(|_| success) else {
-            return DispatchResult::changed(false);
-        };
-        after.writing.retain(|writing| writing != path);
-        if !after.writing.is_empty() {
-            self.state.ui.after_save = Some(after);
+        self.finish_write(path);
+        if !success {
+            self.state.ui.after_save.then = None;
+        }
+        self.finish_writes()
+    }
+
+    /// 写之前才发现别的程序改过，没有写进去。等别的都写完了再问。
+    pub(super) fn refuse_save(&mut self, path: &Path) -> DispatchResult {
+        self.finish_write(path);
+        let conflicts = self.tabs().filter(|tab| {
+            tab.disk_state == DiskState::ConflictExternalModified
+                && tab.path.as_deref() == Some(path)
+        });
+        let conflicts: Vec<TabId> = conflicts.map(|tab| tab.id).collect();
+        self.state.ui.after_save.refused.extend(conflicts);
+        self.finish_writes()
+    }
+
+    fn finish_write(&mut self, path: &Path) {
+        let writing = &mut self.state.ui.after_save.writing;
+        if let Some(at) = writing.iter().position(|writing| writing == path) {
+            writing.remove(at);
+        }
+    }
+
+    /// 该写的都写完后，先问没写进去的，再接着做保存之后的事。
+    fn finish_writes(&mut self) -> DispatchResult {
+        if !self.state.ui.after_save.writing.is_empty() {
             return DispatchResult::changed(false);
         }
-        self.go_on(after.then)
+        let after = std::mem::take(&mut self.state.ui.after_save);
+        match after.then {
+            then if !after.refused.is_empty() => {
+                self.save_tabs(after.refused, Vec::new(), then.map(Box::new))
+            }
+            Some(then) => self.go_on(then),
+            None => DispatchResult::changed(false),
+        }
     }
 
     /// 该写的都写完了，接着做 `then`。写盘的时候又改了的，再问一次。

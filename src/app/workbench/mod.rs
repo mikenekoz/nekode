@@ -376,6 +376,13 @@ impl Workbench {
                     revision,
                 });
             }
+            AppMessage::SaveRefused { path } => {
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.finish_write(&path);
+                }
+                self.dispatch_editor(EditorAction::FileExternallyModified { path: path.clone() });
+                self.dispatch_kernel(KernelAction::SaveRefused(path));
+            }
             AppMessage::FileCreated { path } => {
                 self.dispatch_kernel(KernelAction::ExplorerPathCreated {
                     path: path.clone(),

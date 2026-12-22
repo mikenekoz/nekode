@@ -3,6 +3,7 @@ use super::message::{AppMessage, FileOp};
 use super::task::Task;
 use crate::core::wakeup::{WakeupSender, WakingSender};
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
+use crate::kernel::services::adapters::file_watcher::SeenVersion;
 use crate::kernel::services::adapters::search::{list_files, search_workspace};
 use crate::kernel::services::adapters::{SavedSession, SavedTab};
 use crate::kernel::services::ports::{
@@ -32,10 +33,16 @@ struct FileWrite {
     path: PathBuf,
     revision: Revision,
     rope: Rope,
+    /// 磁盘上应该还是这个样子，不是就不写。
+    seen: Option<SeenVersion>,
 }
 
 fn write_files(writes: Receiver<FileWrite>, outbox: &Outbox) {
     for write in writes {
+        if write.seen.is_some_and(|seen| seen.is_outdated(&write.path)) {
+            outbox.send(AppMessage::SaveRefused { path: write.path });
+            continue;
+        }
         let result = fs_ops::write_rope(&write.path, &write.rope);
         let success = result.is_ok();
         if let Err(error) = result {
@@ -196,12 +203,21 @@ impl AsyncRuntime {
         });
     }
 
-    pub fn write_file(&self, pane: usize, path: PathBuf, revision: Revision, rope: Rope) {
+    /// `seen` 是上次知道的磁盘上的样子，变了就不写；没有就直接盖掉。
+    pub fn write_file(
+        &self,
+        pane: usize,
+        path: PathBuf,
+        revision: Revision,
+        rope: Rope,
+        seen: Option<SeenVersion>,
+    ) {
         let write = FileWrite {
             pane,
             path,
             revision,
             rope,
+            seen,
         };
         // 接收端活到自己被丢弃为止，不会失败。
         let _ = self.writes.send(write);

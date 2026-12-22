@@ -54,6 +54,10 @@ pub enum AppMessage {
         /// 写进磁盘的是哪个状态。
         revision: Revision,
     },
+    /// 别的程序改过，没有写进去，要先问。
+    SaveRefused {
+        path: PathBuf,
+    },
     /// 用户新建的文件，接着要打开它。
     FileCreated {
         path: PathBuf,

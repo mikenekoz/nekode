@@ -163,11 +163,14 @@ impl Workbench {
                 path,
                 rope,
                 revision,
+                overwrite,
             } => {
+                let mut seen = None;
                 if let Some(watcher) = self.file_watcher.as_mut() {
+                    seen = watcher.seen_version(&path).filter(|_| !overwrite);
                     watcher.begin_write(&path);
                 }
-                self.runtime.write_file(pane, path, revision, rope);
+                self.runtime.write_file(pane, path, revision, rope, seen);
             }
             KernelEffect::ApplyFileEdits {
                 position_encoding,
