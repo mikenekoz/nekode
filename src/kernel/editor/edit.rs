@@ -53,7 +53,7 @@ impl EditorTabState {
         let changed = match command {
             Command::InsertChar(ch) => self.insert_char(ch, config),
             Command::InsertNewline => self.insert_newline(config),
-            Command::InsertTab => self.snippet_move_next(tab_size) || self.insert_indent(tab_size),
+            Command::InsertTab => self.snippet_move_next(tab_size) || self.insert_tab(tab_size),
             Command::DeleteBackward => {
                 let unit = self.indent_unit();
                 self.delete(tab_size, |tab, at| tab.backspace_start(at, unit)..at)
@@ -145,9 +145,13 @@ impl EditorTabState {
         })
     }
 
-    fn insert_indent(&mut self, tab_size: u8) -> bool {
+    /// 右边紧挨着右括号或右引号时越过它，一次一个；否则输入一级缩进。
+    fn insert_tab(&mut self, tab_size: u8) -> bool {
         let unit = self.indent_unit();
         self.edit_at_cursors(tab_size, |tab, range| {
+            if tab.is_before_closing(range.end) {
+                return CursorEdit::move_to(range.end + 1);
+            }
             let text = match unit {
                 IndentUnit::Tabs(_) => unit.text(),
                 // 补到下一级的位置，不一定是整整一级。
@@ -158,6 +162,24 @@ impl EditorTabState {
             };
             CursorEdit::replace(range, text)
         })
+    }
+
+    /// `offset` 处是不是打字时会自动补上的右括号或右引号。前面只有空白时不算，那是在缩进。
+    fn is_before_closing(&self, offset: usize) -> bool {
+        let rope = self.buffer.rope();
+        let next = rope.get_char(offset);
+        let mut pairs = self.editing_rules().pairs.iter();
+        let Some((open, close)) = pairs.find(|(_, close)| Some(*close) == next) else {
+            return false;
+        };
+        let line_start = rope.line_to_char(rope.char_to_line(offset));
+        let mut before = rope.slice(line_start..offset).chars();
+        // 引号左右一样，要看它是不是字符串的末尾。
+        let is_closing = || {
+            let byte_offset = rope.char_to_byte(offset);
+            open != close || self.syntax().is_some_and(|s| s.is_string_end(byte_offset))
+        };
+        !before.all(char::is_whitespace) && is_closing()
     }
 
     /// 粘贴进来或者由补全插入的文字，换掉选中的内容。行数和光标数一样时，一个光标分一行。

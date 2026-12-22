@@ -134,6 +134,22 @@ fn tab_walks_through_the_placeholders() {
 }
 
 #[test]
+fn tab_after_the_last_placeholder_steps_over_the_bracket() {
+    let mut tab = inserted("printf(${1:format})");
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(show(&tab).trim_end(), "printf(format)^");
+
+    let mut tab = inserted("printf(${1:format})");
+    for ch in "\"hi".chars() {
+        press(&mut tab, Command::InsertChar(ch));
+    }
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(show(&tab).trim_end(), "printf(\"hi\"^)");
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(show(&tab).trim_end(), "printf(\"hi\")^");
+}
+
+#[test]
 fn a_placeholder_inside_another_moves_with_it() {
     let mut tab = inserted("${1:f(${2:x})}; ${3:y}");
     press(&mut tab, Command::InsertTab);

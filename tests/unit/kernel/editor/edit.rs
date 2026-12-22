@@ -52,6 +52,32 @@ fn typing() {
 }
 
 #[test]
+fn tab_steps_over_one_closing_mark_at_a_time() {
+    let cases = [
+        ("a.c", "printf(\"hi^\")", "\t", "printf(\"hi\"^)"),
+        ("a.cu", "printf(\"hi^\")", "\t\t;", "printf(\"hi\");^"),
+        ("a.py", "f(g(x^))", "\t, y", "f(g(x), y^)"),
+        ("a.rs", "let a = ['x^'];", "\t\t", "let a = ['x']^;"),
+        ("a.cpp", "f(\"^\")", "\t", "f(\"\"^)"),
+        ("a.py", "f\"{a['b^']}\"", "\t\t\t\t", "f\"{a['b']}\"^"),
+        ("a.c", "f(a^) g(b^)", "\t", "f(a)^ g(b)^"),
+        // 左引号、行首的缩进和不会自动补括号的文件，照常缩进。
+        ("a.py", "a = ^\"x\"", "\t", "a =     ^\"x\""),
+        ("a.py", "a = f^\"x\"", "\t", "a = f   ^\"x\""),
+        ("a.c", "f(\n\t^)", "\t", "f(\n\t\t^)"),
+        ("a.c", "f(a^, b)", "\t", "f(a\t^, b)"),
+        ("a.txt", "(a^)", "\t", "(a\t^)"),
+        // 选中了内容是整行缩进。
+        ("a.c", "f(~a^)", "\t", "\tf(~a^)"),
+    ];
+    for (path, before, keys, after) in cases {
+        let mut tab = open(path, before);
+        type_keys(&mut tab, keys);
+        assert_eq!(show(&tab), after, "{path}: {before:?} + {keys:?}");
+    }
+}
+
+#[test]
 fn deleting() {
     let cases = [
         (Command::DeleteBackward, "a👍🏽^b", "a^b"),

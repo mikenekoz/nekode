@@ -126,7 +126,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + y` / `Ctrl + Shift + z` | Redo |
 | `Ctrl + k` | Delete to end of line |
 | `Ctrl + Shift + k` | Delete line |
-| `Tab` | Insert one indent level, or indent the selected lines; in a snippet, jump to the next placeholder |
+| `Tab` | Insert one indent level, or indent the selected lines; in a snippet, jump to the next placeholder; right before an auto-closed bracket or quote, step over it, one at a time |
 | `Shift + Tab` | Remove one indent level; in a snippet, jump to the previous placeholder |
 | `Ctrl + /` | Comment / uncomment the current or selected lines |
 | `Alt + ↑` / `↓` | Move the current or selected lines up / down |

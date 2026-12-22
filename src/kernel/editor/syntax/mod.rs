@@ -269,6 +269,21 @@ impl SyntaxDocument {
             .is_empty()
     }
 
+    /// `byte_offset` 处是不是一个字符串的最后一个字符，也就是右引号。
+    pub fn is_string_end(&self, byte_offset: usize) -> bool {
+        let mut found = false;
+        visit_nodes(&self.trees.main, byte_offset..byte_offset + 1, |node| {
+            let bytes = node.byte_range();
+            // Python 把 `f"` 这样的开头也单独算一个节点。
+            found |= is_string_kind(node.kind())
+                && node.kind() != "string_start"
+                && bytes.start < byte_offset
+                && bytes.end == byte_offset + 1;
+            !found
+        });
+        found
+    }
+
     /// 和 `bytes` 有重叠的字符串和注释，按位置排好。
     fn strings_and_comments(&self, bytes: Range<usize>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
