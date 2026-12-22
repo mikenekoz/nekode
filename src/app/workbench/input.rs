@@ -2,6 +2,7 @@ use super::dnd_rules::WorkbenchDragDropRules;
 use super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{InputEvent, KeyEventKind, MouseEvent, MouseEventKind};
+use crate::ui::core::tree::NodeKind;
 
 pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
     // 所有按键处理都只关心按下；放行松开事件会让每个键生效两次。
@@ -66,7 +67,10 @@ fn handle_mouse(
     if !workbench.store.state().ui.sidebar_visible {
         // 拖到一半侧栏被隐藏了，拖拽的来源已经不在。
         workbench.interaction.sidebar_split_dragging = false;
-        if workbench.ui_runtime.capture().is_some() {
+        let source = workbench.ui_runtime.capture();
+        let source = source.map(|id| workbench.ui_tree.node(id).map(|node| node.kind));
+        // 拖着的标签页不在侧栏里，接着拖。
+        if source.is_some_and(|kind| !matches!(kind, Some(NodeKind::Tab { .. }))) {
             workbench.ui_runtime.reset_pointer_state();
         }
     }

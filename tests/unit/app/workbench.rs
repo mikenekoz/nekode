@@ -2775,3 +2775,95 @@ fn review_shows_unsaved_edits_and_keeps_its_place() {
     drive_until(&mut workbench, &rx, long, |w| w.review.files().count() == 2);
     assert_eq!(workbench.review.current, Some((1, 0)));
 }
+
+/// 打开着这些文件，最后一个在前面。
+fn with_files(dir: &Path, files: &[(&str, &str)]) -> (Workbench, mpsc::Receiver<AppMessage>) {
+    let (runtime, rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir, runtime).unwrap();
+    for (name, content) in files {
+        workbench.dispatch_editor(EditorAction::OpenFile {
+            pane: 0,
+            path: dir.join(name),
+            content: content.to_string(),
+        });
+    }
+    workbench.run_command(Command::FocusEditor);
+    (workbench, rx)
+}
+
+#[test]
+fn keys_over_a_picture_or_the_review_do_not_edit_the_file_behind() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.txt", "abc")]);
+    let key = |code, modifiers| {
+        InputEvent::Key(KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+        })
+    };
+    let (none, shift, alt) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT);
+    let erasing = [
+        key(KeyCode::Backspace, none),
+        key(KeyCode::Delete, none),
+        key(KeyCode::Backspace, alt),
+    ];
+    let typing = [
+        key(KeyCode::Char('A'), shift),
+        key(KeyCode::Enter, shift),
+        key(KeyCode::Tab, none),
+        key(KeyCode::BackTab, shift),
+    ];
+    workbench.pictures.viewing = Some(dir.path().join("a.png"));
+    for event in erasing.iter().chain(&typing) {
+        workbench.handle_input(event);
+        assert!(workbench.pictures.viewing.is_some(), "{event:?}");
+        assert_eq!(active_text(&workbench), "abc", "{event:?}");
+    }
+    // 别的快捷键照常收起它，再生效。
+    workbench.handle_input(&key(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    assert!(workbench.pictures.viewing.is_none());
+    assert_eq!(
+        workbench.store.state().ui.overlay.active,
+        Some(OverlayKind::Files)
+    );
+    workbench.handle_input(&key(KeyCode::Esc, none));
+
+    workbench.review.is_open = true;
+    for event in &erasing {
+        workbench.handle_input(event);
+        assert!(workbench.review.is_open, "{event:?}");
+        assert_eq!(active_text(&workbench), "abc", "{event:?}");
+    }
+}
+
+#[test]
+fn tabs_can_be_reordered_while_the_sidebar_is_hidden() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.txt", "a"), ("b.txt", "b")]);
+    if workbench.store.state().ui.sidebar_visible {
+        workbench.run_command(Command::ToggleSidebar);
+    }
+    render_once(&mut workbench, 120, 40);
+    let tabs = |workbench: &Workbench| {
+        let nodes = workbench.ui_tree.nodes().iter();
+        let tabs = nodes.filter(|node| matches!(node.kind, NodeKind::Tab { .. }));
+        tabs.map(|node| node.rect).collect::<Vec<_>>()
+    };
+    let [first, second] = tabs(&workbench)[..] else {
+        panic!("expected two tabs");
+    };
+    let left = MouseButton::Left;
+    let mut send = |kind, x| {
+        workbench.handle_input(&mouse(kind, x, first.y));
+        render_once(&mut workbench, 120, 40);
+    };
+    send(MouseEventKind::Down(left), first.x + 1);
+    send(MouseEventKind::Drag(left), first.x + 4);
+    send(MouseEventKind::Drag(left), second.right() - 1);
+    send(MouseEventKind::Up(left), second.right() - 1);
+    let titles = workbench.store.state().editor.panes[0].tabs.iter();
+    let titles: Vec<_> = titles.map(|tab| tab.title.as_str()).collect();
+    assert_eq!(titles, ["b.txt", "a.txt"]);
+}
+

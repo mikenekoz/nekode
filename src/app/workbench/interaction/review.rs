@@ -104,6 +104,8 @@ impl Workbench {
         match event.code {
             KeyCode::Char('z') if ctrl => self.undo_revert(),
             KeyCode::Char('c') if ctrl => {}
+            // 不小心按到的，不要改了后面看不见的文件。
+            KeyCode::Backspace | KeyCode::Delete => {}
             _ if ctrl || event.modifiers.contains(KeyModifiers::ALT) => {
                 review.close();
                 return false;
