@@ -1,6 +1,7 @@
 //! 跳转前后的位置，供后退和前进。
 
-use std::path::PathBuf;
+use super::state::renamed_path;
+use std::path::{Path, PathBuf};
 
 const MAX_PLACES: usize = 100;
 
@@ -28,6 +29,15 @@ impl JumpHistory {
     pub fn leave(&mut self, from: Place) {
         self.forward.clear();
         push(&mut self.back, from);
+    }
+
+    /// 文件或文件夹从 `from` 改名成了 `to`。
+    pub fn rename(&mut self, from: &Path, to: &Path) {
+        for place in self.back.iter_mut().chain(&mut self.forward) {
+            if let Some(path) = renamed_path(&place.path, from, to) {
+                place.path = path;
+            }
+        }
     }
 
     /// 后退（`backward`）或前进一步，返回要去的位置。`here` 是现在的位置，记下来以便再回来。

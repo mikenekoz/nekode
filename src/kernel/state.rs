@@ -768,15 +768,18 @@ impl ExplorerState {
         should_clear
     }
 
-    pub fn clear_clipboard_if_cut_source_renamed(&mut self, from: &Path) -> bool {
-        let should_clear = self.clipboard.as_ref().is_some_and(|payload| {
-            payload.mode == ExplorerClipboardMode::Cut
-                && (payload.path.as_path() == from || payload.path.starts_with(from))
-        });
-        if should_clear {
-            self.clipboard = None;
+    /// 剪切的文件被移走了就不再粘贴；复制的跟着改名。
+    pub fn rename_in_clipboard(&mut self, from: &Path, to: &Path) -> bool {
+        let clipboard = self.clipboard.as_mut();
+        let renamed = clipboard.and_then(|it| Some((renamed_path(&it.path, from, to)?, it)));
+        let Some((path, payload)) = renamed else {
+            return false;
+        };
+        match payload.mode {
+            ExplorerClipboardMode::Cut => self.clipboard = None,
+            ExplorerClipboardMode::Copy => payload.path = path,
         }
-        should_clear
+        true
     }
 
     pub fn selected(&self) -> Option<NodeId> {
@@ -975,6 +978,7 @@ impl ExplorerState {
         let Some(parent_id) = self.tree.find_node_by_path(parent) else {
             return false;
         };
+        self.mark_stale(parent_id);
         let kind = if is_dir {
             NodeKind::Dir
         } else {
@@ -990,7 +994,22 @@ impl ExplorerState {
         added
     }
 
+    /// 这个目录正在读：结果送到时已经旧了，还要再读一次。
+    fn mark_stale(&mut self, dir: NodeId) {
+        if self.tree.load_state(dir) == Some(LoadState::Loading) {
+            self.tree.set_load_state(dir, LoadState::LoadingStale);
+        }
+    }
+
+    fn mark_parent_stale(&mut self, path: &Path) {
+        let parent = path.parent();
+        if let Some(id) = parent.and_then(|dir| self.tree.find_node_by_path(dir)) {
+            self.mark_stale(id);
+        }
+    }
+
     pub fn apply_path_deleted(&mut self, path: PathBuf) -> bool {
+        self.mark_parent_stale(&path);
         let Some(id) = self.tree.find_node_by_path(&path) else {
             return false;
         };
@@ -1006,6 +1025,8 @@ impl ExplorerState {
             return false;
         }
 
+        self.mark_parent_stale(&from);
+        self.mark_parent_stale(&to);
         let Some(id) = self.tree.find_node_by_path(&from) else {
             return false;
         };
@@ -1028,10 +1049,15 @@ impl ExplorerState {
         deleted || created
     }
 
-    pub fn apply_dir_loaded(&mut self, path: PathBuf, entries: Vec<DirEntryInfo>) -> bool {
+    pub fn apply_dir_loaded(
+        &mut self,
+        path: PathBuf,
+        entries: Vec<DirEntryInfo>,
+    ) -> (bool, Vec<Effect>) {
         let Some(node_id) = self.tree.find_node_by_path(&path) else {
-            return false;
+            return (false, Vec::new());
         };
+        let is_stale = self.tree.load_state(node_id) == Some(LoadState::LoadingStale);
 
         let names: FxHashSet<&OsStr> = entries.iter().map(|e| OsStr::new(&e.name)).collect();
         self.tree
@@ -1046,8 +1072,11 @@ impl ExplorerState {
         }
 
         self.tree.set_load_state(node_id, LoadState::Loaded);
+        if is_stale {
+            return self.request_dir_reload(path);
+        }
         self.refresh_rows();
-        true
+        (true, Vec::new())
     }
 
     pub fn apply_dir_load_error(&mut self, path: PathBuf) -> bool {
@@ -1069,14 +1098,16 @@ impl ExplorerState {
             return (false, Vec::new());
         }
 
-        match self.tree.load_state(node_id) {
-            Some(LoadState::Loaded) => {
-                self.tree.set_load_state(node_id, LoadState::Loading);
-                self.refresh_rows();
-                (true, vec![Effect::LoadDir(path)])
-            }
-            Some(LoadState::Loading) | Some(LoadState::NotLoaded) | None => (false, Vec::new()),
+        // 根目录不能收起再展开，上次没读出来的在这里重读。
+        let is_unread_root = node_id == self.tree.root()
+            && self.tree.load_state(node_id) == Some(LoadState::NotLoaded);
+        if is_unread_root || self.tree.load_state(node_id) == Some(LoadState::Loaded) {
+            self.tree.set_load_state(node_id, LoadState::Loading);
+            self.refresh_rows();
+            return (true, vec![Effect::LoadDir(path)]);
         }
+        self.mark_stale(node_id);
+        (false, Vec::new())
     }
 
     fn toggle_dir(&mut self, id: NodeId) -> (bool, Vec<Effect>) {
@@ -1094,7 +1125,7 @@ impl ExplorerState {
                 let load = self.tree.full_path(id).map(Effect::LoadDir);
                 (true, load.into_iter().collect())
             }
-            Some(LoadState::Loading) => (false, Vec::new()),
+            Some(LoadState::Loading | LoadState::LoadingStale) => (false, Vec::new()),
             Some(LoadState::Loaded) | None => {
                 self.tree.expand(id);
                 self.refresh_rows();

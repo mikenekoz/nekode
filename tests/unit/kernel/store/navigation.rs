@@ -105,3 +105,21 @@ fn a_target_off_screen_ends_up_in_the_middle() {
     go_to_line(&mut store, 109, None);
     assert_eq!(top(&store), 90, "already visible");
 }
+
+#[test]
+fn going_back_finds_a_renamed_file() {
+    let mut store = store_with(&[("b", "1\n2"), ("src/a", "1\n2")]);
+    let _ = store.dispatch(Action::LspDefinition {
+        path: path("b"),
+        line: 1,
+        column: 0,
+    });
+    assert_eq!(here(&store).0, "b");
+    let _ = store.dispatch(Action::ExplorerPathRenamed {
+        from: path("src"),
+        to: path("lib"),
+    });
+    let effects = run(&mut store, Command::JumpBack);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(here(&store).0, "a");
+}

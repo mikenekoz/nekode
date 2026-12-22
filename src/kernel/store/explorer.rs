@@ -41,7 +41,11 @@ impl super::Store {
                 }
             }
             Action::DirLoaded { path, entries } => {
-                DispatchResult::changed(self.state.explorer.apply_dir_loaded(path, entries))
+                let (state_changed, effects) = self.state.explorer.apply_dir_loaded(path, entries);
+                DispatchResult {
+                    effects,
+                    state_changed,
+                }
             }
             Action::DirLoadError { path } => {
                 DispatchResult::changed(self.state.explorer.apply_dir_load_error(path))
@@ -58,15 +62,13 @@ impl super::Store {
                 changed || clipboard_changed
             }),
             Action::ExplorerPathRenamed { from, to } => {
-                let mut state_changed = self
-                    .state
-                    .explorer
-                    .clear_clipboard_if_cut_source_renamed(from.as_path());
+                let mut state_changed = self.state.explorer.rename_in_clipboard(&from, &to);
                 state_changed |= self
                     .state
                     .explorer
                     .apply_path_renamed(from.clone(), to.clone());
                 self.state.notes.rename(&from, &to);
+                self.state.jumps.rename(&from, &to);
                 let renamed = |tab: &EditorTabState| renamed_path(tab.path.as_deref()?, &from, &to);
                 let mut effects = Vec::new();
                 for pane in 0..self.state.editor.panes.len() {

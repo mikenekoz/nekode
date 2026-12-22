@@ -33,6 +33,8 @@ pub enum NodeKind {
 pub enum LoadState {
     NotLoaded,
     Loading,
+    /// 正在读，读的时候又变了：读完还要再读一次。
+    LoadingStale,
     Loaded,
 }
 

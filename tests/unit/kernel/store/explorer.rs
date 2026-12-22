@@ -110,3 +110,72 @@ fn the_tree_follows_the_file_being_edited_however_it_was_reached() {
     assert!(is_selected(&store, "a.rs"));
 }
 
+#[test]
+fn a_folder_that_changes_while_being_read_is_read_again() {
+    let mut store = listed(&["old.rs"]);
+    let root = PathBuf::from("/ws");
+    let changed = || Action::ExplorerDirChanged { path: root.clone() };
+    let loaded = |names: &[&str]| Action::DirLoaded {
+        path: root.clone(),
+        entries: names
+            .iter()
+            .map(|name| DirEntryInfo {
+                name: name.to_string(),
+                is_dir: false,
+            })
+            .collect(),
+    };
+    let reads = |store: &mut Store, action: Action| {
+        let effects = store.dispatch(action).effects;
+        let is_read = |effect: &Effect| matches!(effect, Effect::LoadDir(path) if *path == root);
+        effects.iter().filter(|effect| is_read(effect)).count()
+    };
+    assert_eq!(reads(&mut store, changed()), 1);
+    assert_eq!(reads(&mut store, changed()), 0, "already being read");
+    assert_eq!(reads(&mut store, loaded(&["old.rs"])), 1);
+    assert_eq!(reads(&mut store, loaded(&["old.rs", "new.rs"])), 0);
+
+    // 文件一个个出现、消失也一样。
+    assert_eq!(reads(&mut store, changed()), 1);
+    let path = root.join("late.rs");
+    reads(
+        &mut store,
+        Action::ExplorerPathCreated {
+            path,
+            is_dir: false,
+        },
+    );
+    assert_eq!(reads(&mut store, loaded(&["old.rs"])), 1);
+    reads(
+        &mut store,
+        Action::ExplorerPathDeleted {
+            path: root.join("old.rs"),
+        },
+    );
+    assert_eq!(reads(&mut store, loaded(&["old.rs", "late.rs"])), 1);
+
+    // 根目录没读出来，下次变了再读。
+    let _ = store.dispatch(Action::DirLoadError { path: root.clone() });
+    assert_eq!(reads(&mut store, changed()), 1);
+}
+
+#[test]
+fn a_copied_file_can_be_pasted_after_a_rename() {
+    let mut store = listed(&["a.rs"]);
+    open(&mut store, "a.rs");
+    let pasted = |store: &mut Store, command: Command| {
+        let _ = store.dispatch(Action::RunCommand(command));
+        rename(store, "a.rs", "b.rs");
+        let effects = store
+            .dispatch(Action::RunCommand(Command::ExplorerPaste))
+            .effects;
+        rename(store, "b.rs", "a.rs");
+        format!("{effects:?}")
+    };
+    let copied = pasted(&mut store, Command::ExplorerCopy);
+    assert!(
+        copied.contains("b.rs") && !copied.contains("a.rs"),
+        "{copied}"
+    );
+    assert_eq!(pasted(&mut store, Command::ExplorerCut), "[]");
+}
