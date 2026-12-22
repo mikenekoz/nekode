@@ -118,6 +118,54 @@ fn a_directory_cannot_be_placed_inside_itself() {
 }
 
 #[test]
+fn a_folder_is_not_replaced_by_something_inside_it() {
+    type Transfer = fn(&Path, &Path, bool) -> io::Result<()>;
+    for transfer in [rename as Transfer, copy as Transfer] {
+        let dir = dir_with(&[("proj/proj/file", "text"), ("proj/other", "text")]);
+        std::os::unix::fs::symlink("proj", dir.path().join("link")).unwrap();
+        let to = dir.path().join("proj");
+        for from in ["proj/proj", "link/proj"] {
+            assert!(transfer(&dir.path().join(from), &to, true).is_err());
+            assert_eq!(read(&to.join("proj/file")).as_deref(), Some("text"));
+            assert_eq!(read(&to.join("other")).as_deref(), Some("text"));
+        }
+    }
+}
+
+#[test]
+fn a_failed_overwrite_leaves_everything_as_it_was() {
+    let dir = dir_with(&[("from/a", "FROM"), ("to/b", "TO")]);
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    let half = |_: &Path, to: &Path| {
+        fs::create_dir(to)?;
+        fs::write(to.join("a"), "FR")?;
+        Err(io::Error::from(ErrorKind::StorageFull))
+    };
+    let error = place(&from, &to, true, half).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StorageFull);
+    assert_eq!(read(&to.join("b")).as_deref(), Some("TO"));
+    assert!(!to.join("a").exists());
+    assert_eq!(read(&from.join("a")).as_deref(), Some("FROM"));
+
+    let missing = dir.path().join("missing");
+    assert!(place(&from, &missing, false, half).is_err());
+    assert!(!missing.exists(), "no half copy stays behind");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_failed_save_puts_the_old_text_back() {
+    let dir = dir_with(&[("a", "the old text\n")]);
+    let path = dir.path().join("a");
+    let error = write_or_restore(&path, |file| {
+        file.write_all(b"half of a much longer new text")?;
+        Err(io::Error::from(ErrorKind::StorageFull))
+    });
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::StorageFull);
+    assert_eq!(read(&path).as_deref(), Some("the old text\n"));
+}
+
+#[test]
 fn moving_to_another_disk_copies_then_deletes() {
     let dir = dir_with(&[("a/sub/file", "text")]);
     std::os::unix::fs::symlink("sub/file", dir.path().join("a/link")).unwrap();

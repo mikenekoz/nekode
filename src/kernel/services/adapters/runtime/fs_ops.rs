@@ -4,15 +4,41 @@ use crate::kernel::services::ports::lsp::char_edits;
 use crate::kernel::services::ports::{LspPositionEncoding, LspResourceOp, LspTextEdit};
 use ropey::Rope;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) fn write_rope(path: &Path, rope: &Rope) -> io::Result<()> {
-    let mut writer = BufWriter::new(File::create(path)?);
-    for chunk in rope.chunks() {
-        writer.write_all(chunk.as_bytes())?;
-    }
-    writer.flush()
+    write_or_restore(path, |file| {
+        let mut writer = BufWriter::new(file);
+        for chunk in rope.chunks() {
+            writer.write_all(chunk.as_bytes())?;
+        }
+        writer.flush()
+    })
+}
+
+/// 换掉文件的内容。写到一半失败（多半是磁盘满了）就把原来的写回去。
+fn write_or_restore(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let old = fs::read(path);
+    let mut file = File::create(path)?;
+    let Err(error) = write(&mut file) else {
+        return Ok(());
+    };
+    let restored = old.and_then(|old| {
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(&old)
+    });
+    Err(match restored {
+        Ok(()) => error,
+        Err(_) => io::Error::new(
+            error.kind(),
+            format!("{error}; the file on disk is incomplete now"),
+        ),
+    })
 }
 
 pub(super) fn copy(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
@@ -23,8 +49,7 @@ pub(super) fn copy(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
         let message = "source and destination are the same file";
         return Err(io::Error::new(ErrorKind::InvalidInput, message));
     }
-    clear_destination(from, to, overwrite)?;
-    copy_tree(from, to)
+    place(from, to, overwrite, copy_tree)
 }
 
 pub(super) fn rename(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
@@ -40,15 +65,20 @@ fn rename_with(
     if from == to {
         return Ok(());
     }
-    if !is_same_entry(from, to) {
-        clear_destination(from, to, overwrite)?;
+    if is_same_entry(from, to) {
+        return rename(from, to);
     }
-    match rename(from, to) {
+    let mut is_copied = false;
+    place(from, to, overwrite, |from, to| match rename(from, to) {
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {
-            copy_tree(from, to)?;
-            remove(from)
+            is_copied = true;
+            copy_tree(from, to)
         }
         result => result,
+    })?;
+    match is_copied {
+        true => remove(from),
+        false => Ok(()),
     }
 }
 
@@ -91,24 +121,63 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     Some((metadata.dev(), metadata.ino()))
 }
 
-/// 确认 `from` 能放到 `to`；`to` 已经有东西时，允许覆盖就先删掉它。
-fn clear_destination(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
-    if fs::symlink_metadata(from)?.is_dir() && to.starts_with(from) {
-        let message = "cannot place a directory inside itself";
-        return Err(io::Error::new(ErrorKind::InvalidInput, message));
-    }
+/// 用 `put` 把 `from` 放到 `to`。`to` 已经有东西时，允许覆盖才换掉它；没放成就保持原样。
+fn place(
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+    put: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let refuse = |message| Err(io::Error::new(ErrorKind::InvalidInput, message));
     if !to.parent().is_some_and(Path::is_dir) {
-        let message = "destination folder does not exist";
-        return Err(io::Error::new(ErrorKind::InvalidInput, message));
+        return refuse("destination folder does not exist");
     }
-    match fs::symlink_metadata(to) {
-        Ok(_) if overwrite => remove(to),
-        Ok(_) => Err(io::Error::new(
-            ErrorKind::AlreadyExists,
-            "destination exists",
-        )),
-        Err(_) => Ok(()),
+    let (real_from, real_to) = (real_place(from)?, real_place(to)?);
+    if fs::symlink_metadata(from)?.is_dir() && real_to.starts_with(&real_from) {
+        return refuse("cannot place a directory inside itself");
     }
+    if real_from.starts_with(&real_to) {
+        return refuse("cannot replace a folder with something inside it");
+    }
+
+    let old = match fs::symlink_metadata(to) {
+        Ok(_) if overwrite => {
+            let mut name = std::ffi::OsString::from(".");
+            name.push(to.file_name().unwrap_or_default());
+            name.push(format!(".{}.old", std::process::id()));
+            let aside = to.with_file_name(name);
+            fs::rename(to, &aside)?;
+            Some(aside)
+        }
+        Ok(_) => {
+            let message = "destination exists";
+            return Err(io::Error::new(ErrorKind::AlreadyExists, message));
+        }
+        Err(_) => None,
+    };
+    let placed = put(from, to);
+    match (&placed, old) {
+        (Ok(()), Some(old)) => {
+            if let Err(error) = remove(&old) {
+                tracing::warn!(%error, path = %old.display(), "cannot delete what was replaced");
+            }
+        }
+        (Ok(()), None) => {}
+        (Err(_), Some(old)) => {
+            let _ = remove(to);
+            fs::rename(old, to)?;
+        }
+        // 别的程序刚好在这里放了东西，不能当成自己没放完的删掉。
+        (Err(error), None) if error.kind() == ErrorKind::AlreadyExists => {}
+        (Err(_), None) => drop(remove(to)),
+    }
+    placed
+}
+
+/// `path` 本身实际在哪里：只弄清它所在的文件夹，它自己是符号链接也不跟过去。
+fn real_place(path: &Path) -> io::Result<PathBuf> {
+    let folder = path.parent().unwrap_or(path).canonicalize()?;
+    Ok(folder.join(path.file_name().unwrap_or_default()))
 }
 
 /// 目录连同里面的内容一起删；符号链接只删链接本身。
