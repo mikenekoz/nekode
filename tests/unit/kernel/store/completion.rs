@@ -1,37 +1,25 @@
 use super::*;
 use crate::kernel::editor::TabId;
-use crate::kernel::services::ports::{EditorConfig, LspInsertTextFormat, LspPosition};
+use crate::kernel::services::ports::{EditorConfig, LspPosition};
 use std::path::PathBuf;
 
-fn item(id: u64, label: &str) -> LspCompletionItem {
-    LspCompletionItem {
-        id,
-        label: label.to_string(),
-        detail: None,
-        kind: Some(3),
-        documentation: None,
-        insert_text: label.to_string(),
-        insert_text_format: LspInsertTextFormat::PlainText,
-        insert_range: None,
-        replace_range: None,
-        sort_text: None,
-        filter_text: None,
-        additional_text_edits: Vec::new(),
-        command: None,
-        data: None,
-    }
-}
-
-fn records(labels: &[&str]) -> Vec<CompletionRecord> {
-    (1..)
-        .zip(labels)
-        .map(|(id, label)| item(id, label).into())
-        .collect()
+fn items(labels: &[&str]) -> Vec<CompletionItem> {
+    let items = (1..).zip(labels).map(|(id, label)| CompletionItem {
+        raw: LspCompletionItem {
+            id,
+            label: label.to_string(),
+            kind: Some(3),
+            ..Default::default()
+        },
+        insertion: Snippet::default(),
+        needs_resolve: false,
+    });
+    items.collect()
 }
 
 fn popup(labels: &[&str]) -> CompletionPopupState {
     CompletionPopupState {
-        all_items: records(labels),
+        all_items: items(labels),
         visible: true,
         ..Default::default()
     }
@@ -44,20 +32,14 @@ fn tab(path: &str, content: &str, col: usize) -> EditorTabState {
     tab
 }
 
-fn runtime(tab: &EditorTabState) -> LanguageRuntimeContext<'_> {
-    let syntax = adapter_for_tab(tab).syntax().syntax_facts(tab);
-    LanguageRuntimeContext::new(tab.language(), tab, syntax)
-}
-
 fn refresh(completion: &mut CompletionPopupState, tab: &EditorTabState) -> bool {
-    let interaction = adapter_for_tab(tab).interaction();
-    refresh_completion_items(completion, &runtime(tab), interaction, &mut Vec::new())
+    refresh_completion_items(completion, &CodeContext::at_cursor(tab), &mut Vec::new())
 }
 
 fn labels(completion: &CompletionPopupState) -> Vec<&str> {
     (0..completion.visible_len())
         .filter_map(|i| completion.visible_item(i))
-        .map(|item| item.label.as_str())
+        .map(|item| item.raw.label.as_str())
         .collect()
 }
 
@@ -97,7 +79,9 @@ fn a_selection_made_by_hand_sticks_to_its_item() {
     for col in [2, 3] {
         tab.buffer.set_cursor(0, col);
         refresh(&mut completion, &tab);
-        let selected = completion.selected_item().map(|item| item.label.as_str());
+        let selected = completion
+            .selected_item()
+            .map(|item| item.raw.label.as_str());
         assert_eq!(selected, Some("private"));
     }
 }
@@ -108,32 +92,12 @@ fn recently_used_items_come_first_then_the_server_order() {
     for label in ["older", "newer"] {
         ranker.record(LanguageId::Rust, label, Some(3));
     }
-    let mut items = records(&["b", "older", "a", "newer", "z"]);
-    items[4].entry.sort_text = Some("0".to_string());
+    let mut items = items(&["b", "older", "a", "newer", "z"]);
+    items[4].raw.sort_text = Some("0".to_string());
 
     sort_completion_items(&mut items, &ranker, Some(LanguageId::Rust));
-    let order: Vec<&str> = items.iter().map(|i| i.entry.label.as_str()).collect();
+    let order: Vec<&str> = items.iter().map(|i| i.raw.label.as_str()).collect();
     assert_eq!(order, ["newer", "older", "z", "a", "b"]);
-}
-
-fn insertion(text: &str, cursor: usize) -> CompletionInsertion {
-    CompletionInsertion {
-        text: text.to_string(),
-        cursor: Some(cursor),
-        selection: None,
-        tabstops: Vec::new(),
-    }
-}
-
-#[test]
-fn multiline_completions_take_the_indent_of_the_current_line() {
-    let tab = tab("Main.java", "\tpub", 4);
-    let adjusted = adjust_completion_multiline_indentation(&tab, 1, insertion("m() {\n\t\n}", 7));
-    assert_eq!(adjusted, insertion("m() {\n\t\t\n\t}", 8));
-
-    let aligned = insertion("foo\n\tbar\n\tbaz", 8);
-    let adjusted = adjust_completion_multiline_indentation(&tab, 1, aligned.clone());
-    assert_eq!(adjusted, aligned);
 }
 
 #[test]
@@ -146,11 +110,11 @@ fn replace_range_follows_the_server_but_keeps_symbols_before_the_word() {
         }
     };
     let replaced = |tab: &EditorTabState, version, server_range| {
-        let policy = CompletionReplacePolicy::ServerRange {
-            insert_range: None,
+        let item = LspCompletionItem {
             replace_range: Some(server_range),
+            ..Default::default()
         };
-        completion_replace_range(tab, version, &policy, LspPositionEncoding::Utf16)
+        completion_replace_range(tab, version, &item, LspPositionEncoding::Utf16)
     };
 
     let print = tab("test.py", "print", 5);
@@ -163,17 +127,4 @@ fn replace_range_follows_the_server_but_keeps_symbols_before_the_word() {
     let reference = tab("test.rs", "&s", 2);
     let version = reference.edit_version;
     assert_eq!(replaced(&reference, version, cols(0, 2)), cols(1, 2));
-}
-
-#[test]
-fn only_c_family_completions_add_call_parentheses() {
-    let inserted = |path| {
-        let tab = tab(path, "", 0);
-        let push_back = item(1, "push_back");
-        let context = CompletionContext::live(runtime(&tab), &push_back);
-        let protocol = adapter_for_tab(&tab).completion_protocol();
-        CompletionInsertion::from_plan(protocol.normalize_completion_text(&context))
-    };
-    assert_eq!(inserted("main.rs").text, "push_back");
-    assert_eq!(inserted("main.cpp"), insertion("push_back()", 10));
 }

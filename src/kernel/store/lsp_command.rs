@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::core::Command;
+use crate::kernel::completion::CodeContext;
 use crate::kernel::editor::EditorTabState;
-use crate::kernel::language::{adapter::adapter_for_tab, LanguageRuntimeContext};
 use crate::kernel::lsp_registry::is_lsp_source_path;
 use crate::kernel::services::ports::{
     LspCompletionTriggerContext, LspPosition, LspRange, LspServerCapabilities,
 };
+use crate::kernel::state::PopupRequest;
 use crate::kernel::{Effect, InputDialogKind, OverlayKind};
 
 use super::intel::completion::refresh_completion_items;
@@ -25,6 +26,16 @@ pub(super) struct LspTarget {
     pub path: PathBuf,
     pub version: u64,
     pub position: LspPosition,
+}
+
+impl LspTarget {
+    pub(super) fn popup_request(&self) -> PopupRequest {
+        PopupRequest {
+            pane: self.pane,
+            path: self.path.clone(),
+            version: self.version,
+        }
+    }
 }
 
 impl super::Store {
@@ -225,39 +236,18 @@ impl super::Store {
         };
         let hover_closed = self.state.ui.hover.clear();
 
-        let completion = &self.state.ui.completion;
+        let completion = &mut self.state.ui.completion;
         let can_reuse = completion.pending_request.is_none()
             && !completion.all_items.is_empty()
             && !completion.is_incomplete
             && completion
-                .request
-                .as_ref()
-                .is_some_and(|request| request.pane == target.pane && request.path == target.path)
-            && completion
                 .session_started_at
                 .is_some_and(|started| started.elapsed() < COMPLETION_REUSE_WINDOW);
-        if can_reuse {
-            let Some(tab) = self
-                .state
-                .editor
-                .pane(target.pane)
-                .and_then(|pane| pane.active_tab())
-            else {
-                return DispatchResult::changed(false);
-            };
-            let adapter = adapter_for_tab(tab);
-            let runtime = LanguageRuntimeContext::new(
-                tab.language(),
-                tab,
-                adapter.syntax().syntax_facts(tab),
-            );
+        let request = completion.request.as_ref().filter(|_| can_reuse);
+        if let Some(tab) = request.and_then(|request| request.tab(&self.state.editor)) {
+            let at = CodeContext::at_cursor(tab);
             let mut effects = Vec::new();
-            let refreshed = refresh_completion_items(
-                &mut self.state.ui.completion,
-                &runtime,
-                adapter.interaction(),
-                &mut effects,
-            );
+            let refreshed = refresh_completion_items(completion, &at, &mut effects);
             return DispatchResult {
                 effects,
                 state_changed: refreshed || hover_closed,
@@ -265,11 +255,10 @@ impl super::Store {
         }
 
         // 已经显示着的候选先留着，新结果到了再替换，免得闪一下。
-        let completion = &mut self.state.ui.completion;
-        if !completion.visible || completion.visible_len() == 0 {
+        if !completion.visible {
             completion.close();
         }
-        let request = self.request_completion(target, LspCompletionTriggerContext::invoked(), None);
+        let request = self.request_completion(target, LspCompletionTriggerContext::invoked());
         DispatchResult {
             effects: vec![request],
             state_changed: true,

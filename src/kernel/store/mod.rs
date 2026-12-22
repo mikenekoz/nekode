@@ -1,14 +1,11 @@
 use crate::core::{perf, Command};
+use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::DiskState;
-use crate::kernel::language::{
-    adapter::{adapter_for_tab, SyntaxFacts},
-    CompletionNormalizationSnapshot, LanguageId, LanguageRuntimeContext,
-};
 use crate::kernel::services::ports::LspCompletionTriggerContext;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::state::{CompletionRequestContext, InputDialogState, Notice, PendingAction};
+use super::state::{InputDialogState, Notice, PendingAction};
 use super::{Action, AppState, EditorAction, Effect, FocusTarget, InputDialogKind, OverlayKind};
 
 mod command_line;
@@ -26,8 +23,9 @@ mod overlay;
 mod unsaved;
 mod util;
 
-use intel::completion::{language_runtime_context, should_close_completion_on_editor_action};
+use intel::completion::should_close_completion_on_editor_action;
 pub use intel::completion_rank::CompletionRanker;
+use intel::signature_help::is_in_call;
 
 /// 临时提示在状态栏上停留多久。
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
@@ -82,11 +80,7 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspFoldingRanges { .. } => "kernel.action.lsp_folding_ranges",
         Action::LspDiagnostics { .. } => "kernel.action.lsp_diagnostics",
         Action::LspHoverClear => "kernel.action.lsp_hover_clear",
-        Action::LspHoverResponse { .. } => "kernel.action.lsp_hover_response",
-        Action::LspHoverImplementationPreview { .. } => {
-            "kernel.action.lsp_hover_implementation_preview"
-        }
-        Action::LspHoverDefinitionPreview { .. } => "kernel.action.lsp_hover_definition_preview",
+        Action::LspHover { .. } => "kernel.action.lsp_hover",
         Action::LspDefinition { .. } => "kernel.action.lsp_definition",
         Action::LspReferences { .. } => "kernel.action.lsp_references",
         Action::LspCodeActions { .. } => "kernel.action.lsp_code_actions",
@@ -205,25 +199,8 @@ impl Store {
         &mut self,
         target: lsp_command::LspTarget,
         trigger: LspCompletionTriggerContext,
-        syntax: Option<SyntaxFacts>,
     ) -> Effect {
-        let normalization = self
-            .state
-            .active_tab()
-            .map(|tab| {
-                let syntax =
-                    syntax.unwrap_or_else(|| adapter_for_tab(tab).syntax().syntax_facts(tab));
-                language_runtime_context(&self.state, tab, syntax).completion_snapshot()
-            })
-            .unwrap_or_else(|| {
-                CompletionNormalizationSnapshot::detached(LanguageId::from_path(&target.path))
-            });
-        self.state.ui.completion.pending_request = Some(CompletionRequestContext {
-            pane: target.pane,
-            path: target.path.clone(),
-            version: target.version,
-            normalization,
-        });
+        self.state.ui.completion.pending_request = Some(target.popup_request());
         Effect::LspCompletionRequest {
             path: target.path,
             position: target.position,
@@ -297,14 +274,18 @@ impl Store {
         if !self.state.ui.completion.is_active() {
             return false;
         }
-        self.state.active_tab().is_none_or(|tab| {
-            let adapter = adapter_for_tab(tab);
-            let syntax = adapter.syntax().syntax_facts(tab);
-            adapter.interaction().should_close_on_command(
-                cmd,
-                &LanguageRuntimeContext::new(tab.language(), tab, syntax),
-            )
-        })
+        match cmd {
+            Command::InsertChar(ch) => self.state.active_tab().is_none_or(|tab| {
+                rules_for(tab.language()).closes_on(*ch, &CodeContext::at_cursor(tab))
+            }),
+            Command::DeleteBackward
+            | Command::DeleteForward
+            | Command::DeleteSelection
+            | Command::LspCompletion
+            | Command::LspInlayHints
+            | Command::LspFoldingRange => false,
+            _ => true,
+        }
     }
 
     /// 光标离开参数列表后收起签名提示。
@@ -312,17 +293,8 @@ impl Store {
         if !self.state.ui.signature_help.is_active() {
             return false;
         }
-        let keep_open = self.state.active_tab().is_some_and(|tab| {
-            let adapter = adapter_for_tab(tab);
-            let syntax = adapter.syntax().syntax_facts(tab);
-            adapter
-                .interaction()
-                .signature_help_should_keep_open(&LanguageRuntimeContext::new(
-                    tab.language(),
-                    tab,
-                    syntax,
-                ))
-        });
+        let tab = self.state.active_tab();
+        let keep_open = tab.is_some_and(|tab| is_in_call(&CodeContext::at_cursor(tab)));
         !keep_open && self.state.ui.signature_help.close()
     }
 
@@ -458,9 +430,7 @@ impl Store {
             action @ Action::LspDiagnostics { .. }
             | action @ Action::HoverProblemsAt { .. }
             | action @ Action::LspHoverClear
-            | action @ Action::LspHoverResponse { .. }
-            | action @ Action::LspHoverImplementationPreview { .. }
-            | action @ Action::LspHoverDefinitionPreview { .. }
+            | action @ Action::LspHover { .. }
             | action @ Action::LspDefinition { .. }
             | action @ Action::LspReferences { .. }
             | action @ Action::LspCodeActions { .. }

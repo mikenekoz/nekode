@@ -1,10 +1,10 @@
 use crate::kernel::panel::problems::{ProblemItem, ProblemRange, ProblemSeverity};
 use crate::kernel::panel::symbols::SymbolItem;
 use crate::kernel::services::ports::{
-    LspCodeAction, LspCommand, LspCompletionItem, LspHoverBlock, LspHoverPayload, LspInlayHint,
-    LspInsertTextFormat, LspMarkup, LspPosition, LspPositionEncoding, LspRange, LspResourceOp,
-    LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo, LspSignatureParameter,
-    LspSignatureParameterLabel, LspTextChange, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
+    LspCodeAction, LspCommand, LspCompletionItem, LspHoverBlock, LspInlayHint, LspInsertTextFormat,
+    LspMarkup, LspParameterLabel, LspPosition, LspPositionEncoding, LspRange, LspResourceOp,
+    LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo, LspTextChange, LspTextEdit,
+    LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -284,7 +284,7 @@ pub(super) fn symbol_kind_u32(kind: lsp_types::SymbolKind) -> u32 {
     }
 }
 
-pub(super) fn hover_payload(hover: &lsp_types::Hover) -> Option<LspHoverPayload> {
+pub(super) fn hover_blocks(hover: &lsp_types::Hover) -> Vec<LspHoverBlock> {
     let mut blocks = Vec::new();
     match &hover.contents {
         lsp_types::HoverContents::Scalar(value) => push_marked_hover_block(value, &mut blocks),
@@ -296,14 +296,7 @@ pub(super) fn hover_payload(hover: &lsp_types::Hover) -> Option<LspHoverPayload>
         lsp_types::HoverContents::Markup(markup) => blocks.push(hover_block_from_markup(markup)),
     }
 
-    if blocks.is_empty() && hover.range.is_none() {
-        None
-    } else {
-        Some(LspHoverPayload {
-            blocks,
-            range: hover.range.map(range_from_lsp),
-        })
-    }
+    blocks
 }
 
 pub(super) fn signature_help_payload(
@@ -324,13 +317,7 @@ pub(super) fn signature_help_payload(
                 .map(|parameters| {
                     parameters
                         .iter()
-                        .map(|parameter| LspSignatureParameter {
-                            label: signature_parameter_label(&parameter.label),
-                            documentation: parameter
-                                .documentation
-                                .as_ref()
-                                .and_then(markup_from_documentation),
-                        })
+                        .map(|parameter| parameter_label(&parameter.label))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default(),
@@ -370,15 +357,13 @@ pub(super) fn markup_from_documentation(doc: &lsp_types::Documentation) -> Optio
     }
 }
 
-fn signature_parameter_label(param: &lsp_types::ParameterLabel) -> LspSignatureParameterLabel {
+fn parameter_label(param: &lsp_types::ParameterLabel) -> LspParameterLabel {
     match param {
-        lsp_types::ParameterLabel::Simple(text) => LspSignatureParameterLabel::Simple(text.clone()),
-        lsp_types::ParameterLabel::LabelOffsets([start, end]) => {
-            LspSignatureParameterLabel::Offsets {
-                start: *start,
-                end: *end,
-            }
-        }
+        lsp_types::ParameterLabel::Simple(text) => LspParameterLabel::Simple(text.clone()),
+        lsp_types::ParameterLabel::LabelOffsets([start, end]) => LspParameterLabel::Offsets {
+            start: *start,
+            end: *end,
+        },
     }
 }
 

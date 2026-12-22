@@ -11,18 +11,16 @@ use crate::kernel::services::ports::DirEntryInfo;
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::services::ports::GlobalSearchMessage;
 use crate::kernel::services::ports::LspCodeAction;
-use crate::kernel::services::ports::LspCommand;
 use crate::kernel::services::ports::LspCompletionItem;
 use crate::kernel::services::ports::LspFoldingRange;
 use crate::kernel::services::ports::LspInlayHint;
 use crate::kernel::services::ports::LspServerCapabilities;
 use crate::kernel::services::ports::LspServerKind;
 use crate::kernel::services::ports::LspSignatureHelpPayload;
-use crate::kernel::services::ports::LspTextEdit;
 use crate::kernel::services::ports::LspWorkspaceEdit;
-use crate::kernel::services::ports::{LspHoverPayload, LspHoverPreviewPayload};
-use crate::kernel::state::ConfirmDialog;
+use crate::kernel::services::ports::{LspHoverBlock, LspResolvedCompletion};
 use crate::kernel::state::OverlayKind;
+use crate::kernel::state::{ConfirmDialog, HoverSection};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -97,17 +95,10 @@ pub enum Action {
         char_offset: usize,
     },
     LspHoverClear,
-    LspHoverResponse {
+    LspHover {
         session: i32,
-        payload: LspHoverPayload,
-    },
-    LspHoverImplementationPreview {
-        session: i32,
-        payload: LspHoverPreviewPayload,
-    },
-    LspHoverDefinitionPreview {
-        session: i32,
-        payload: LspHoverPreviewPayload,
+        section: HoverSection,
+        blocks: Vec<LspHoverBlock>,
     },
     LspDefinition {
         path: PathBuf,
@@ -145,14 +136,7 @@ pub enum Action {
     },
     LspCompletionResolved {
         id: u64,
-        detail: Option<String>,
-        documentation: Option<String>,
-        insert_text: Option<String>,
-        insert_text_format: Option<crate::kernel::services::ports::LspInsertTextFormat>,
-        insert_range: Option<crate::kernel::services::ports::LspRange>,
-        replace_range: Option<crate::kernel::services::ports::LspRange>,
-        additional_text_edits: Vec<LspTextEdit>,
-        command: Option<LspCommand>,
+        resolved: Box<LspResolvedCompletion>,
     },
     LspSignatureHelp {
         payload: LspSignatureHelpPayload,

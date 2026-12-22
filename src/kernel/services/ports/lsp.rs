@@ -196,22 +196,16 @@ pub enum LspMarkup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LspSignatureParameterLabel {
+pub enum LspParameterLabel {
     Simple(String),
     Offsets { start: u32, end: u32 },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LspSignatureParameter {
-    pub label: LspSignatureParameterLabel,
-    pub documentation: Option<LspMarkup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSignatureInfo {
     pub label: String,
     pub documentation: Option<LspMarkup>,
-    pub parameters: Vec<LspSignatureParameter>,
+    pub parameters: Vec<LspParameterLabel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -229,18 +223,6 @@ pub enum LspHoverBlock {
         code: String,
     },
     PlainText(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LspHoverPayload {
-    pub blocks: Vec<LspHoverBlock>,
-    pub range: Option<LspRange>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LspHoverPreviewPayload {
-    pub title: String,
-    pub blocks: Vec<LspHoverBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -343,7 +325,7 @@ impl LspCompletionTriggerContext {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LspCompletionItem {
     pub id: u64,
     pub label: String,
@@ -359,6 +341,41 @@ pub struct LspCompletionItem {
     pub additional_text_edits: Vec<LspTextEdit>,
     pub command: Option<LspCommand>,
     pub data: Option<Value>,
+}
+
+/// 补全项的详情，要另外向服务器取。
+#[derive(Debug, Clone, Default)]
+pub struct LspResolvedCompletion {
+    pub detail: Option<String>,
+    pub documentation: Option<String>,
+    pub insert_text: Option<String>,
+    pub insert_text_format: Option<LspInsertTextFormat>,
+    pub insert_range: Option<LspRange>,
+    pub replace_range: Option<LspRange>,
+    pub additional_text_edits: Vec<LspTextEdit>,
+    pub command: Option<LspCommand>,
+}
+
+impl LspCompletionItem {
+    /// 并入详情；没给的部分保持原样。
+    pub fn apply_resolved(&mut self, resolved: LspResolvedCompletion) {
+        // `data` 是取详情用的凭据，用过就不需要了。
+        self.data = None;
+        self.detail = resolved.detail.or(self.detail.take());
+        self.documentation = resolved.documentation.or(self.documentation.take());
+        if let Some(text) = resolved.insert_text {
+            self.insert_text = text;
+        }
+        if let Some(format) = resolved.insert_text_format {
+            self.insert_text_format = format;
+        }
+        self.insert_range = resolved.insert_range.or(self.insert_range);
+        self.replace_range = resolved.replace_range.or(self.replace_range);
+        if self.additional_text_edits.is_empty() {
+            self.additional_text_edits = resolved.additional_text_edits;
+        }
+        self.command = self.command.take().or(resolved.command);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

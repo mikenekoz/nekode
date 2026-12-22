@@ -1,7 +1,6 @@
 use super::*;
 use crate::kernel::editor::{
-    EditorPaneState, EditorTabState, HighlightKind, HighlightSpan, SearchBarMode, SnippetTabstop,
-    TabId,
+    EditorPaneState, EditorTabState, HighlightKind, HighlightSpan, SearchBarMode, Snippet, TabId,
 };
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::{Granularity, Selection};
@@ -289,28 +288,10 @@ fn paint_editor_pane_snippet_placeholder_background_highlights_active_tabstop() 
         "fn name(arg) {  }\n",
         &config,
     );
+    let snippet = Snippet::parse("fn ${1:name}(${2:arg}) { $0 }");
+    tab.begin_snippet(0, &snippet, config.tab_size);
     tab.buffer.clear_selection();
     tab.buffer.set_cursor(0, 0);
-    tab.begin_snippet_session(
-        0,
-        vec![
-            SnippetTabstop {
-                index: 1,
-                start: 3,
-                end: 7,
-            },
-            SnippetTabstop {
-                index: 2,
-                start: 8,
-                end: 11,
-            },
-            SnippetTabstop {
-                index: 0,
-                start: 15,
-                end: 15,
-            },
-        ],
-    );
     pane.tabs.push(tab);
     pane.active = 0;
 

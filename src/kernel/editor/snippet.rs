@@ -1,0 +1,274 @@
+//! 代码片段：带占位符的文字，以及插入之后用 Tab 在占位符之间跳转。
+
+use super::state::EditorTabState;
+use super::viewport;
+use crate::models::{EditOp, Granularity, OpKind, Selection};
+use std::iter::Peekable;
+use std::ops::Range;
+use std::str::Chars;
+
+/// 一个占位符，位置是字符偏移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tabstop {
+    pub index: u32,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// 展开之后的片段。占位符按跳转的顺序排列，`$0` 在最后，编号不重复。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snippet {
+    pub text: String,
+    pub tabstops: Vec<Tabstop>,
+}
+
+impl Snippet {
+    pub fn plain(text: String) -> Self {
+        Self {
+            text,
+            tabstops: Vec::new(),
+        }
+    }
+
+    /// 解析 LSP 的片段语法：`$1`、`${1:默认值}`、`${1|选项,…|}`，`${变量:默认值}` 只留默认值。
+    pub fn parse(source: &str) -> Self {
+        let mut parser = Parser {
+            source: source.chars().peekable(),
+            snippet: Self::default(),
+            len: 0,
+        };
+        parser.parse(false);
+        let mut snippet = parser.snippet;
+        // 同一个编号出现多次时，留下带默认值的那个。
+        let order = |stop: &Tabstop| (stop.index == 0, stop.index, stop.start == stop.end);
+        snippet.tabstops.sort_by_key(order);
+        snippet.tabstops.dedup_by_key(|stop| stop.index);
+        snippet
+    }
+
+    /// 第二行起都加上 `indent`；本来就缩进好的不动。
+    pub fn indented(self, indent: &str) -> Self {
+        let is_indented = |line: &str| line.trim().is_empty() || line.starts_with(indent);
+        if self.text.split('\n').skip(1).all(is_indented) {
+            return self;
+        }
+        let indent_chars = indent.chars().count();
+        // 前面有几个换行，就往后移几份缩进。
+        let shift = |index: usize| {
+            let before = self.text.chars().take(index);
+            index + before.filter(|ch| *ch == '\n').count() * indent_chars
+        };
+        let tabstops = self.tabstops.iter().map(|stop| Tabstop {
+            index: stop.index,
+            start: shift(stop.start),
+            end: shift(stop.end),
+        });
+        Self {
+            tabstops: tabstops.collect(),
+            text: self.text.replace('\n', &format!("\n{indent}")),
+        }
+    }
+}
+
+struct Parser<'a> {
+    source: Peekable<Chars<'a>>,
+    snippet: Snippet,
+    /// 已经展开的字符数。
+    len: usize,
+}
+
+impl Parser<'_> {
+    fn push(&mut self, ch: char) {
+        self.snippet.text.push(ch);
+        self.len += 1;
+    }
+
+    /// `nested` 时读到配对的 `}` 为止，否则读到结尾。
+    fn parse(&mut self, nested: bool) {
+        while let Some(ch) = self.source.next() {
+            match ch {
+                '}' if nested => return,
+                '\\' => {
+                    let escaped = self.source.next_if(|ch| "\\$}{,|".contains(*ch));
+                    self.push(escaped.unwrap_or(ch));
+                }
+                '$' => match self.source.peek() {
+                    Some('{') => {
+                        self.source.next();
+                        self.placeholder();
+                    }
+                    Some(ch) if ch.is_ascii_digit() => {
+                        let index = self.name(|ch| ch.is_ascii_digit());
+                        self.add_tabstop(&index, self.len);
+                    }
+                    _ => self.push(ch),
+                },
+                _ => self.push(ch),
+            }
+        }
+    }
+
+    /// `${` 之后的部分。
+    fn placeholder(&mut self) {
+        let name = self.name(|ch| ch == '_' || ch.is_alphanumeric());
+        let start = self.len;
+        match self.source.next() {
+            Some(':') => self.parse(true),
+            Some('|') => {
+                let first = self.name(|ch| !matches!(ch, ',' | '|'));
+                first.chars().for_each(|ch| self.push(ch));
+                self.source.by_ref().find(|ch| *ch == '}');
+            }
+            Some('}') | None => {}
+            // 变量的正则替换之类，不支持，跳过。
+            Some(_) => {
+                self.source.by_ref().find(|ch| *ch == '}');
+            }
+        }
+        self.add_tabstop(&name, start);
+    }
+
+    fn name(&mut self, is_part: impl Fn(char) -> bool) -> String {
+        let next = || self.source.next_if(|ch| is_part(*ch));
+        std::iter::from_fn(next).collect()
+    }
+
+    fn add_tabstop(&mut self, index: &str, start: usize) {
+        if let Ok(index) = index.parse() {
+            self.snippet.tabstops.push(Tabstop {
+                index,
+                start,
+                end: self.len,
+            });
+        }
+    }
+}
+
+/// 正在逐个填写的占位符，位置是在文件里的字符偏移。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SnippetSession {
+    tabstops: Vec<Tabstop>,
+    active: usize,
+}
+
+impl EditorTabState {
+    /// 片段刚插入到 `start`：光标跳到第一个占位符，之后可以用 Tab 逐个跳。
+    pub(crate) fn begin_snippet(&mut self, start: usize, snippet: &Snippet, tab_size: u8) {
+        let tabstops = snippet.tabstops.iter().map(|stop| Tabstop {
+            index: stop.index,
+            start: start + stop.start,
+            end: start + stop.end,
+        });
+        let tabstops: Vec<Tabstop> = tabstops.collect();
+        let Some(first) = tabstops.first().copied() else {
+            return;
+        };
+        // 只有 `$0` 时光标放过去就完了，没有可跳的。
+        self.snippet_session = (first.index > 0).then_some(SnippetSession {
+            tabstops,
+            active: 0,
+        });
+        self.select_tabstop(first, tab_size);
+    }
+
+    pub(crate) fn cancel_snippet_session(&mut self) {
+        self.snippet_session = None;
+    }
+
+    /// 正在填写的占位符，用来在编辑区标出来。
+    pub fn active_tabstop(&self) -> Option<Range<(usize, usize)>> {
+        let session = self.snippet_session.as_ref()?;
+        let stop = session.tabstops[session.active];
+        let start = self.buffer.cursor_pos_from_char_offset(stop.start);
+        Some(start..self.buffer.cursor_pos_from_char_offset(stop.end))
+    }
+
+    pub(super) fn snippet_move_next(&mut self, tab_size: u8) -> bool {
+        let Some(session) = self.snippet_session.as_mut() else {
+            return false;
+        };
+        let Some(next) = session.tabstops.get(session.active + 1).copied() else {
+            self.snippet_session = None;
+            return false;
+        };
+        session.active += 1;
+        self.select_tabstop(next, tab_size);
+        true
+    }
+
+    pub(super) fn snippet_move_prev(&mut self, tab_size: u8) -> bool {
+        let Some(session) = self.snippet_session.as_mut() else {
+            return false;
+        };
+        let Some(active) = session.active.checked_sub(1) else {
+            return false;
+        };
+        session.active = active;
+        let stop = session.tabstops[active];
+        self.select_tabstop(stop, tab_size);
+        true
+    }
+
+    fn select_tabstop(&mut self, stop: Tabstop, tab_size: u8) {
+        let start = self.buffer.cursor_pos_from_char_offset(stop.start);
+        let end = self.buffer.cursor_pos_from_char_offset(stop.end);
+        let selection = (start != end).then(|| {
+            let mut selection = Selection::new(start, Granularity::Char);
+            selection.update_cursor(end, self.buffer.rope());
+            selection
+        });
+        self.buffer.set_selection(selection);
+        self.buffer.set_cursor(end.0, end.1);
+        self.reset_cursor_goal_col();
+        self.viewport.follow_cursor = true;
+        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
+    }
+
+    /// 正文改了：改在当前占位符里就跟着调整，改到别处就不再跳转。
+    pub(super) fn snippet_apply_edit(&mut self, op: &EditOp) {
+        let Some(session) = self.snippet_session.as_mut() else {
+            return;
+        };
+        let (start, end, inserted) = match &op.kind {
+            OpKind::Insert { char_offset, text } => (*char_offset, *char_offset, text.as_str()),
+            OpKind::Delete { start, end, .. } => (*start, *end, ""),
+            OpKind::Replace {
+                start,
+                end,
+                inserted,
+                ..
+            } => (*start, *end, inserted.as_str()),
+            OpKind::Batch { .. } => {
+                self.snippet_session = None;
+                return;
+            }
+        };
+        let active = session.tabstops[session.active];
+        let is_inside = active.start <= start && end <= active.end;
+        // 到了 `$0` 就是写完了。
+        if !is_inside || active.index == 0 {
+            self.snippet_session = None;
+            return;
+        }
+
+        let inserted_len = inserted.chars().count();
+        let shift = |offset: usize| offset + inserted_len - (end - start);
+        for (idx, stop) in session.tabstops.iter_mut().enumerate() {
+            let is_around = stop.start <= active.start && active.end <= stop.end;
+            if idx != session.active && stop.start >= active.end {
+                stop.start = shift(stop.start);
+                stop.end = shift(stop.end);
+            } else if idx == session.active || is_around {
+                stop.end = shift(stop.end);
+            } else if stop.end > active.start {
+                // 套在里面的占位符，改动之后说不清还在不在。
+                self.snippet_session = None;
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/kernel/editor/snippet.rs"]
+mod tests;

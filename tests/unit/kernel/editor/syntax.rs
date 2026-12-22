@@ -1598,60 +1598,6 @@ func main() {}
     );
 }
 
-#[test]
-fn syntax_identifier_bounds_and_member_access_queries_follow_cursor() {
-    let rope = Rope::from_str("foo::bar");
-
-    assert_eq!(
-        member_access_context_at(&rope, "foo::".chars().count()),
-        Some(SyntaxMemberAccessKind::Scope)
-    );
-    assert_eq!(
-        identifier_bounds_at(&rope, "foo::bar".chars().count()),
-        Some((5, 8))
-    );
-}
-
-#[test]
-fn syntax_line_directive_context_tracks_c_include_bounds() {
-    let src = "#include <vec";
-    let rope = Rope::from_str(src);
-
-    assert_eq!(
-        line_directive_context_at(Some(LanguageId::Cpp), &rope, src.chars().count()),
-        SyntaxDirectiveContext::Include {
-            bounds: Some((10, 13)),
-            delimiter: Some(SyntaxIncludeDelimiter::Angle),
-        }
-    );
-}
-
-#[test]
-fn syntax_line_directive_context_tracks_hash_and_include_without_delimiter() {
-    let hash = "#";
-    let hash_rope = Rope::from_str(hash);
-
-    assert_eq!(
-        line_directive_context_at(Some(LanguageId::Cpp), &hash_rope, hash.chars().count()),
-        SyntaxDirectiveContext::Directive
-    );
-
-    let include = "#include ";
-    let include_rope = Rope::from_str(include);
-
-    assert_eq!(
-        line_directive_context_at(
-            Some(LanguageId::Cpp),
-            &include_rope,
-            include.chars().count()
-        ),
-        SyntaxDirectiveContext::Include {
-            bounds: None,
-            delimiter: None,
-        }
-    );
-}
-
 /// 随便编辑一通，每步都和从头解析的结果比较。
 #[test]
 fn incremental_highlights_always_match_a_fresh_parse() {

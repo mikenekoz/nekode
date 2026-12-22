@@ -1,7 +1,9 @@
 use super::*;
 use crate::kernel::services::ports::{
-    EditorConfig, LspFoldingRange, LspInlayHint, LspPosition, LspRange,
+    EditorConfig, LspFoldingRange, LspHoverBlock, LspInlayHint, LspMarkup, LspParameterLabel,
+    LspPosition, LspRange, LspSignatureHelpPayload, LspSignatureInfo,
 };
+use crate::kernel::state::HoverSection;
 use crate::models::FileTree;
 use std::path::Path;
 
@@ -91,4 +93,89 @@ fn results_for_an_old_version_are_dropped() {
     let _ = store.dispatch(Action::RunCommand(Command::InsertChar('x')));
     let _ = store.dispatch(stale);
     assert!(tab(&store).inlay_hint_line(1).is_none());
+}
+
+#[test]
+fn hover_sections_keep_their_order_no_matter_which_comes_first() {
+    let (mut store, _) = store_with_rust_file();
+    let mut answer = |session, section, blocks: &[LspHoverBlock]| {
+        let blocks = blocks.to_vec();
+        let _ = store.dispatch(Action::LspHover {
+            session,
+            section,
+            blocks,
+        });
+        store.state.ui.hover.display_text()
+    };
+    let code = LspHoverBlock::Code {
+        language: Some("rust".to_string()),
+        code: "fn a();\n".to_string(),
+    };
+    let text = |text: &str| LspHoverBlock::PlainText(text.to_string());
+
+    assert_eq!(answer(2, HoverSection::Implementation, &[]), None);
+    let shown = answer(
+        2,
+        HoverSection::Definition,
+        &[text("Definition: a.rs:1"), code],
+    );
+    let definition = "Definition: a.rs:1\n\n```rust\nfn a();\n```";
+    assert_eq!(shown.as_deref(), Some(definition));
+    let shown = answer(2, HoverSection::Description, &[text(" docs\n"), text(" ")]);
+    let both = format!("docs\n\n---\n\n{definition}");
+    assert_eq!(shown.as_ref(), Some(&both));
+
+    // 上一次悬浮的回答来晚了。
+    let shown = answer(1, HoverSection::Implementation, &[text("stale")]);
+    assert_eq!(shown, Some(both));
+    let shown = answer(3, HoverSection::Description, &[text("next")]);
+    assert_eq!(shown.as_deref(), Some("next"));
+}
+
+#[test]
+fn signature_help_lives_as_long_as_the_cursor_is_in_the_call() {
+    let (mut store, _) = store_with_rust_file();
+    let press = |store: &mut Store, command| {
+        let result = store.dispatch(Action::RunCommand(command));
+        let asked = |effect: &Effect| matches!(effect, Effect::LspSignatureHelpRequest { .. });
+        result.effects.iter().any(asked)
+    };
+    let answer = || Action::LspSignatureHelp {
+        payload: LspSignatureHelpPayload {
+            signatures: vec![
+                LspSignatureInfo {
+                    label: "fn f(甲: i32, b: i32)".to_string(),
+                    documentation: Some(LspMarkup::Markdown("Adds.".to_string())),
+                    parameters: vec![
+                        LspParameterLabel::Offsets { start: 5, end: 11 },
+                        LspParameterLabel::Simple("b: i32".to_string()),
+                    ],
+                },
+                LspSignatureInfo {
+                    label: "fn f()".to_string(),
+                    documentation: None,
+                    parameters: Vec::new(),
+                },
+            ],
+            active_signature: None,
+            active_parameter: None,
+        },
+    };
+    let text = |store: &Store| store.state.ui.signature_help.text.clone();
+
+    assert!(
+        !press(&mut store, Command::InsertChar(',')),
+        "not in a call"
+    );
+    assert!(press(&mut store, Command::InsertChar('(')));
+    let _ = store.dispatch(answer());
+    let shown = text(&store);
+    assert_eq!(shown.as_deref(), Some("fn f([甲: i32], b: i32) (2)\nAdds."));
+
+    press(&mut store, Command::InsertChar('1'));
+    assert_eq!(text(&store), shown);
+    press(&mut store, Command::DeleteBackward);
+    assert_eq!(text(&store), shown);
+    press(&mut store, Command::CursorLeft);
+    assert!(!store.state.ui.signature_help.is_active());
 }

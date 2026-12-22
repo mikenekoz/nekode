@@ -2,9 +2,8 @@
 
 use super::Workbench;
 use crate::core::Command;
+use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::EditorTabState;
-use crate::kernel::language::adapter::adapter_for_tab;
-use crate::kernel::language::LanguageRuntimeContext;
 use crate::kernel::lsp_registry::is_lsp_source_path;
 use crate::kernel::services::adapters::lsp::HoverRequestOptions;
 use crate::kernel::services::adapters::LspService;
@@ -227,9 +226,9 @@ impl Workbench {
         let Some((tab, path)) = self.lsp_editing_tab() else {
             return;
         };
-        let interaction = adapter_for_tab(tab).interaction();
+        let rules = rules_for(tab.language());
         let is_typing = match cmd {
-            Command::InsertChar(ch) => interaction.debounce_triggered_by_char(*ch),
+            Command::InsertChar(ch) => rules.asks_after(*ch),
             Command::DeleteBackward | Command::DeleteForward => true,
             _ => false,
         };
@@ -246,9 +245,7 @@ impl Workbench {
             }
         }
 
-        let syntax = adapter_for_tab(tab).syntax().syntax_facts(tab);
-        let runtime = LanguageRuntimeContext::new(tab.language(), tab, syntax);
-        if interaction.context_allows_completion(&runtime) {
+        if rules.completes_at(&CodeContext::at_cursor(tab)) {
             self.run_command(Command::LspCompletion);
         }
     }
@@ -257,7 +254,7 @@ impl Workbench {
     pub(super) fn poll_idle_hover(&mut self) -> bool {
         let ui = &self.store.state().ui;
         let occupied =
-            ui.completion.is_active() || ui.signature_help.visible || ui.hover.is_active();
+            ui.completion.is_active() || ui.signature_help.text.is_some() || ui.hover.is_active();
         if occupied
             || !self.editor_in_front()
             || self.last_input_at.elapsed() < super::HOVER_IDLE_DELAY

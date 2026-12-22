@@ -290,7 +290,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
         completion.visible
             && (0..completion.visible_len())
                 .filter_map(|idx| completion.visible_item(idx))
-                .any(|item| item.label == "stubItem")
+                .any(|item| item.raw.label == "stubItem")
     });
 
     let def = KeyEvent {
@@ -636,7 +636,7 @@ fn test_hover_and_completion_work_for_python_go_and_js_ts() {
             completion.visible
                 && (0..completion.visible_len())
                     .filter_map(|idx| completion.visible_item(idx))
-                    .any(|item| item.label == "stubItem")
+                    .any(|item| item.raw.label == "stubItem")
         });
 
         let _ = workbench.handle_input(&InputEvent::Key(close));
@@ -763,7 +763,7 @@ fn test_completion_debounce_triggers_for_python() {
         completion.visible
             && (0..completion.visible_len())
                 .filter_map(|idx| completion.visible_item(idx))
-                .any(|item| item.label == "stubItem")
+                .any(|item| item.raw.label == "stubItem")
     });
 }
 
@@ -1131,19 +1131,14 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
 
     let visible_items = (0..workbench.state().ui.completion.visible_len())
         .filter_map(|i| {
-            workbench
-                .state()
-                .ui
-                .completion
-                .visible_record(i)
-                .map(|item| {
-                    (
-                        i,
-                        item.entry.label.clone(),
-                        item.raw.insert_text.clone(),
-                        item.entry.commit.insert.text.clone(),
-                    )
-                })
+            workbench.state().ui.completion.visible_item(i).map(|item| {
+                (
+                    i,
+                    item.raw.label.clone(),
+                    item.raw.insert_text.clone(),
+                    item.insertion.text.clone(),
+                )
+            })
         })
         .collect::<Vec<_>>();
     eprintln!("[e2e] rust-analyzer visible completions: {visible_items:#?}");
@@ -1169,27 +1164,27 @@ fn test_real_rust_analyzer_completion_preserves_placeholder_text() {
         }));
     }
 
-    if let Some(item) = workbench.state().ui.completion.selected_record() {
+    if let Some(item) = workbench.state().ui.completion.selected_item() {
         eprintln!(
-            "[e2e] selected completion label={:?} raw_insert={:?} normalized_insert={:?} data_present={} resolve_state={:?}",
-            item.entry.label,
+            "[e2e] selected completion label={:?} raw_insert={:?} normalized_insert={:?} data_present={} needs_resolve={:?}",
+            item.raw.label,
             item.raw.insert_text,
-            item.entry.commit.insert.text,
+            item.insertion.text,
             item.raw.data.is_some(),
-            item.entry.resolve_state,
+            item.needs_resolve,
         );
     }
 
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
-        let Some(item) = w.state().ui.completion.selected_record() else {
+        let Some(item) = w.state().ui.completion.selected_item() else {
             return false;
         };
 
-        item.entry.label.contains("insert")
+        item.raw.label.contains("insert")
             && item.raw.insert_text_format
                 == zcode::kernel::services::ports::LspInsertTextFormat::Snippet
-            && item.entry.commit.insert.text.contains("insert(")
-            && !item.entry.commit.insert.text.contains("insert(, )")
+            && item.insertion.text.contains("insert(")
+            && !item.insertion.text.contains("insert(, )")
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -2008,7 +2003,7 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
         w.state().ui.completion.visible
             && (0..w.state().ui.completion.visible_len())
                 .filter_map(|i| w.state().ui.completion.visible_item(i))
-                .any(|item| item.label == "stubSnippet")
+                .any(|item| item.raw.label == "stubSnippet")
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -2022,9 +2017,10 @@ fn test_lsp_completion_resolve_and_confirm_applies_snippet_and_auto_import() {
         let Some(item) = completion.selected_item() else {
             return false;
         };
-        item.label == "stubSnippet"
-            && item.detail.as_deref() == Some("resolved:2")
+        item.raw.label == "stubSnippet"
+            && item.raw.detail.as_deref() == Some("resolved:2")
             && item
+                .raw
                 .documentation
                 .as_deref()
                 .is_some_and(|d| d.contains("stub resolved docs for 2"))
@@ -2105,7 +2101,7 @@ fn test_lsp_completion_auto_import_uses_full_sync_after_multi_edit_apply() {
         w.state().ui.completion.visible
             && (0..w.state().ui.completion.visible_len())
                 .filter_map(|i| w.state().ui.completion.visible_item(i))
-                .any(|item| item.label == "stubSnippet")
+                .any(|item| item.raw.label == "stubSnippet")
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -2119,7 +2115,7 @@ fn test_lsp_completion_auto_import_uses_full_sync_after_multi_edit_apply() {
         let Some(item) = completion.selected_item() else {
             return false;
         };
-        item.label == "stubSnippet" && item.detail.as_deref() == Some("resolved:2")
+        item.raw.label == "stubSnippet" && item.raw.detail.as_deref() == Some("resolved:2")
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -2289,7 +2285,7 @@ fn test_lsp_completion_session_reuse_skips_extra_requests() {
         completion.visible
             && completion
                 .visible_item(0)
-                .and_then(|item| item.detail.as_deref())
+                .and_then(|item| item.raw.detail.as_deref())
                 .is_some_and(|d| d == "resolved:1")
     });
 
@@ -2762,7 +2758,7 @@ fn test_completion_closes_after_deleting_trigger() {
         w.state().ui.completion.visible
             && (0..w.state().ui.completion.visible_len())
                 .filter_map(|i| w.state().ui.completion.visible_item(i))
-                .any(|item| item.label == "stubItem")
+                .any(|item| item.raw.label == "stubItem")
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -2835,7 +2831,7 @@ fn test_completion_filters_items_while_typing() {
         completion.visible
             && (0..completion.visible_len())
                 .filter_map(|idx| completion.visible_item(idx))
-                .any(|item| item.label == "stubSnippet")
+                .any(|item| item.raw.label == "stubSnippet")
     });
 
     for ch in "stubI".chars() {
@@ -2859,7 +2855,7 @@ fn test_completion_filters_items_while_typing() {
                 .completion
                 .all_items
                 .get(*idx)
-                .map(|item| item.entry.label.as_str())
+                .map(|item| item.raw.label.as_str())
         })
         .collect::<Vec<_>>();
     assert_eq!(labels, vec!["stubItem", "stubItem2"]);
@@ -3102,7 +3098,7 @@ fn test_signature_help_closes_after_cursor_leaves_call() {
     }));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        w.state().ui.signature_help.display_text().is_some()
+        w.state().ui.signature_help.text.is_some()
     });
 
     let _ = workbench.handle_input(&InputEvent::Key(KeyEvent {
@@ -3126,7 +3122,7 @@ fn test_signature_help_closes_after_cursor_leaves_call() {
         drain_runtime_messages(&mut workbench, &rx);
         workbench.tick();
         assert!(
-            !workbench.state().ui.signature_help.visible,
+            workbench.state().ui.signature_help.text.is_none(),
             "signature help popup did not close: {:?}",
             workbench.state().ui.signature_help
         );
@@ -3188,7 +3184,7 @@ fn test_signature_help_closes_after_mouse_moves_cursor_outside_call() {
     }));
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
-        w.state().ui.signature_help.display_text().is_some()
+        w.state().ui.signature_help.text.is_some()
     });
 
     let (call_x, call_y) =
@@ -3207,7 +3203,7 @@ fn test_signature_help_closes_after_mouse_moves_cursor_outside_call() {
     workbench.tick();
 
     assert!(
-        !workbench.state().ui.signature_help.visible,
+        workbench.state().ui.signature_help.text.is_none(),
         "signature help popup did not close after mouse move: {:?}",
         workbench.state().ui.signature_help
     );
@@ -3263,7 +3259,7 @@ fn test_signature_help_does_not_open_on_comma_when_inactive() {
     }
 
     assert!(
-        !workbench.state().ui.signature_help.visible,
+        workbench.state().ui.signature_help.text.is_none(),
         "expected signature help inactive before typing comma"
     );
 

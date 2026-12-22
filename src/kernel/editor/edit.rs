@@ -1,12 +1,9 @@
 use crate::core::Command;
-use crate::kernel::language::adapter_for;
-use crate::kernel::language::IndentUnit;
+use crate::kernel::language::{EditingRules, IndentUnit};
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::cursor_set;
 use crate::models::edit_op::BatchEdit;
-use crate::models::{
-    slice_to_cow, EditOp, Granularity, OpId, OpKind, SecondaryCursor, Selection, TextBuffer,
-};
+use crate::models::{slice_to_cow, EditOp, Granularity, OpId, OpKind, SecondaryCursor, Selection};
 use compact_str::CompactString;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -44,85 +41,6 @@ struct CursorEditRecord {
     cursor_char: usize,
     selection: Option<SelectionChars>,
     goal_col: Option<usize>,
-}
-
-#[derive(Clone, Debug)]
-struct EmptyPairReplacePlan {
-    start_char: usize,
-    end_char: usize,
-    inserted: String,
-    cursor_after: (usize, usize),
-    cursor_after_char_offset: usize,
-}
-
-fn empty_pair_replace_plan(
-    buffer: &TextBuffer,
-    cursor: (usize, usize),
-    open: &str,
-    close: &str,
-    indent: IndentUnit,
-) -> Option<EmptyPairReplacePlan> {
-    let (row, col) = cursor;
-    let slice = buffer.line_slice(row)?;
-
-    let line_cow = slice_to_cow(slice);
-    let line = line_cow.strip_suffix('\n').unwrap_or(&line_cow);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let graphemes: Vec<&str> = line.graphemes(true).collect();
-    let len = graphemes.len();
-    let col = col.min(len);
-
-    let is_ws = |g: &str| g.chars().all(|c| c.is_whitespace());
-
-    let left = graphemes[..col].iter().rposition(|&g| !is_ws(g));
-    let right = graphemes[col..]
-        .iter()
-        .position(|&g| !is_ws(g))
-        .map(|i| i + col);
-
-    let (left, right) = match (left, right) {
-        (Some(l), Some(r)) => (l, r),
-        _ => return None,
-    };
-
-    if graphemes[left] != open || graphemes[right] != close || left >= right {
-        return None;
-    }
-    if !(left + 1..right).all(|i| is_ws(graphemes[i])) {
-        return None;
-    }
-
-    let indent_end = line
-        .bytes()
-        .position(|b| b != b' ' && b != b'\t')
-        .unwrap_or(line.len());
-    let base_indent = &line[..indent_end];
-    let base_indent_chars = base_indent.chars().count();
-    let indent_str = indent.as_str();
-    // 缩进单位是 1~2 个 `\t`，每个 Tab 占一个 grapheme 列。
-    let indent_cols = indent_str.chars().count();
-
-    let mut inserted =
-        String::with_capacity(1 + base_indent.len() + indent_str.len() + 1 + base_indent.len());
-    inserted.push('\n');
-    inserted.push_str(base_indent);
-    inserted.push_str(indent_str);
-    inserted.push('\n');
-    inserted.push_str(base_indent);
-
-    let start_char = buffer.pos_to_char((row, left + 1));
-    let end_char = buffer.pos_to_char((row, right));
-
-    let cursor_after = (row.saturating_add(1), base_indent_chars + indent_cols);
-    let cursor_after_char_offset = start_char + 1 + base_indent_chars + indent_cols;
-
-    Some(EmptyPairReplacePlan {
-        start_char,
-        end_char,
-        inserted,
-        cursor_after,
-        cursor_after_char_offset,
-    })
 }
 
 fn batch_edit_from_op(op: &EditOp) -> BatchEdit {
@@ -719,7 +637,8 @@ impl EditorTabState {
                 }
 
                 if config.auto_indent && !self.in_string_or_comment() {
-                    if let Some(close) = self.editing_policy().auto_pair_closing_for(c) {
+                    let pairs = self.editing_rules().pairs;
+                    if let Some((_, close)) = pairs.iter().copied().find(|(open, _)| *open == c) {
                         let op = self.insert_pair_op(c, close, parent);
                         ops.push(op);
                         self.reset_cursor_goal_col();
@@ -733,7 +652,7 @@ impl EditorTabState {
             }
             Command::InsertNewline => {
                 if config.auto_indent && !self.in_string_or_comment() {
-                    if let Some(op) = self.expand_electric_enter_op(parent) {
+                    if let Some(op) = self.open_block_op(parent) {
                         ops.push(op);
                         self.reset_cursor_goal_col();
                         return DryExecution { changed: true, ops };
@@ -1030,9 +949,8 @@ impl EditorTabState {
                 }
                 Command::InsertNewline => {
                     if config.auto_indent && !self.in_string_or_comment_at(record.cursor_char) {
-                        let cursor = self.buffer.cursor_pos_from_char_offset(record.cursor_char);
-                        if let Some(plan) = self.electric_enter_plan(cursor) {
-                            return plan.start_char;
+                        if let Some(block) = self.empty_block_at(record.cursor_char) {
+                            return block.start;
                         }
                     }
                     record.cursor_char
@@ -1059,16 +977,6 @@ impl EditorTabState {
         let byte_offset = self.buffer.rope().char_to_byte(char_offset);
         self.syntax()
             .is_some_and(|syntax| syntax.is_in_string_or_comment(byte_offset))
-    }
-
-    fn empty_pair_replace_plan(
-        &self,
-        cursor: (usize, usize),
-        open: &str,
-        close: &str,
-    ) -> Option<EmptyPairReplacePlan> {
-        let indent = self.indent_unit();
-        empty_pair_replace_plan(&self.buffer, cursor, open, close, indent)
     }
 
     fn delete_to_line_end_op(&mut self, parent: OpId) -> Option<EditOp> {
@@ -1557,8 +1465,8 @@ impl EditorTabState {
         self.commit_op(op, tab_size);
     }
 
-    fn editing_policy(&self) -> &'static dyn crate::kernel::language::LanguageEditingPolicy {
-        adapter_for(self.language()).editing()
+    fn editing_rules(&self) -> EditingRules {
+        EditingRules::of(self.language())
     }
 
     /// 当前 buffer 的缩进单位；未知语言（None）退到默认一个 Tab。
@@ -1568,41 +1476,48 @@ impl EditorTabState {
             .unwrap_or(IndentUnit::OneTab)
     }
 
-    fn electric_enter_plan(&self, cursor: (usize, usize)) -> Option<EmptyPairReplacePlan> {
-        self.editing_policy()
-            .delimiter_rules()
-            .iter()
-            .filter(|rule| rule.electric_enter)
-            .find_map(|rule| {
-                let mut open_buf = [0u8; 4];
-                let mut close_buf = [0u8; 4];
-                self.empty_pair_replace_plan(
-                    cursor,
-                    rule.open.encode_utf8(&mut open_buf),
-                    rule.close.encode_utf8(&mut close_buf),
-                )
-            })
+    /// 光标夹在 `{ }` 这样一对括号中间时，括号之间的空白。
+    fn empty_block_at(&self, cursor: usize) -> Option<Range<usize>> {
+        let rope = self.buffer.rope();
+        let is_blank = |ch: &char| ch.is_whitespace() && !matches!(ch, '\n' | '\r');
+        let before = rope.chars_at(cursor).reversed().take_while(is_blank);
+        let after = rope.chars_at(cursor).take_while(is_blank);
+        let block = cursor - before.count()..cursor + after.count();
+        let open = rope.get_char(block.start.checked_sub(1)?)?;
+        let close = rope.get_char(block.end)?;
+        let blocks = self.editing_rules().blocks;
+        blocks.contains(&(open, close)).then_some(block)
     }
 
-    fn expand_electric_enter_op(&mut self, parent: OpId) -> Option<EditOp> {
-        for rule in self
-            .editing_policy()
-            .delimiter_rules()
-            .iter()
-            .filter(|rule| rule.electric_enter)
-        {
-            let mut open_buf = [0u8; 4];
-            let mut close_buf = [0u8; 4];
-            if let Some(op) = self.expand_empty_pair_op(
-                rule.open.encode_utf8(&mut open_buf),
-                rule.close.encode_utf8(&mut close_buf),
-                parent,
-            ) {
-                return Some(op);
-            }
+    /// 在空括号里按回车：右括号另起一行，光标停在中间缩进好的空行上。
+    fn open_block_op(&mut self, parent: OpId) -> Option<EditOp> {
+        if self.buffer.has_selection() {
+            return None;
         }
+        let cursor = self.buffer.cursor_char_offset();
+        let block = self.empty_block_at(cursor)?;
+        let indent = self.line_indent_before(cursor);
+        let unit = self.indent_unit().as_str();
+        let inserted = format!("\n{indent}{unit}\n{indent}");
+        let inner_col = indent.chars().count() + unit.chars().count();
+        Some(self.buffer.replace_range_op(
+            block.start,
+            block.end,
+            &inserted,
+            (self.buffer.cursor().0 + 1, inner_col),
+            block.start + 1 + inner_col,
+            parent,
+        ))
+    }
 
-        None
+    /// `cursor` 所在行开头的空白，到 `cursor` 为止。
+    pub(crate) fn line_indent_before(&self, cursor: usize) -> String {
+        let rope = self.buffer.rope();
+        let line_start = rope.line_to_char(rope.char_to_line(cursor));
+        rope.slice(line_start..cursor)
+            .chars()
+            .take_while(|ch| matches!(ch, ' ' | '\t'))
+            .collect()
     }
 
     fn try_skip_closing(&mut self, c: char, tab_size: u8) -> bool {
@@ -1641,55 +1556,22 @@ impl EditorTabState {
     }
 
     fn insert_newline_with_indent_op(&mut self, parent: OpId) -> EditOp {
-        let row = self.buffer.cursor().0;
-        let cursor_char_offset = self.buffer.cursor_char_offset();
-        let in_string_or_comment = self.in_string_or_comment();
+        let cursor = self.buffer.cursor_char_offset();
+        let mut text = format!("\n{}", self.line_indent_before(cursor));
         let rope = self.buffer.rope();
-        let line_start = rope.line_to_char(row);
-        let before_cursor = slice_to_cow(rope.slice(line_start..cursor_char_offset));
-        let before_cursor = before_cursor.as_ref();
-
-        let mut indent = String::new();
-        for ch in before_cursor.chars() {
-            if ch == ' ' || ch == '\t' {
-                indent.push(ch);
-            } else {
-                break;
-            }
+        let line_start = rope.line_to_char(rope.char_to_line(cursor));
+        let last = rope
+            .chars_at(cursor)
+            .reversed()
+            .take(cursor - line_start)
+            .find(|ch| !matches!(ch, ' ' | '\t'));
+        if last.is_some()
+            && last == self.editing_rules().block_start
+            && !self.in_string_or_comment()
+        {
+            text.push_str(self.indent_unit().as_str());
         }
-
-        let trimmed = before_cursor.trim_end_matches([' ', '\t']);
-        if !in_string_or_comment {
-            let extra_levels = self.editing_policy().newline_indent_extra_levels(trimmed);
-            if extra_levels > 0 {
-                let unit = self.indent_unit();
-                indent.push_str(&unit.as_str().repeat(extra_levels as usize));
-            }
-        }
-
-        let mut text = String::with_capacity(1 + indent.len());
-        text.push('\n');
-        text.push_str(&indent);
-
         self.buffer.insert_str_op(&text, parent)
-    }
-
-    fn expand_empty_pair_op(&mut self, open: &str, close: &str, parent: OpId) -> Option<EditOp> {
-        if self.buffer.has_selection() {
-            return None;
-        }
-
-        let indent = self.indent_unit();
-        let (row, col) = self.buffer.cursor();
-        let plan = empty_pair_replace_plan(&self.buffer, (row, col), open, close, indent)?;
-        Some(self.buffer.replace_range_op(
-            plan.start_char,
-            plan.end_char,
-            &plan.inserted,
-            plan.cursor_after,
-            plan.cursor_after_char_offset,
-            parent,
-        ))
     }
 
     pub fn insert_text(&mut self, text: &str, tab_size: u8) -> bool {

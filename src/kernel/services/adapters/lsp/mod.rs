@@ -12,18 +12,19 @@ use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::kernel::language::adapter::adapter_for;
-use crate::kernel::language::{LanguageId, LspLaunchContext, LspLaunchPlan};
 use crate::kernel::lsp_registry::ProjectRoots;
 use crate::kernel::lsp_status::LspServerPhase;
 use crate::kernel::Action;
 
 mod convert;
+mod definition_preview;
+mod launch;
 mod process;
 mod requests;
 mod sync;
 mod wire;
 
+use launch::launch_plan;
 use wire::{LspProcess, LspRequestKind};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -124,51 +125,39 @@ impl LspService {
         true
     }
 
-    fn default_launch_plan(&self, language: LanguageId, key: &LspClientKey) -> LspLaunchPlan {
-        adapter_for(Some(language))
-            .lsp_launch()
-            .default_launch_plan(&LspLaunchContext {
-                workspace_root: &self.workspace_root,
-                language_root: &key.root,
-            })
-    }
-
+    /// 设置里指定的优先，没指定的部分用自己找到的。
     fn resolve_server_command(
         &self,
-        language: LanguageId,
         key: &LspClientKey,
     ) -> Option<(String, Vec<String>, Option<Value>)> {
         if let Some(global) = self.command_override.clone() {
             return Some(global);
         }
 
-        let per_server = self.server_command_overrides.get(&key.server);
-        let default = self.default_launch_plan(language, key);
-        let command = per_server
-            .and_then(|cfg| cfg.command.clone())
-            .or(default.command)?;
-        let args = per_server
-            .and_then(|cfg| cfg.args.clone())
-            .unwrap_or(default.args);
-        let initialization_options = per_server.and_then(|cfg| cfg.initialization_options.clone());
-
-        Some((command, args, initialization_options))
+        let plan = launch_plan(&self.workspace_root, key);
+        let settings = self.server_command_overrides.get(&key.server).cloned();
+        let settings = settings.unwrap_or_default();
+        let found = plan.command.map(|path| path.to_string_lossy().into_owned());
+        let default_args = || plan.args.iter().map(|arg| arg.to_string()).collect();
+        Some((
+            settings.command.or(found)?,
+            settings.args.unwrap_or_else(default_args),
+            settings.initialization_options,
+        ))
     }
 
     fn client_for_path_mut(&mut self, path: &Path) -> Option<&mut LspClient> {
-        let language = LanguageId::from_path(path)?;
         let key = self.roots.client_key(&self.workspace_root, path)?;
         if !self.clients.contains_key(&key) {
             // 每次按键都会走到这里，而查找可能要启动子进程。
             if self.missing.contains(&key) {
                 return None;
             }
-            let Some((command, args, initialization_options)) =
-                self.resolve_server_command(language, &key)
+            let Some((command, args, initialization_options)) = self.resolve_server_command(&key)
             else {
                 tracing::warn!(
-                    language = language.display_name(),
-                    hint = self.default_launch_plan(language, &key).install_hint,
+                    server = ?key.server,
+                    hint = launch_plan(&self.workspace_root, &key).install_hint,
                     "lsp server not found"
                 );
                 self.missing.insert(key.clone());

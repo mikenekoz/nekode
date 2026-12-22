@@ -1,7 +1,10 @@
 use super::*;
-use crate::kernel::language::adapter::adapter_for;
-use crate::kernel::language::{LanguageId, LspLaunchContext, LspLaunchPlan};
+use crate::kernel::services::ports::{
+    LspHoverBlock, LspMarkup, LspParameterLabel, LspSignatureHelpPayload, LspSignatureInfo,
+};
 use crate::kernel::services::KernelServiceHost;
+use crate::kernel::state::HoverSection;
+use crate::kernel::Action;
 #[cfg(unix)]
 use crate::test_support::{write_executable, TestEnv};
 use lsp_server::Message;
@@ -41,12 +44,9 @@ impl LaunchFixture {
         path
     }
 
-    fn plan(&self, language: LanguageId, language_root: &str) -> LspLaunchPlan {
-        let adapter = adapter_for(Some(language));
-        adapter.lsp_launch().default_launch_plan(&LspLaunchContext {
-            workspace_root: self.dir.path(),
-            language_root: &self.path(language_root),
-        })
+    fn plan(&self, server: LspServerKind, root: &str) -> launch::LaunchPlan {
+        let root = self.path(root);
+        launch_plan(self.dir.path(), &LspClientKey { server, root })
     }
 
     /// `main.go` 实际会用的命令、参数和初始化选项。
@@ -60,7 +60,7 @@ impl LaunchFixture {
         let key = service
             .roots
             .client_key(self.dir.path(), &self.path("main.go"));
-        let command = service.resolve_server_command(LanguageId::Go, &key.unwrap());
+        let command = service.resolve_server_command(&key.unwrap());
         command.unwrap()
     }
 }
@@ -155,7 +155,7 @@ fn language_id_for_path_matches_expected() {
 }
 
 #[test]
-fn hover_payload_preserves_block_kinds_and_range() {
+fn hover_and_signature_help_are_converted() {
     let hover = lsp_types::Hover {
         contents: lsp_types::HoverContents::Array(vec![
             lsp_types::MarkedString::String("signature".to_string()),
@@ -164,73 +164,40 @@ fn hover_payload_preserves_block_kinds_and_range() {
                 value: "fn demo()".to_string(),
             }),
         ]),
-        range: Some(lsp_types::Range::new(
-            lsp_types::Position::new(2, 4),
-            lsp_types::Position::new(2, 9),
-        )),
+        range: None,
     };
+    let expected = [
+        LspHoverBlock::Markdown("signature".to_string()),
+        LspHoverBlock::Code {
+            language: Some("rust".to_string()),
+            code: "fn demo()".to_string(),
+        },
+    ];
+    assert_eq!(convert::hover_blocks(&hover), expected);
 
-    let payload = super::convert::hover_payload(&hover).expect("hover payload");
-    assert_eq!(
-        payload.blocks,
-        vec![
-            crate::kernel::services::ports::LspHoverBlock::Markdown("signature".to_string()),
-            crate::kernel::services::ports::LspHoverBlock::Code {
-                language: Some("rust".to_string()),
-                code: "fn demo()".to_string(),
-            },
-        ]
-    );
-    let range = payload.range.expect("hover range");
-    assert_eq!(range.start.line, 2);
-    assert_eq!(range.start.character, 4);
-    assert_eq!(range.end.character, 9);
-}
-
-#[test]
-fn signature_help_payload_preserves_markup_and_parameter_offsets() {
     let help = lsp_types::SignatureHelp {
         signatures: vec![lsp_types::SignatureInformation {
             label: "demo(arg: i32)".to_string(),
-            documentation: Some(lsp_types::Documentation::MarkupContent(
-                lsp_types::MarkupContent {
-                    kind: lsp_types::MarkupKind::Markdown,
-                    value: "**docs**".to_string(),
-                },
-            )),
+            documentation: Some(lsp_types::Documentation::String("docs".to_string())),
             parameters: Some(vec![lsp_types::ParameterInformation {
                 label: lsp_types::ParameterLabel::LabelOffsets([5, 8]),
-                documentation: Some(lsp_types::Documentation::String("arg docs".to_string())),
+                documentation: None,
             }]),
-            active_parameter: Some(0),
+            active_parameter: None,
         }],
         active_signature: Some(0),
         active_parameter: Some(0),
     };
-
-    let payload = super::convert::signature_help_payload(&help).expect("signature help payload");
-    assert_eq!(payload.active_signature, Some(0));
-    assert_eq!(payload.active_parameter, Some(0));
-    assert_eq!(payload.signatures.len(), 1);
-    let signature = &payload.signatures[0];
-    assert_eq!(signature.label, "demo(arg: i32)");
-    assert_eq!(
-        signature.documentation,
-        Some(crate::kernel::services::ports::LspMarkup::Markdown(
-            "**docs**".to_string()
-        ))
-    );
-    assert_eq!(signature.parameters.len(), 1);
-    assert_eq!(
-        signature.parameters[0].label,
-        crate::kernel::services::ports::LspSignatureParameterLabel::Offsets { start: 5, end: 8 }
-    );
-    assert_eq!(
-        signature.parameters[0].documentation,
-        Some(crate::kernel::services::ports::LspMarkup::PlainText(
-            "arg docs".to_string()
-        ))
-    );
+    let expected = LspSignatureHelpPayload {
+        signatures: vec![LspSignatureInfo {
+            label: "demo(arg: i32)".to_string(),
+            documentation: Some(LspMarkup::PlainText("docs".to_string())),
+            parameters: vec![LspParameterLabel::Offsets { start: 5, end: 8 }],
+        }],
+        active_signature: Some(0),
+        active_parameter: Some(0),
+    };
+    assert_eq!(convert::signature_help_payload(&help), Some(expected));
 }
 
 #[test]
@@ -280,163 +247,54 @@ fn definition_preview_target_uses_location_link_target_range() {
     assert_eq!(range.end.line, 14);
 }
 
-#[test]
-fn hover_definition_preview_for_trait_method_stops_before_next_top_level_item() {
-    let host = KernelServiceHost::new(None);
-    let ctx = host.context();
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("runtime.rs");
-    std::fs::write(
-        &path,
-        r#"pub trait DragDropRules {
-    fn payload_for_source(&self, source: &Node) -> Option<DragPayload>;
-
-    fn can_drop(&self, payload: &DragPayload, target: &Node) -> bool;
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PressedState {
-    button: MouseButton,
-}
-"#,
-    )
-    .expect("write runtime source");
-
-    let uri = lsp_types::Url::from_file_path(&path).expect("file url");
-    let response = lsp_types::GotoDefinitionResponse::Link(vec![lsp_types::LocationLink {
+/// 服务器说定义在 `source` 的 `range`（行、列）时，悬浮窗里显示的源码。
+fn definition_preview(file: &str, source: &str, range: [(u32, u32); 2]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(file);
+    std::fs::write(&path, source).unwrap();
+    let [start, end] = range.map(|(line, col)| lsp_types::Position::new(line, col));
+    let link = lsp_types::LocationLink {
         origin_selection_range: None,
-        target_uri: uri,
-        target_range: lsp_types::Range::new(
-            lsp_types::Position::new(3, 4),
-            lsp_types::Position::new(3, 66),
-        ),
-        target_selection_range: lsp_types::Range::new(
-            lsp_types::Position::new(3, 7),
-            lsp_types::Position::new(3, 15),
-        ),
-    }]);
+        target_uri: lsp_types::Url::from_file_path(&path).unwrap(),
+        target_range: lsp_types::Range::new(start, end),
+        target_selection_range: lsp_types::Range::new(start, start),
+    };
+    let host = KernelServiceHost::new(None);
+    let kind = LspRequestKind::HoverDefinition {
+        session: 42,
+        max_lines: 400,
+    };
+    let link = lsp_types::GotoDefinitionResponse::Link(vec![link]);
+    let response = lsp_server::Response::new_ok(99.into(), link);
+    handle_response(kind, response, &host.context());
 
-    handle_response(
-        LspRequestKind::HoverDefinition {
-            session: 42,
-            max_lines: 400,
-        },
-        lsp_server::Response {
-            id: lsp_server::RequestId::from(99),
-            result: Some(serde_json::to_value(response).expect("serialize definition response")),
-            error: None,
-        },
-        &ctx,
-    );
-
-    match host.next_action().expect("hover definition action") {
-        crate::kernel::Action::LspHoverDefinitionPreview { session, payload } => {
-            assert_eq!(session, 42);
-            assert!(payload
-                .title
-                .starts_with(&format!("Definition: {}:", path.display())));
-            assert_eq!(payload.blocks.len(), 1);
-            let code = match &payload.blocks[0] {
-                crate::kernel::services::ports::LspHoverBlock::Code { code, .. } => code,
-                other => panic!("expected code block, got {:?}", other),
-            };
-            assert!(
-                code.contains("fn can_drop"),
-                "missing method signature:\n{code}"
-            );
-            assert!(
-                !code.contains("struct PressedState"),
-                "preview should stop at trait method declaration:\n{code}"
-            );
-        }
-        other => panic!("expected hover definition preview action, got {other:?}"),
-    }
-
+    let action = host.next_action();
+    let Some(Action::LspHover {
+        session: 42,
+        section: HoverSection::Definition,
+        blocks,
+    }) = action
+    else {
+        panic!("expected a definition preview, got {action:?}");
+    };
     assert!(host.next_action().is_none());
+    let [LspHoverBlock::PlainText(title), LspHoverBlock::Code { code, .. }] = &blocks[..] else {
+        panic!("expected a title and code, got {blocks:?}");
+    };
+    assert!(title.starts_with(&format!("Definition: {}:", path.display())));
+    code.clone()
 }
 
 #[test]
-fn hover_definition_preview_for_python_function_keeps_decorator_and_stops_before_next_top_level_item(
-) {
-    let host = KernelServiceHost::new(None);
-    let ctx = host.context();
+fn definition_previews_show_exactly_the_definition() {
+    let rust =
+        "trait Rules {\n    fn a(&self);\n\n    fn b(&self) -> bool;\n}\n\nstruct Next {\n}\n";
+    let code = definition_preview("a.rs", rust, [(3, 4), (3, 24)]);
+    assert_eq!(code, "    fn b(&self) -> bool;");
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("runtime.py");
-    std::fs::write(
-        &path,
-        r#"@trace
-def build_value(
-    value: int,
-) -> int:
-    return value
-
-class NextItem:
-    pass
-"#,
-    )
-    .expect("write python source");
-
-    let uri = lsp_types::Url::from_file_path(&path).expect("file url");
-    let response = lsp_types::GotoDefinitionResponse::Link(vec![lsp_types::LocationLink {
-        origin_selection_range: None,
-        target_uri: uri,
-        target_range: lsp_types::Range::new(
-            lsp_types::Position::new(1, 0),
-            lsp_types::Position::new(4, 16),
-        ),
-        target_selection_range: lsp_types::Range::new(
-            lsp_types::Position::new(1, 4),
-            lsp_types::Position::new(1, 15),
-        ),
-    }]);
-
-    handle_response(
-        LspRequestKind::HoverDefinition {
-            session: 7,
-            max_lines: 400,
-        },
-        lsp_server::Response {
-            id: lsp_server::RequestId::from(100),
-            result: Some(serde_json::to_value(response).expect("serialize definition response")),
-            error: None,
-        },
-        &ctx,
-    );
-
-    match host.next_action().expect("hover definition action") {
-        crate::kernel::Action::LspHoverDefinitionPreview { session, payload } => {
-            assert_eq!(session, 7);
-            let code = match &payload.blocks[0] {
-                crate::kernel::services::ports::LspHoverBlock::Code { code, .. } => code,
-                other => panic!("expected code block, got {:?}", other),
-            };
-            assert!(
-                code.contains("@trace"),
-                "missing decorator:
-{code}"
-            );
-            assert!(
-                code.contains("def build_value"),
-                "missing function:
-{code}"
-            );
-            assert!(
-                code.contains("return value"),
-                "missing body:
-{code}"
-            );
-            assert!(
-                !code.contains("class NextItem"),
-                "preview should stop before next top-level item:
-{code}"
-            );
-        }
-        other => panic!("expected hover definition preview action, got {other:?}"),
-    }
-
-    assert!(host.next_action().is_none());
+    let python = "@trace\ndef f(\n    x: int,\n) -> int:\n    return x\n\nclass Next:\n    pass\n";
+    let code = definition_preview("a.py", python, [(1, 0), (4, 12)]);
+    assert_eq!(code, "@trace\ndef f(\n    x: int,\n) -> int:\n    return x");
 }
 
 #[test]
@@ -467,8 +325,7 @@ fn lsp_server_kind_from_settings_key_includes_c_cpp_java() {
 #[cfg(unix)]
 fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
     let mut fixture = LaunchFixture::new();
-    let found = |fixture: &LaunchFixture| fixture.plan(LanguageId::Rust, "").command;
-    let as_command = |path: PathBuf| Some(path.to_string_lossy().into_owned());
+    let found = |fixture: &LaunchFixture| fixture.plan(LspServerKind::RustAnalyzer, "").command;
 
     let from_rustup = fixture.install("toolchain/rust-analyzer");
     write_executable(
@@ -480,13 +337,13 @@ fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
     );
     let bin = fixture.path("bin");
     fixture.env.set("PATH", bin);
-    assert_eq!(found(&fixture), as_command(from_rustup));
+    assert_eq!(found(&fixture), Some(from_rustup));
 
     let from_cargo = fixture.install("cargo/bin/rust-analyzer");
-    assert_eq!(found(&fixture), as_command(from_cargo));
+    assert_eq!(found(&fixture), Some(from_cargo));
 
     let from_path = fixture.install("bin/rust-analyzer");
-    assert_eq!(found(&fixture), as_command(from_path));
+    assert_eq!(found(&fixture), Some(from_path));
 }
 
 #[test]
@@ -495,8 +352,8 @@ fn typescript_server_is_found_in_a_parent_node_modules() {
     let fixture = LaunchFixture::new();
     let server = fixture.install("node_modules/.bin/typescript-language-server");
     for root in ["", "packages/foo"] {
-        let plan = fixture.plan(LanguageId::TypeScript, root);
-        assert_eq!(plan.command, Some(server.to_string_lossy().into_owned()));
+        let plan = fixture.plan(LspServerKind::TypeScriptLanguageServer, root);
+        assert_eq!(plan.command.as_ref(), Some(&server));
         assert_eq!(plan.args, ["--stdio"]);
     }
 }
@@ -506,14 +363,14 @@ fn typescript_server_is_found_in_a_parent_node_modules() {
 fn gopls_is_searched_in_home_and_gopath() {
     let mut fixture = LaunchFixture::new();
     let in_home = fixture.install("home/go/bin/gopls");
-    let plan = fixture.plan(LanguageId::Go, "");
-    assert_eq!(plan.command, Some(in_home.to_string_lossy().into_owned()));
+    let plan = fixture.plan(LspServerKind::Gopls, "");
+    assert_eq!(plan.command, Some(in_home));
 
     let in_gopath = fixture.install("gopath/bin/gopls");
     let gopath = fixture.path("gopath");
     fixture.env.set("GOPATH", gopath);
-    let plan = fixture.plan(LanguageId::Go, "");
-    assert_eq!(plan.command, Some(in_gopath.to_string_lossy().into_owned()));
+    let plan = fixture.plan(LspServerKind::Gopls, "");
+    assert_eq!(plan.command, Some(in_gopath));
 }
 
 #[test]
@@ -524,15 +381,12 @@ fn clangd_and_jdtls_are_found_in_path() {
     let jdtls = fixture.install("bin/jdtls");
     let bin = fixture.path("bin");
     fixture.env.set("PATH", bin);
-    for (language, server, args) in [
-        (LanguageId::C, &clangd, vec!["--fallback-style=WebKit"]),
-        (LanguageId::Cpp, &clangd, vec!["--fallback-style=WebKit"]),
-        (LanguageId::Java, &jdtls, vec![]),
-    ] {
-        let plan = fixture.plan(language, "");
-        assert_eq!(plan.command, Some(server.to_string_lossy().into_owned()));
-        assert_eq!(plan.args, args, "{language:?}");
-    }
+    let plan = fixture.plan(LspServerKind::Clangd, "");
+    assert_eq!(plan.command, Some(clangd));
+    assert_eq!(plan.args, ["--fallback-style=WebKit"]);
+    let plan = fixture.plan(LspServerKind::Jdtls, "");
+    assert_eq!(plan.command, Some(jdtls));
+    assert!(plan.args.is_empty());
 }
 
 #[test]

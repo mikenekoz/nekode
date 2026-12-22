@@ -1,30 +1,17 @@
+//! 定义预览要从文件里截取哪几行。
+
 use crate::kernel::services::ports::LspRange;
 
 #[derive(Debug, Clone, Copy)]
-pub struct DefinitionPreviewContext<'a> {
+pub(super) struct DefinitionPreviewContext<'a> {
     pub lines: &'a [&'a str],
     pub anchor_line: usize,
     pub range: Option<LspRange>,
     pub max_lines: usize,
 }
 
-pub trait DefinitionPreviewPolicy: Send + Sync {
-    fn definition_window(&self, ctx: &DefinitionPreviewContext<'_>) -> Option<(usize, usize)> {
-        default_definition_window(ctx)
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DefaultDefinitionPreviewPolicy;
-
-pub(crate) static DEFAULT_DEFINITION_PREVIEW_POLICY: DefaultDefinitionPreviewPolicy =
-    DefaultDefinitionPreviewPolicy;
-
-impl DefinitionPreviewPolicy for DefaultDefinitionPreviewPolicy {}
-
-pub(crate) fn default_definition_window(
-    ctx: &DefinitionPreviewContext<'_>,
-) -> Option<(usize, usize)> {
+/// 起止行（都包含在内）。
+pub(super) fn definition_window(ctx: &DefinitionPreviewContext<'_>) -> Option<(usize, usize)> {
     if ctx.lines.is_empty() {
         return None;
     }

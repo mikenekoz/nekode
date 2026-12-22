@@ -1,0 +1,116 @@
+use super::*;
+use crate::core::Command;
+use crate::kernel::editor::TabId;
+use crate::kernel::services::ports::EditorConfig;
+
+/// 展开后的文字，和各占位符的 `(编号, 默认值)`。
+fn parsed(source: &str) -> (String, Vec<(u32, String)>) {
+    let Snippet { text, tabstops } = Snippet::parse(source);
+    let chars: Vec<char> = text.chars().collect();
+    let tabstops = tabstops
+        .iter()
+        .map(|stop| (stop.index, chars[stop.start..stop.end].iter().collect()));
+    let tabstops = tabstops.collect();
+    (text, tabstops)
+}
+
+#[test]
+fn placeholders_are_expanded_in_jump_order() {
+    let cases = [
+        ("foo$1bar$0", "foobar", vec![(1, ""), (0, "")]),
+        (
+            "$0 ${2:b} ${1:a}",
+            " b a",
+            vec![(1, "a"), (2, "b"), (0, "")],
+        ),
+        ("x${1|a,b|}y", "xay", vec![(1, "a")]),
+        ("$1 = ${1:名字}", " = 名字", vec![(1, "名字")]),
+        ("${1:f(${2:x})}", "f(x)", vec![(1, "f(x)"), (2, "x")]),
+        ("${TM_FILENAME:main}", "main", vec![]),
+        ("${1/(.*)/$1/}!", "!", vec![(1, "")]),
+        (r"\$1 \} \n", r"$1 } \n", vec![]),
+        ("cost $ 5 ${", "cost $ 5 ", vec![]),
+    ];
+    for (source, text, tabstops) in cases {
+        let tabstops = tabstops
+            .iter()
+            .map(|(index, text)| (*index, text.to_string()));
+        assert_eq!(
+            parsed(source),
+            (text.to_string(), tabstops.collect()),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn later_lines_take_the_indent_of_the_line_they_are_inserted_into() {
+    let indented = Snippet::parse("m() {\n\t$0\n}").indented("\t");
+    assert_eq!(indented, Snippet::parse("m() {\n\t\t$0\n\t}"));
+
+    let aligned = Snippet::parse("foo\n\tbar\n\tbaz$0");
+    assert_eq!(aligned.clone().indented("\t"), aligned);
+}
+
+/// 在空文件里插入片段。
+fn inserted(source: &str) -> EditorTabState {
+    let config = EditorConfig::default();
+    let mut tab = EditorTabState::from_file(TabId::new(1), "a.rs".into(), "", &config);
+    let snippet = Snippet::parse(source);
+    tab.insert_text(&snippet.text, 4);
+    tab.begin_snippet(0, &snippet, 4);
+    tab
+}
+
+fn press(tab: &mut EditorTabState, command: Command) {
+    tab.apply_command(command, 0, &EditorConfig::default());
+}
+
+fn selected(tab: &EditorTabState) -> String {
+    tab.buffer.get_selection_text().unwrap_or_default()
+}
+
+#[test]
+fn tab_walks_through_the_placeholders() {
+    let mut tab = inserted("fn ${1:name}(${2:arg}) { $0 }");
+    assert_eq!(selected(&tab), "name");
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(selected(&tab), "arg");
+    press(&mut tab, Command::Outdent);
+    assert_eq!(selected(&tab), "name");
+
+    // 填写的内容和默认值不一样长，后面的占位符跟着移动。
+    press(&mut tab, Command::InsertChar('f'));
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(selected(&tab), "arg");
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(tab.buffer.cursor(), (0, "fn f(arg) { ".len()));
+    assert!(tab.active_tabstop().is_some());
+
+    // 写到 `$0` 就结束了，Tab 恢复成缩进。
+    press(&mut tab, Command::InsertChar('x'));
+    assert!(tab.active_tabstop().is_none());
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(tab.buffer.text(), "fn f(arg) { x\t }");
+}
+
+#[test]
+fn a_placeholder_inside_another_moves_with_it() {
+    let mut tab = inserted("${1:f(${2:x})}; ${3:y}");
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(selected(&tab), "x");
+    press(&mut tab, Command::InsertChar('1'));
+    press(&mut tab, Command::InsertChar('2'));
+    press(&mut tab, Command::InsertTab);
+    assert_eq!(selected(&tab), "y");
+    assert_eq!(tab.buffer.text(), "f(12); y");
+}
+
+#[test]
+fn editing_somewhere_else_ends_the_snippet() {
+    let mut tab = inserted("a ${1:b} ${2:c}");
+    tab.buffer.clear_selection();
+    tab.buffer.set_cursor(0, 0);
+    press(&mut tab, Command::InsertChar('x'));
+    assert!(tab.active_tabstop().is_none());
+}

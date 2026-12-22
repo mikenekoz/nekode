@@ -2,14 +2,9 @@ use std::path::Path;
 
 use crate::kernel::services::ports::LspServerKind;
 
-pub mod adapter;
+mod editing;
 
-pub use adapter::{
-    CompletionContext, CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord,
-    CompletionResolveState, DefinitionPreviewContext, HoverModel, HoverSectionModel,
-    LanguageAdapter, LanguageEditingPolicy, LanguageRuntimeContext, LspLaunchContext,
-    LspLaunchPlan, SignatureHelpModel,
-};
+pub use editing::EditingRules;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LanguageId {
@@ -250,14 +245,6 @@ impl LanguageId {
             Self::Markdown => "Markdown",
         }
     }
-}
-
-pub fn adapter_for(language: Option<LanguageId>) -> &'static dyn adapter::LanguageAdapter {
-    adapter::adapter_for(language)
-}
-
-pub fn adapter_for_path(path: &Path) -> &'static dyn adapter::LanguageAdapter {
-    adapter::adapter_for_path(path)
 }
 
 #[cfg(test)]

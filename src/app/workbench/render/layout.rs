@@ -88,7 +88,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     workbench.render_picture_viewer(backend, area);
 
     if workbench.shows_cursor_popups() {
-        if workbench.store.state().ui.signature_help.visible {
+        if workbench.store.state().ui.signature_help.text.is_some() {
             let mut painter = Painter::new();
             workbench.paint_signature_help_popup(&mut painter, area);
             backend.draw(area, painter.cmds());

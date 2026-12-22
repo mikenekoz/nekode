@@ -1,20 +1,21 @@
 use super::convert::{
     code_actions_from_lsp, command_from_lsp, completion_items, definition_location,
-    definition_preview_target, diagnostics_from_params, documentation_text, hover_payload,
+    definition_preview_target, diagnostics_from_params, documentation_text, hover_blocks,
     inlay_hints_from_lsp, insert_text_format, language_id_for_path, push_document_symbols,
     range_from_lsp, server_capabilities_from_lsp, signature_help_payload,
     symbol_item_from_symbol_information, symbol_item_from_workspace_symbol,
     workspace_edit_from_lsp, DefinitionPreviewTarget,
 };
+use super::definition_preview::{definition_window, DefinitionPreviewContext};
 use super::LspClient;
-use crate::kernel::language::{adapter_for_path, DefinitionPreviewContext};
 use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::services::ports::{
-    LspFoldingRange, LspHoverBlock, LspHoverPayload, LspHoverPreviewPayload, LspRange,
-    LspServerKind, LspSignatureHelpPayload, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
+    LspFoldingRange, LspHoverBlock, LspRange, LspResolvedCompletion, LspServerKind,
+    LspSignatureHelpPayload, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
 use crate::kernel::services::KernelServiceContext;
+use crate::kernel::state::HoverSection;
 use crate::kernel::Action;
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::Notification as _;
@@ -594,61 +595,55 @@ fn handle_server_request(
     }
 }
 
-fn render_source_preview_payload(
+/// 标题和那段源码；读不到文件时为空。
+fn source_preview(
     label: &str,
     target: &DefinitionPreviewTarget,
     max_lines: usize,
-) -> Option<LspHoverPreviewPayload> {
+) -> Option<Vec<LspHoverBlock>> {
     let max_lines = max_lines.clamp(20, 2000);
     let content = std::fs::read_to_string(&target.path).ok()?;
     let lines = content.lines().collect::<Vec<_>>();
-    let adapter = adapter_for_path(target.path.as_path());
-    let (start, end) =
-        adapter
-            .definition_preview()
-            .definition_window(&DefinitionPreviewContext {
-                lines: lines.as_slice(),
-                anchor_line: target.anchor_line as usize,
-                range: target.range,
-                max_lines,
-            })?;
-    let snippet = lines[start..=end].join("\n").trim_end().to_string();
-    if snippet.trim().is_empty() {
+    let (start, end) = definition_window(&DefinitionPreviewContext {
+        lines: lines.as_slice(),
+        anchor_line: target.anchor_line as usize,
+        range: target.range,
+        max_lines,
+    })?;
+    let code = lines[start..=end].join("\n").trim_end().to_string();
+    if code.trim().is_empty() {
         return None;
     }
-
-    let language = language_id_for_path(target.path.as_path())
-        .trim()
-        .to_string();
-    Some(LspHoverPreviewPayload {
-        title: format!("{}: {}:{}", label, target.path.display(), start + 1),
-        blocks: vec![LspHoverBlock::Code {
-            language: Some(language).filter(|item| !item.trim().is_empty()),
-            code: snippet,
-        }],
-    })
+    let title = format!("{label}: {}:{}", target.path.display(), start + 1);
+    let language = language_id_for_path(&target.path).to_string();
+    Some(vec![
+        LspHoverBlock::PlainText(title),
+        LspHoverBlock::Code {
+            language: Some(language),
+            code,
+        },
+    ])
 }
 
 /// 错误响应与缺失 result 两条路径下发完全相同的空/默认结果。抽出共用，
 /// 两份 match 表无法各自漂移；成功路径不走此处。
 fn dispatch_empty_response(kind: &LspRequestKind, ctx: &KernelServiceContext) {
     match kind {
-        LspRequestKind::Hover { session } => ctx.dispatch(Action::LspHoverResponse {
+        LspRequestKind::Hover { session } => ctx.dispatch(Action::LspHover {
             session: *session,
-            payload: LspHoverPayload::default(),
+            section: HoverSection::Description,
+            blocks: Vec::new(),
         }),
-        LspRequestKind::HoverImplementation { session, .. } => {
-            ctx.dispatch(Action::LspHoverImplementationPreview {
-                session: *session,
-                payload: LspHoverPreviewPayload::default(),
-            })
-        }
-        LspRequestKind::HoverDefinition { session, .. } => {
-            ctx.dispatch(Action::LspHoverDefinitionPreview {
-                session: *session,
-                payload: LspHoverPreviewPayload::default(),
-            })
-        }
+        LspRequestKind::HoverImplementation { session, .. } => ctx.dispatch(Action::LspHover {
+            session: *session,
+            section: HoverSection::Implementation,
+            blocks: Vec::new(),
+        }),
+        LspRequestKind::HoverDefinition { session, .. } => ctx.dispatch(Action::LspHover {
+            session: *session,
+            section: HoverSection::Definition,
+            blocks: Vec::new(),
+        }),
         LspRequestKind::References => ctx.dispatch(Action::LspReferences { items: Vec::new() }),
         LspRequestKind::DocumentSymbols { .. } | LspRequestKind::WorkspaceSymbols => {
             ctx.dispatch(Action::LspSymbols { items: Vec::new() })
@@ -717,33 +712,39 @@ pub(super) fn handle_response(kind: LspRequestKind, resp: Response, ctx: &Kernel
             let hover = serde_json::from_value::<Option<lsp_types::Hover>>(result)
                 .ok()
                 .flatten();
-            let payload = hover
-                .and_then(|item| hover_payload(&item))
-                .unwrap_or_default();
-            tracing::debug!(block_count = payload.blocks.len(), "lsp hover response");
-            ctx.dispatch(Action::LspHoverResponse { session, payload });
+            let blocks = hover.as_ref().map(hover_blocks).unwrap_or_default();
+            tracing::debug!(block_count = blocks.len(), "lsp hover response");
+            ctx.dispatch(Action::LspHover {
+                session,
+                section: HoverSection::Description,
+                blocks,
+            });
         }
         LspRequestKind::HoverImplementation { session, max_lines } => {
             let resp = serde_json::from_value::<Option<lsp_types::GotoDefinitionResponse>>(result)
                 .ok()
                 .flatten();
-            let payload = resp
+            let blocks = resp
                 .and_then(definition_preview_target)
-                .and_then(|target| {
-                    render_source_preview_payload("Implementation", &target, max_lines)
-                })
-                .unwrap_or_default();
-            ctx.dispatch(Action::LspHoverImplementationPreview { session, payload });
+                .and_then(|target| source_preview("Implementation", &target, max_lines));
+            ctx.dispatch(Action::LspHover {
+                session,
+                section: HoverSection::Implementation,
+                blocks: blocks.unwrap_or_default(),
+            });
         }
         LspRequestKind::HoverDefinition { session, max_lines } => {
             let resp = serde_json::from_value::<Option<lsp_types::GotoDefinitionResponse>>(result)
                 .ok()
                 .flatten();
-            let payload = resp
+            let blocks = resp
                 .and_then(definition_preview_target)
-                .and_then(|target| render_source_preview_payload("Definition", &target, max_lines))
-                .unwrap_or_default();
-            ctx.dispatch(Action::LspHoverDefinitionPreview { session, payload });
+                .and_then(|target| source_preview("Definition", &target, max_lines));
+            ctx.dispatch(Action::LspHover {
+                session,
+                section: HoverSection::Definition,
+                blocks: blocks.unwrap_or_default(),
+            });
         }
         LspRequestKind::Definition => {
             let resp = serde_json::from_value::<Option<lsp_types::GotoDefinitionResponse>>(result)
@@ -908,14 +909,16 @@ pub(super) fn handle_response(kind: LspRequestKind, resp: Response, ctx: &Kernel
 
             ctx.dispatch(Action::LspCompletionResolved {
                 id: item_id,
-                detail,
-                documentation,
-                insert_text,
-                insert_text_format,
-                insert_range,
-                replace_range,
-                additional_text_edits,
-                command,
+                resolved: Box::new(LspResolvedCompletion {
+                    detail,
+                    documentation,
+                    insert_text,
+                    insert_text_format,
+                    insert_range,
+                    replace_range,
+                    additional_text_edits,
+                    command,
+                }),
             });
         }
         LspRequestKind::InlayHints {

@@ -1,7 +1,6 @@
 //! 语法支持：解析、高亮、光标处的语法环境。
 
 mod c;
-mod context;
 mod data;
 mod go;
 mod highlight;
@@ -21,10 +20,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tree_sitter::{InputEdit, Tree};
 
-pub(crate) use context::{
-    identifier_bounds_at, line_directive_context_at, member_access_context_at,
-    SyntaxDirectiveContext, SyntaxIncludeDelimiter, SyntaxMemberAccessKind,
-};
 use highlight::AbsHighlightSpan;
 pub use highlight::{highlight_lines, highlight_snippet};
 pub use parse::SyntaxTrees;

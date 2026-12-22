@@ -10,11 +10,11 @@ pub use config::EditorConfig;
 pub use dir_entry::DirEntryInfo;
 pub use lsp::{
     LspClientKey, LspCodeAction, LspCommand, LspCompletionItem, LspCompletionTriggerContext,
-    LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock, LspHoverPayload,
-    LspHoverPreviewPayload, LspInlayHint, LspInsertTextFormat, LspMarkup, LspPosition,
-    LspPositionEncoding, LspRange, LspResourceOp, LspServerCapabilities, LspServerKind,
-    LspSignatureHelpPayload, LspSignatureInfo, LspSignatureParameter, LspSignatureParameterLabel,
-    LspTextChange, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
+    LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock, LspInlayHint, LspInsertTextFormat,
+    LspMarkup, LspParameterLabel, LspPosition, LspPositionEncoding, LspRange,
+    LspResolvedCompletion, LspResourceOp, LspServerCapabilities, LspServerKind,
+    LspSignatureHelpPayload, LspSignatureInfo, LspTextChange, LspTextEdit, LspWorkspaceEdit,
+    LspWorkspaceFileEdit,
 };
 pub use search::{FileMatches, FoundLine, GlobalSearchMessage};
 pub use settings::Settings;

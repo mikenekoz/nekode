@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod command_line;
+pub mod completion;
 pub mod editor;
 pub mod effect;
 pub mod file_finder;

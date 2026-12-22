@@ -2,7 +2,6 @@ use super::super::state::{CompletionDocKey, CompletionDocState};
 use super::super::Workbench;
 use crate::core::text_window::wrap;
 use crate::kernel::editor::EditorPaneState;
-use crate::kernel::language::adapter::expand_snippet;
 use crate::kernel::FocusTarget;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Pos;
@@ -156,8 +155,7 @@ impl Workbench {
     }
 
     pub(super) fn paint_signature_help_popup(&self, painter: &mut Painter, area: UiRect) {
-        let signature_help = &self.store.state().ui.signature_help;
-        let Some(text) = signature_help.display_text() else {
+        let Some(text) = &self.store.state().ui.signature_help.text else {
             return;
         };
 
@@ -293,22 +291,14 @@ impl Workbench {
             let is_selected = i == selected;
             let marker = if is_selected { ">" } else { " " };
 
-            let text = item.label.as_str();
-            let mut detail = String::new();
-            if let Some(d) = item.detail.as_deref() {
-                if !d.trim().is_empty() {
-                    detail = d.to_string();
-                }
-            }
-            // When detail is empty and insert_text differs from label, show
-            // a simplified insert_text so the user can distinguish items with
-            // the same label (e.g. Java's two "class" completions).
-            if detail.is_empty() && item.commit.insert.text != text {
-                let expanded = expand_snippet(&item.commit.insert.text).text;
-                let preview = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
-                if preview != text {
-                    detail = preview;
-                }
+            let text = item.raw.label.as_str();
+            let mut detail = item.raw.detail.clone().unwrap_or_default();
+            // 没有说明时显示会插入什么，好分清名字相同的几项（例如 Java 的两个 `class`）。
+            if detail.trim().is_empty() {
+                let words: Vec<&str> = item.insertion.text.split_whitespace().collect();
+                detail = Some(words.join(" "))
+                    .filter(|preview| preview != text)
+                    .unwrap_or_default();
             }
 
             let width = if detail.is_empty() {
@@ -441,10 +431,10 @@ impl Workbench {
 
         // Documentation panel (Helix-like): show docs for the currently selected item.
         let doc_text = completion.visible_item(selected).and_then(|item| {
-            item.documentation
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| item.detail.as_deref().filter(|s| !s.trim().is_empty()))
+            [&item.raw.documentation, &item.raw.detail]
+                .into_iter()
+                .flatten()
+                .find(|text| !text.trim().is_empty())
         });
 
         if let Some(doc_text) = doc_text {

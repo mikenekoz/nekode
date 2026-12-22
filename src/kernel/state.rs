@@ -5,10 +5,7 @@ use std::time::Instant;
 
 use crate::core::event::KeyCode;
 use crate::core::Command;
-use crate::kernel::language::{
-    CompletionEntry, CompletionNormalizationSnapshot, CompletionRecord, CompletionResolveState,
-    HoverModel, HoverSectionModel, SignatureHelpModel,
-};
+use crate::kernel::completion::CompletionItem;
 use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{
     DirEntryInfo, EditorConfig, LspClientKey, LspCodeAction, LspPosition, LspPositionEncoding,
@@ -196,28 +193,35 @@ pub struct Notice {
     pub shown_at: Instant,
 }
 
-#[derive(Debug, Clone)]
-pub struct CompletionRequestContext {
+/// 弹窗是替哪个文件向语言服务器要的；结果回来时据此判断是否还适用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupRequest {
     pub pane: usize,
     pub path: PathBuf,
     pub version: u64,
-    pub normalization: CompletionNormalizationSnapshot,
+}
+
+impl PopupRequest {
+    /// 那个文件，前提是它还在原来的窗格里显示着。
+    pub fn tab<'a>(&self, editor: &'a EditorState) -> Option<&'a EditorTabState> {
+        let tab = editor.pane(self.pane)?.active_tab()?;
+        (tab.path.as_ref() == Some(&self.path)).then_some(tab)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct CompletionPopupState {
     pub visible: bool,
-    pub all_items: Vec<CompletionRecord>,
+    pub all_items: Vec<CompletionItem>,
     /// 匹配当前前缀的候选，指向 `all_items`。
     pub visible_indices: Vec<usize>,
     pub selected: usize,
     pub selection_locked: bool,
     /// `visible_indices` 是按哪个前缀筛出来的；候选换了一批后为空。
     pub filtered_prefix: Option<String>,
-    pub request: Option<CompletionRequestContext>,
-    pub pending_request: Option<CompletionRequestContext>,
+    pub request: Option<PopupRequest>,
+    pub pending_request: Option<PopupRequest>,
     pub is_incomplete: bool,
-    pub resolve_inflight: Option<u64>,
     pub session_started_at: Option<Instant>,
 }
 
@@ -226,41 +230,23 @@ impl CompletionPopupState {
         self.visible_indices.len()
     }
 
-    pub fn index_of_id(&self, id: u64) -> Option<usize> {
-        self.all_items.iter().position(|item| item.entry.id == id)
+    pub fn visible_item(&self, visible_idx: usize) -> Option<&CompletionItem> {
+        self.all_items.get(*self.visible_indices.get(visible_idx)?)
     }
 
-    pub fn visible_record(&self, visible_idx: usize) -> Option<&CompletionRecord> {
-        let item_idx = *self.visible_indices.get(visible_idx)?;
-        self.all_items.get(item_idx)
-    }
-
-    pub fn selected_record(&self) -> Option<&CompletionRecord> {
-        self.visible_record(self.selected.min(self.visible_len().saturating_sub(1)))
-    }
-
-    pub fn visible_item(&self, visible_idx: usize) -> Option<&CompletionEntry> {
-        self.visible_record(visible_idx).map(|record| &record.entry)
-    }
-
-    pub fn selected_item(&self) -> Option<&CompletionEntry> {
-        self.selected_record().map(|record| &record.entry)
+    pub fn selected_item(&self) -> Option<&CompletionItem> {
+        self.visible_item(self.selected)
     }
 
     /// 选中项的说明和附带编辑（例如自动 import）还没取过时，去取。
     pub(in crate::kernel) fn resolve_selected(&mut self) -> Option<Effect> {
-        let visible_idx = self.selected.min(self.visible_len().saturating_sub(1));
-        let item_idx = *self.visible_indices.get(visible_idx)?;
-        let record = self.all_items.get_mut(item_idx)?;
-        if record.entry.resolve_state != CompletionResolveState::Unresolved
-            || self.resolve_inflight == Some(record.entry.id)
-        {
+        let item_idx = *self.visible_indices.get(self.selected)?;
+        let item = self.all_items.get_mut(item_idx)?;
+        if !std::mem::take(&mut item.needs_resolve) {
             return None;
         }
-        record.entry.resolve_state = CompletionResolveState::Resolving;
-        self.resolve_inflight = Some(record.entry.id);
         Some(Effect::LspCompletionResolveRequest {
-            item: Box::new(record.raw.clone()),
+            item: Box::new(item.raw.clone()),
         })
     }
 
@@ -269,24 +255,21 @@ impl CompletionPopupState {
             || self.request.is_some()
             || self.pending_request.is_some()
             || !self.all_items.is_empty()
-            || !self.visible_indices.is_empty()
     }
 
     pub fn close(&mut self) -> bool {
-        if self.is_active() {
-            *self = Self::default();
-            true
-        } else {
-            false
-        }
+        let was_active = self.is_active();
+        *self = Self::default();
+        was_active
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct SignatureHelpRequestContext {
-    pub pane: usize,
-    pub path: PathBuf,
-    pub version: u64,
+/// 悬浮窗里由语言服务器提供的几段内容，各自分开返回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverSection {
+    Description,
+    Definition,
+    Implementation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -294,17 +277,14 @@ pub struct HoverPopupState {
     pub session: i32,
     /// 该位置的诊断全文；行尾放不下时在这里看。
     pub problems: Option<String>,
-    pub model: Option<HoverModel>,
-    pub implementation_preview: Option<HoverSectionModel>,
-    pub definition_preview: Option<HoverSectionModel>,
+    pub description: Option<String>,
+    pub definition: Option<String>,
+    pub implementation: Option<String>,
 }
 
 impl HoverPopupState {
     pub fn is_active(&self) -> bool {
-        self.problems.is_some()
-            || self.model.is_some()
-            || self.implementation_preview.is_some()
-            || self.definition_preview.is_some()
+        self.sections().next().is_some()
     }
 
     pub fn clear(&mut self) -> bool {
@@ -313,73 +293,40 @@ impl HoverPopupState {
         was_active
     }
 
+    /// 依次显示的各段内容。
+    fn sections(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.problems,
+            &self.description,
+            &self.definition,
+            &self.implementation,
+        ]
+        .into_iter()
+        .filter_map(|section| section.as_deref())
+    }
+
     pub fn display_text(&self) -> Option<String> {
-        let base = self
-            .model
-            .as_ref()
-            .map(HoverModel::to_display_text)
-            .unwrap_or_default();
-        let definition = self
-            .definition_preview
-            .as_ref()
-            .map(HoverSectionModel::to_display_text)
-            .unwrap_or_default();
-        let implementation = self
-            .implementation_preview
-            .as_ref()
-            .map(HoverSectionModel::to_display_text)
-            .unwrap_or_default();
-
-        let mut sections = Vec::with_capacity(4);
-        sections.extend(self.problems.clone());
-        if !base.trim().is_empty() {
-            sections.push(base);
-        }
-        if !definition.trim().is_empty() {
-            sections.push(definition);
-        }
-        if !implementation.trim().is_empty() {
-            sections.push(implementation);
-        }
-
-        match sections.len() {
-            0 => None,
-            1 => sections.into_iter().next(),
-            _ => Some(sections.join("\n\n---\n\n")),
-        }
+        let sections: Vec<&str> = self.sections().collect();
+        (!sections.is_empty()).then(|| sections.join("\n\n---\n\n"))
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct SignatureHelpPopupState {
-    pub visible: bool,
-    pub model: Option<SignatureHelpModel>,
-    pub request: Option<SignatureHelpRequestContext>,
+    /// 服务器还没回答时为空，这时不显示。
+    pub text: Option<String>,
+    pub request: Option<PopupRequest>,
 }
 
 impl SignatureHelpPopupState {
     pub fn is_active(&self) -> bool {
-        self.visible || self.model.is_some() || self.request.is_some()
+        self.text.is_some() || self.request.is_some()
     }
 
     pub fn close(&mut self) -> bool {
         let was_active = self.is_active();
         *self = Self::default();
         was_active
-    }
-
-    pub fn display_text(&self) -> Option<String> {
-        if !self.visible {
-            return None;
-        }
-
-        let text = self.model.as_ref()?.to_display_text();
-        let text = text.trim();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text.to_string())
-        }
     }
 }
 

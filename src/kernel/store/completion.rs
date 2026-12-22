@@ -2,10 +2,7 @@ use crate::kernel::services::ports::lsp::char_at_position;
 use crate::kernel::services::ports::{LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit};
 use crate::kernel::{Action, Effect};
 
-use super::intel::completion::{
-    adjust_completion_multiline_indentation, apply_completion_insertion_cursor,
-    completion_replace_range, CompletionInsertion,
-};
+use super::intel::completion::{begin_inserted_snippet, completion_replace_range};
 use super::DispatchResult;
 
 impl super::Store {
@@ -39,36 +36,30 @@ impl super::Store {
 
     fn confirm_completion(&mut self) -> DispatchResult {
         let completion = &self.state.ui.completion;
-        if !completion.visible || completion.visible_len() == 0 {
-            return DispatchResult::changed(false);
-        }
-        let Some(entry) = completion.selected_item().cloned() else {
+        let item = completion.selected_item().filter(|_| completion.visible);
+        let Some(item) = item.cloned() else {
             return DispatchResult::changed(false);
         };
         let request = completion.request.clone();
-        let tab = request.as_ref().and_then(|request| {
-            let tab = self.state.editor.pane(request.pane)?.active_tab()?;
-            (tab.path.as_ref() == Some(&request.path)).then_some(tab)
-        });
+        let tab = request
+            .as_ref()
+            .and_then(|request| request.tab(&self.state.editor));
         let Some((request, tab)) = request.as_ref().zip(tab) else {
             return DispatchResult::changed(self.state.ui.completion.close());
         };
 
         if let Some(language) = tab.language() {
             self.completion_ranker
-                .record(language, &entry.label, entry.kind);
+                .record(language, &item.raw.label, item.raw.kind);
         }
 
         let encoding = self.state.lsp_position_encoding(&request.path);
-        let range = completion_replace_range(tab, request.version, &entry.commit.replace, encoding);
-        let insertion = adjust_completion_multiline_indentation(
-            tab,
-            char_at_position(tab.buffer.rope(), range.start, encoding),
-            CompletionInsertion::from_plan(entry.commit.insert),
-        );
+        let range = completion_replace_range(tab, request.version, &item.raw, encoding);
+        let start = char_at_position(tab.buffer.rope(), range.start, encoding);
+        let insertion = item.insertion.indented(&tab.line_indent_before(start));
         self.state.ui.completion.close();
 
-        let mut edits = entry.commit.additional_edits;
+        let mut edits = item.raw.additional_text_edits;
         edits.push(LspTextEdit {
             range,
             new_text: insertion.text.clone(),
@@ -92,10 +83,10 @@ impl super::Store {
             .pane_mut(request.pane)
             .and_then(|pane| pane.active_tab_mut());
         if let Some(tab) = tab {
-            apply_completion_insertion_cursor(tab, &insertion, tab_size);
+            begin_inserted_snippet(tab, &insertion, tab_size);
         }
 
-        if let Some(command) = entry.commit.command {
+        if let Some(command) = item.raw.command {
             effects.push(Effect::LspExecuteCommand {
                 command: command.command,
                 arguments: command.arguments,
@@ -107,3 +98,7 @@ impl super::Store {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/kernel/store/completion_popup.rs"]
+mod tests;
