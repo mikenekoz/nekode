@@ -462,6 +462,14 @@ impl EditorTabState {
         }
     }
 
+    /// 从一行到另一行按几下 `j`；折叠起来的不算。
+    pub fn rows_apart(&self, from: usize, to: usize) -> usize {
+        let (top, bottom) = (from.min(to), from.max(to));
+        let folding = self.folding.as_ref();
+        let hidden = folding.map_or(0, |folding| folding.hidden_lines(top + 1..bottom + 1));
+        bottom - top - hidden
+    }
+
     pub(crate) fn is_folded_away(&self, line: usize) -> bool {
         self.prev_visible_row_at_or_before(line) != Some(line)
     }
@@ -890,6 +898,19 @@ impl FoldingState {
 
     fn refresh_hidden_ranges(&mut self) {
         self.hidden_ranges = Self::build_hidden_ranges(&self.collapsed, &self.fold_starts);
+    }
+
+    /// `lines` 里有几行折叠起来了。
+    fn hidden_lines(&self, lines: Range<usize>) -> usize {
+        let first = self
+            .hidden_ranges
+            .partition_point(|(_, end)| (*end as usize) < lines.start);
+        let ranges = self.hidden_ranges[first..].iter();
+        let ranges = ranges.map(|(start, end)| (*start as usize, *end as usize + 1));
+        ranges
+            .take_while(|(start, _)| *start < lines.end)
+            .map(|(start, end)| end.min(lines.end) - start.max(lines.start))
+            .sum()
     }
 
     fn hidden_range_containing(&self, line: u32) -> Option<(u32, u32)> {

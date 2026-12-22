@@ -254,3 +254,30 @@ fn folds_move_with_the_lines_around_them() {
     assert_eq!(tab.buffer.cursor().0, 11);
     assert_eq!(hidden(&tab), None);
 }
+
+#[test]
+fn folded_lines_do_not_count_as_apart() {
+    let mut tab = open("a.txt", &format!("^{}", "x\n".repeat(30)));
+    let folds = [(2, 4), (10, 20), (12, 15), (25, 27)];
+    let folds = folds.map(|(start_line, end_line)| LspFoldingRange {
+        start_line,
+        end_line,
+    });
+    tab.set_folding_ranges_from_slice(0, &folds);
+    assert_eq!(tab.rows_apart(5, 1), 4);
+    for row in [2, 10, 25] {
+        tab.goto_byte_offset(row * 2, 4);
+        run(&mut tab, Command::EditorFold);
+    }
+    assert_eq!((tab.rows_apart(1, 9), tab.rows_apart(22, 9)), (6, 3));
+    for from in 0..30 {
+        for to in from..30 {
+            let shown = (from + 1..=to).filter(|row| !tab.is_folded_away(*row));
+            let shown = shown.count();
+            assert_eq!(
+                [tab.rows_apart(from, to), tab.rows_apart(to, from)],
+                [shown; 2]
+            );
+        }
+    }
+}

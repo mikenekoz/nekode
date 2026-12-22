@@ -435,7 +435,7 @@ fn paint_gutter(
 
         // 光标那一行仍然写它是第几行。
         let line_no = match relative && line != active_row {
-            true => distance(tab, active_row, line),
+            true => tab.rows_apart(active_row, line),
             false => line.saturating_add(1),
         };
         let style = if line == active_row {
@@ -497,14 +497,6 @@ fn paint_gutter(
             Rect::new(area.x, y, area.w.saturating_sub(marks_width), 1),
         );
     }
-}
-
-/// 从一行到另一行按几下 `j`；折叠起来的不算。
-fn distance(tab: &EditorTabState, from: usize, to: usize) -> usize {
-    let (top, bottom) = (from.min(to), from.max(to));
-    (top..bottom)
-        .filter(|row| !tab.is_folded_away(row + 1))
-        .count()
 }
 
 struct ContentPaintCtx<'a> {
