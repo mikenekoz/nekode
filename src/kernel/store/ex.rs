@@ -230,7 +230,7 @@ impl super::Store {
                 if to > last + 1 {
                     return Err(NO_SUCH_LINE.to_string());
                 }
-                let (edit, row) = transfer(tab.buffer.rope(), last, first..=end, to, copies)?;
+                let (edit, row) = transfer(tab, first..=end, to, copies)?;
                 self.replace(tab_id, vec![edit], Some(row), Some(column))
             }
             Ex::Sort {
@@ -248,7 +248,7 @@ impl super::Store {
                 if rows.start() == rows.end() {
                     return Ok(DispatchResult::changed(false));
                 }
-                let mut lines = lines_of(tab.buffer.rope(), &rows);
+                let mut lines = lines_of(tab, rows.clone());
                 sort_lines(&mut lines, numeric, ignore_case);
                 if unique {
                     lines.dedup_by(|a, b| match ignore_case {
@@ -260,7 +260,7 @@ impl super::Store {
                     lines.reverse();
                 }
                 let row = *rows.start();
-                let edit = (content_of(tab.buffer.rope(), &rows), lines.join("\n"));
+                let edit = (tab.rows_content(&rows), lines.join("\n"));
                 self.replace(tab_id, vec![edit], Some(row), None)
             }
             Ex::Substitute(substitute) => {
@@ -593,23 +593,26 @@ impl super::Store {
             found != inverted
         };
         let picked: Vec<usize> = (first..=last).filter(wanted).collect();
-        let rope = tab.buffer.rope().clone();
-        self.remember_search(pattern, false);
-        if picked.is_empty() {
-            return Err(format!("Not found: {pattern}"));
-        }
         let runs = picked.chunk_by(|a, b| a + 1 == *b);
         let runs = runs.map(|run| run[0]..=run[run.len() - 1]);
+        let whole_rows: Vec<_> = runs.clone().map(|run| tab.whole_rows(run)).collect();
+        let last_line = picked
+            .last()
+            .map(|row| format!("{}\n", tab.buffer.line(*row)));
+        let rope = tab.buffer.rope().clone();
+        self.remember_search(pattern, false);
+        let Some(last_line) = last_line else {
+            return Err(format!("Not found: {pattern}"));
+        };
         if let Ex::Operate { register, .. } = command {
             let end = picked[picked.len() - 1];
-            let edits = runs.map(|run| (whole_rows(&rope, last_row(&rope), &run), String::new()));
+            let edits = whole_rows.into_iter().map(|rows| (rows, String::new()));
             let edits = edits.collect();
             let row = end + 1 - picked.len();
             let mut result = self.replace(tab_id, edits, Some(row), None);
             // 一行一行删，留下的是最后一行。
-            let last = format!("{}\n", lines_of(&rope, &(end..=end)).join(""));
             let registers = &mut self.state.editor.vim.registers;
-            registers.take_deleted(register, Clip::from_text(&last));
+            registers.take_deleted(register, Clip::from_text(&last_line));
             let notice = match picked.len() {
                 1 => "Deleted 1 line".to_string(),
                 count => format!("Deleted {count} lines"),
@@ -733,12 +736,6 @@ impl super::Store {
 
 const NO_SUCH_LINE: &str = "There is no such line";
 
-fn last_row(rope: &Rope) -> usize {
-    let len = rope.len_lines();
-    let ends_with_break = len > 1 && rope.line(len - 1).len_chars() == 0;
-    len - 1 - usize::from(ends_with_break)
-}
-
 /// 去掉路径里的 `.` 和 `..`，不看磁盘。
 fn without_dots(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
@@ -754,54 +751,26 @@ fn without_dots(path: &Path) -> PathBuf {
     clean
 }
 
-/// 几行的内容，不算最后的换行。
-fn content_of(rope: &Rope, rows: &RangeInclusive<usize>) -> std::ops::Range<usize> {
-    let start = rope.line_to_char(*rows.start());
-    let last = rope.line(*rows.end());
-    let breaks = last.chars_at(last.len_chars()).reversed();
-    let breaks = breaks.take_while(|ch| matches!(ch, '\n' | '\r')).count();
-    start..rope.line_to_char(*rows.end()) + last.len_chars() - breaks
-}
-
-/// 几行连同它们的换行。末尾没有换行时，去掉前面的那个。
-fn whole_rows(
-    rope: &Rope,
-    last_row: usize,
-    rows: &RangeInclusive<usize>,
-) -> std::ops::Range<usize> {
-    let start = rope.line_to_char(*rows.start());
-    let end = rope.line_to_char(*rows.end() + 1);
-    let ends_with_break = rope.chars_at(end).reversed().next() == Some('\n');
-    match *rows.end() == last_row && !ends_with_break && *rows.start() > 0 {
-        true => content_of(rope, &(0..=*rows.start() - 1)).end..end,
-        false => start..end,
-    }
-}
-
-fn lines_of(rope: &Rope, rows: &RangeInclusive<usize>) -> Vec<String> {
-    let content = rope.slice(content_of(rope, rows)).to_string();
-    content
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_string())
-        .collect()
+/// 几行各自的内容，不含换行符。
+fn lines_of(tab: &EditorTabState, rows: RangeInclusive<usize>) -> Vec<String> {
+    rows.map(|row| tab.buffer.line(row).into_owned()).collect()
 }
 
 /// 把几行移到（或抄到）第 `to` 行后面，`to` 从 1 数起，0 是最前面。返回怎么改，和光标去哪一行。
 fn transfer(
-    rope: &Rope,
-    last_row: usize,
+    tab: &EditorTabState,
     rows: RangeInclusive<usize>,
     to: usize,
     copies: bool,
 ) -> Result<(Replacement, usize), Failure> {
     let (first, last) = (*rows.start(), *rows.end());
     let count = last - first + 1;
-    let moved = lines_of(rope, &rows).join("\n");
+    let moved = lines_of(tab, rows.clone()).join("\n");
     if copies {
         let edit = match to {
             0 => (0..0, format!("{moved}\n")),
             to => {
-                let at = content_of(rope, &(to - 1..=to - 1)).end;
+                let at = tab.line_end(to - 1);
                 (at..at, format!("\n{moved}"))
             }
         };
@@ -816,17 +785,17 @@ fn transfer(
         true => (to..=last, None, Some(to..=first - 1)),
         false if to == last + 1 => (first..=last, None, None),
         false => (
-            first..=(to - 1).min(last_row),
+            first..=(to - 1).min(tab.last_row()),
             Some(last + 1..=to - 1),
             None,
         ),
     };
     let block =
-        |rows: Option<RangeInclusive<usize>>| rows.map(|rows| lines_of(rope, &rows).join("\n"));
+        |rows: Option<RangeInclusive<usize>>| rows.map(|rows| lines_of(tab, rows).join("\n"));
     let parts = [block(before), Some(moved), block(after)];
     let text = parts.into_iter().flatten().collect::<Vec<_>>().join("\n");
     let row = if to <= first { to + count - 1 } else { to - 1 };
-    Ok(((content_of(rope, &rows), text), row))
+    Ok(((tab.rows_content(&rows), text), row))
 }
 
 fn sort_lines(lines: &mut [String], numeric: bool, ignore_case: bool) {

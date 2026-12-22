@@ -370,7 +370,7 @@ impl EditorTabState {
     }
 
     /// 一行内容末尾的偏移，换行符之前。
-    pub(super) fn line_end(&self, row: usize) -> usize {
+    pub(in crate::kernel) fn line_end(&self, row: usize) -> usize {
         self.buffer.rope().line_to_char(row) + self.buffer.line(row).chars().count()
     }
 
@@ -382,12 +382,12 @@ impl EditorTabState {
     }
 
     /// 这几行的内容，不含最后的换行符。
-    fn rows_content(&self, rows: &RangeInclusive<usize>) -> Range<usize> {
+    pub(in crate::kernel) fn rows_content(&self, rows: &RangeInclusive<usize>) -> Range<usize> {
         self.buffer.rope().line_to_char(*rows.start())..self.line_end(*rows.end())
     }
 
     /// 删掉这几行要删的范围，连同一个换行符；文件末尾没有换行符时删前面那个。
-    fn whole_rows(&self, rows: RangeInclusive<usize>) -> Range<usize> {
+    pub(in crate::kernel) fn whole_rows(&self, rows: RangeInclusive<usize>) -> Range<usize> {
         let rope = self.buffer.rope();
         let (first, last) = rows.into_inner();
         if last + 1 < rope.len_lines() {
