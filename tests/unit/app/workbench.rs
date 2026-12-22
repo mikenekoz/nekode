@@ -2777,6 +2777,59 @@ fn review_shows_unsaved_edits_and_keeps_its_place() {
     assert_eq!(workbench.review.current, Some((1, 0)));
 }
 
+/// 打开审阅，里面这些文件各有一处改动。
+fn review_of(names: &[&str]) -> (crate::test_support::TestRepo, Workbench) {
+    let files: Vec<_> = names.iter().map(|name| (*name, "old\n")).collect();
+    let test = crate::test_support::TestRepo::with_files(&files);
+    for name in names {
+        test.write(name, "new\n");
+    }
+    let (workbench, _rx) = open_review(&test);
+    (test, workbench)
+}
+
+#[test]
+fn a_collapsed_change_is_shown_before_it_can_be_reverted() {
+    let (test, mut workbench) = review_of(&["a.txt", "b.txt", "c.txt"]);
+    render_once(&mut workbench, 160, 40);
+    workbench.review.toggle_file(1);
+    workbench.review.show_file(1);
+    press(&mut workbench, KeyCode::Char('n'));
+    assert_eq!(workbench.review.current, Some((2, 0)));
+    workbench.review.show_file(1);
+    press(&mut workbench, KeyCode::Char('p'));
+    assert_eq!(workbench.review.current, Some((0, 0)));
+
+    workbench.review.show_file(1);
+    let is_shown = |w: &Workbench| w.review.rows.iter().any(|row| row.hunk() == Some((1, 0)));
+    assert!(!is_shown(&workbench));
+    press(&mut workbench, KeyCode::Char('r'));
+    assert!(is_shown(&workbench));
+    assert_eq!(workbench.review.current, Some((1, 0)));
+    assert!(workbench.active_editor_tab().is_none(), "nothing reverted");
+    assert_eq!(test.read("b.txt"), "new\n");
+}
+
+#[test]
+fn a_change_taller_than_the_screen_keeps_its_buttons() {
+    use crate::test_support::TestRepo;
+    let test = TestRepo::with_files(&[("a.txt", "")]);
+    let long: String = (0..100).map(|line| format!("line {line}\n")).collect();
+    test.write("long.txt", &long);
+    let (mut workbench, _rx) = open_review(&test);
+    render_once(&mut workbench, 160, 30);
+    workbench.review.scroll_by(30);
+    let rows = screen(&mut workbench, 160, 30);
+    let body = workbench.frame_layout.review_body.unwrap();
+    let (x, y) = find_on_screen(&rows, " Open ").expect("the button");
+    assert_eq!(y, body.y + 1);
+
+    click(&mut workbench, (x + 1, y + 1));
+    assert!(workbench.review.is_open, "no button there");
+    click(&mut workbench, (x + 1, y));
+    assert!(!workbench.review.is_open);
+}
+
 /// 打开着这些文件，最后一个在前面。
 fn with_files(dir: &Path, files: &[(&str, &str)]) -> (Workbench, mpsc::Receiver<AppMessage>) {
     let (runtime, rx) = create_test_runtime();

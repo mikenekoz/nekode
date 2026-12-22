@@ -206,8 +206,10 @@ impl Workbench {
                 ReviewRow::Gap { file, line, .. } => self.review.expand(file, line),
                 ReviewRow::Line { file, .. } => {
                     let above = index.checked_sub(1).and_then(|i| self.review.rows.get(i));
-                    let is_first =
-                        row.hunk().is_some() && above.and_then(|row| row.hunk()) != row.hunk();
+                    // 上面那行被文件名盖着，按钮就画在这一行。
+                    let is_top = index == self.review.top + 1;
+                    let is_first = row.hunk().is_some()
+                        && (is_top || above.and_then(|row| row.hunk()) != row.hunk());
                     let change = self.review.file(file).change;
                     match review_button_at(change, line, at.x) {
                         Some(ReviewButton::Note) if is_first => {
@@ -267,6 +269,10 @@ impl Workbench {
 
     /// 把正在看的这处改动换回上次提交的样子。
     fn revert_in_review(&mut self) {
+        // 收起来的先展开给人看，再按一次才换。
+        if self.review.unfold_current() {
+            return;
+        }
         let Some((file, _)) = self.review.current_hunk() else {
             return;
         };

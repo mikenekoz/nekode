@@ -398,7 +398,8 @@ impl ReviewPainter<'_> {
                     }
                 }
             }
-            previous = row.hunk();
+            // 最上面一行马上被文件名盖住，按钮画在它下面那行。
+            previous = row.hunk().filter(|_| y > area.y);
         }
         if let Some(file) = rows.first().and_then(|row| row.file()) {
             self.paint_file(painter, Rect::new(area.x, area.y, area.w, 1), file);

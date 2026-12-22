@@ -373,15 +373,31 @@ impl ReviewState {
     pub(in crate::app::workbench) fn step_hunk(&mut self, step: isize) {
         let mut hunks: Vec<_> = self.rows.iter().filter_map(|row| row.hunk()).collect();
         hunks.dedup();
-        let current = self
-            .current
-            .and_then(|at| hunks.iter().position(|h| *h == at));
-        let next = match (hunks.len() as isize, current) {
-            (0, _) => return,
-            (count, Some(index)) => (index as isize + step).rem_euclid(count),
-            (_, None) => 0,
+        if hunks.is_empty() {
+            return;
+        }
+        let next = self.current.map_or(0, |at| {
+            let index = hunks.partition_point(|hunk| *hunk < at) as isize;
+            // 正在看的那处收起来了，往后就是它后面的第一处。
+            let is_hidden = hunks.get(index as usize) != Some(&at);
+            index + step - isize::from(is_hidden && step > 0)
+        });
+        self.show_hunk(hunks[next.rem_euclid(hunks.len() as isize) as usize]);
+    }
+
+    /// 正在看的那处改动在收起来的文件里就展开它，返回是不是这样。
+    pub(in crate::app::workbench) fn unfold_current(&mut self) -> bool {
+        let Some(at) = self.current else {
+            return false;
         };
-        self.show_hunk(hunks[next as usize]);
+        if self.current_hunk().is_none() || self.rows.iter().any(|row| row.hunk() == Some(at)) {
+            return false;
+        }
+        let path = self.path_of(at.0);
+        self.folds.closed.remove(&path);
+        self.rebuild();
+        self.show_hunk(at);
+        true
     }
 
     pub(in crate::app::workbench) fn step_file(&mut self, step: isize) {
