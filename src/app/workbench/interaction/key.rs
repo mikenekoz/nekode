@@ -1,3 +1,4 @@
+use super::super::layer::Layer;
 use super::super::state::Step;
 use super::super::Workbench;
 use crate::app::EventResult;
@@ -91,62 +92,24 @@ impl Workbench {
     }
 
     fn handle_key(&mut self, event: &KeyEvent) -> EventResult {
-        let ui = &self.store.state().ui;
-        if ui.context_menu.visible {
-            let action = match event.code {
-                KeyCode::Up => Some(KernelAction::ContextMenuMoveSelection { delta: -1 }),
-                KeyCode::Down => Some(KernelAction::ContextMenuMoveSelection { delta: 1 }),
-                KeyCode::Enter => Some(KernelAction::ContextMenuConfirm),
-                KeyCode::Esc => Some(KernelAction::ContextMenuClose),
-                _ => None,
-            };
-            if let Some(action) = action {
-                self.dispatch_kernel(action);
-                return EventResult::Consumed;
+        let layer = self.top_layer();
+        let is_handled = match layer {
+            Some(Layer::ConfirmDialog) => self.handle_confirm_key(event),
+            Some(Layer::InputDialog) => self.handle_input_dialog_key(event),
+            Some(Layer::ContextMenu) => self.handle_context_menu_key(event),
+            Some(Layer::Picture) => self.handle_picture_key(event),
+            Some(Layer::Note) => {
+                self.handle_note_key(event) || self.review.is_open && self.handle_review_key(event)
             }
-            // 其他键收起菜单之后照常生效。
-            self.dispatch_kernel(KernelAction::ContextMenuClose);
-        }
-
-        let ui = &self.store.state().ui;
-        if ui.input_dialog.visible {
-            let action = match event.code {
-                KeyCode::Enter => Some(KernelAction::InputDialogAccept),
-                KeyCode::Esc => Some(KernelAction::InputDialogCancel),
-                KeyCode::Backspace => Some(KernelAction::InputDialogBackspace),
-                KeyCode::Left => Some(KernelAction::InputDialogCursorLeft),
-                KeyCode::Right => Some(KernelAction::InputDialogCursorRight),
-                _ => typed_char(event).map(KernelAction::InputDialogAppend),
-            };
-            if let Some(action) = action {
-                self.dispatch_kernel(action);
-            }
+            Some(Layer::Review) => self.handle_review_key(event),
+            Some(Layer::CommandLine | Layer::Overlay) | None => false,
+        };
+        if is_handled {
             return EventResult::Consumed;
         }
-        if let Some(dialog) = &ui.confirm_dialog {
-            let key = match event.code {
-                KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
-                key => key,
-            };
-            let chosen = dialog.choices.iter().position(|choice| choice.key == key);
-            if let Some(index) = chosen {
-                self.dispatch_kernel(KernelAction::ConfirmDialogChoose(index));
-            } else if key == KeyCode::Esc {
-                self.dispatch_kernel(KernelAction::ConfirmDialogCancel);
-            }
-            return EventResult::Consumed;
-        }
-        if self.pictures.viewing.is_some() && self.handle_picture_key(event) {
-            return EventResult::Consumed;
-        }
-        if self.is_writing_note() && self.handle_note_key(event) {
-            return EventResult::Consumed;
-        }
-        let ui = &self.store.state().ui;
-        // 批注列表和命令行可以盖在审阅上面。
-        let is_covered = ui.overlay.is_visible() || ui.command_line.active;
-        if self.review.is_open && !is_covered && self.handle_review_key(event) {
-            return EventResult::Consumed;
+        if matches!(layer, Some(Layer::ContextMenu | Layer::Picture)) {
+            // 菜单和图片已经收起来了，这个键归下面的那层。
+            return self.handle_key(event);
         }
         let ui = &self.store.state().ui;
         if ui.completion.visible && self.handle_completion_key(event) {
@@ -196,6 +159,51 @@ impl Workbench {
         } else {
             EventResult::Ignored
         }
+    }
+
+    /// 返回是否用掉了这个键；别的键收起菜单。
+    fn handle_context_menu_key(&mut self, event: &KeyEvent) -> bool {
+        let action = match event.code {
+            KeyCode::Up => Some(KernelAction::ContextMenuMoveSelection { delta: -1 }),
+            KeyCode::Down => Some(KernelAction::ContextMenuMoveSelection { delta: 1 }),
+            KeyCode::Enter => Some(KernelAction::ContextMenuConfirm),
+            KeyCode::Esc => Some(KernelAction::ContextMenuClose),
+            _ => None,
+        };
+        let is_handled = action.is_some();
+        self.dispatch_kernel(action.unwrap_or(KernelAction::ContextMenuClose));
+        is_handled
+    }
+
+    fn handle_input_dialog_key(&mut self, event: &KeyEvent) -> bool {
+        let action = match event.code {
+            KeyCode::Enter => Some(KernelAction::InputDialogAccept),
+            KeyCode::Esc => Some(KernelAction::InputDialogCancel),
+            KeyCode::Backspace => Some(KernelAction::InputDialogBackspace),
+            KeyCode::Left => Some(KernelAction::InputDialogCursorLeft),
+            KeyCode::Right => Some(KernelAction::InputDialogCursorRight),
+            _ => typed_char(event).map(KernelAction::InputDialogAppend),
+        };
+        if let Some(action) = action {
+            self.dispatch_kernel(action);
+        }
+        true
+    }
+
+    fn handle_confirm_key(&mut self, event: &KeyEvent) -> bool {
+        let key = match event.code {
+            KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
+            key => key,
+        };
+        let dialog = self.store.state().ui.confirm_dialog.as_ref();
+        let chosen =
+            dialog.and_then(|dialog| dialog.choices.iter().position(|choice| choice.key == key));
+        if let Some(index) = chosen {
+            self.dispatch_kernel(KernelAction::ConfirmDialogChoose(index));
+        } else if key == KeyCode::Esc {
+            self.dispatch_kernel(KernelAction::ConfirmDialogCancel);
+        }
+        true
     }
 
     /// 焦点在正文里时 vim 处在什么模式；没有用 vim 时没有。

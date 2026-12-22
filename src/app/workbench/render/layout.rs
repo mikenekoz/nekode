@@ -150,16 +150,7 @@ fn render_main(workbench: &mut Workbench, backend: &mut dyn Backend, main_area: 
 impl Workbench {
     /// 补全、悬停这类跟着光标的小窗，在别的东西盖住编辑区时不显示。
     pub(in super::super) fn shows_cursor_popups(&self) -> bool {
-        let ui = &self.store.state().ui;
-        let is_covered = ui.command_line.active
-            || ui.overlay.is_visible()
-            || ui.input_dialog.visible
-            || ui.confirm_dialog.is_some()
-            || ui.context_menu.visible
-            || self.pictures.viewing.is_some()
-            || self.review.is_open
-            || self.is_writing_note();
-        !is_covered
+        self.top_layer().is_none()
     }
 }
 

@@ -29,6 +29,7 @@ mod bridge;
 mod dnd_rules;
 mod input;
 mod interaction;
+mod layer;
 mod lsp;
 mod mouse;
 mod mouse_tracker;

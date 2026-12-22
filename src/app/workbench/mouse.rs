@@ -1,3 +1,4 @@
+use super::layer::Layer;
 use super::util::clamp_sidebar_width;
 use super::Workbench;
 use crate::app::EventResult;
@@ -31,21 +32,14 @@ pub(super) enum MouseTarget {
 
 impl Workbench {
     pub(super) fn mouse_target(&self, event: &MouseEvent) -> MouseTarget {
-        let ui = &self.store.state().ui;
-        if ui.confirm_dialog.is_some() || ui.input_dialog.visible {
-            return MouseTarget::Dialog;
-        }
-        if ui.context_menu.visible {
-            return MouseTarget::ContextMenu;
-        }
-        if self.pictures.viewing.is_some() {
-            return MouseTarget::Picture;
-        }
-        if ui.command_line.active {
-            return MouseTarget::CommandLine;
-        }
-        if ui.overlay.is_visible() {
-            return MouseTarget::Overlay;
+        match self.top_layer() {
+            Some(Layer::ConfirmDialog | Layer::InputDialog) => return MouseTarget::Dialog,
+            Some(Layer::CommandLine) => return MouseTarget::CommandLine,
+            Some(Layer::ContextMenu) => return MouseTarget::ContextMenu,
+            Some(Layer::Picture) => return MouseTarget::Picture,
+            Some(Layer::Overlay) => return MouseTarget::Overlay,
+            // 这两个只占一部分，还要看点在哪里。
+            Some(Layer::Note | Layer::Review) | None => {}
         }
         // 在编辑区里开始的拖动，经过哪里都归编辑区，松手也要让它知道。
         let is_held = matches!(event.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
