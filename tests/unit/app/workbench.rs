@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
-fn create_test_runtime() -> (AsyncRuntime, mpsc::Receiver<AppMessage>) {
+pub(super) fn create_test_runtime() -> (AsyncRuntime, mpsc::Receiver<AppMessage>) {
     let (tx, rx) = mpsc::channel();
     (AsyncRuntime::new(tx, None).unwrap(), rx)
 }
@@ -30,7 +30,7 @@ fn drain_runtime_messages(workbench: &mut Workbench, rx: &mpsc::Receiver<AppMess
     changed
 }
 
-fn drive_until(
+pub(super) fn drive_until(
     workbench: &mut Workbench,
     rx: &mpsc::Receiver<AppMessage>,
     timeout: Duration,
@@ -55,7 +55,7 @@ fn has_notice(workbench: &Workbench, start: &str) -> bool {
     notice.is_some_and(|notice| notice.text.starts_with(start))
 }
 
-fn render_once(workbench: &mut Workbench, w: u16, h: u16) {
+pub(super) fn render_once(workbench: &mut Workbench, w: u16, h: u16) {
     let mut backend = TestBackend::new(w, h);
     workbench.render(&mut backend, Rect::new(0, 0, w, h));
     let _ = workbench.flush_post_render_sync();

@@ -20,6 +20,12 @@ pub enum EditorAction {
         pane: usize,
         byte_offset: usize,
     },
+    /// 把当前标签页的光标和滚动位置放回上次的地方。
+    RestoreView {
+        pane: usize,
+        cursor: (usize, usize),
+        top: usize,
+    },
     SetActiveTab {
         pane: usize,
         index: usize,

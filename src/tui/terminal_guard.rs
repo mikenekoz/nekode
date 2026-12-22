@@ -192,6 +192,8 @@ impl Drop for TerminalGuard {
 pub enum TerminationSignal {
     SigInt,
     SigTerm,
+    /// 终端窗口被关掉了。
+    SigHup,
 }
 
 impl TerminationSignal {
@@ -199,6 +201,7 @@ impl TerminationSignal {
         match self {
             TerminationSignal::SigInt => 130,
             TerminationSignal::SigTerm => 143,
+            TerminationSignal::SigHup => 129,
         }
     }
 }
@@ -208,16 +211,17 @@ pub fn install_termination_signals(
     restorer: TerminalRestorer,
     tx: std::sync::mpsc::Sender<TerminationSignal>,
 ) -> io::Result<std::thread::JoinHandle<()>> {
-    use signal_hook::consts::signal::{SIGINT, SIGTERM};
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::Signals;
     use std::time::Duration;
 
-    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
     Ok(std::thread::spawn(move || {
         for sig in signals.forever() {
             let signal = match sig {
                 SIGINT => TerminationSignal::SigInt,
                 SIGTERM => TerminationSignal::SigTerm,
+                SIGHUP => TerminationSignal::SigHup,
                 _ => continue,
             };
 

@@ -1,15 +1,14 @@
 //! 每个工作区最近打开过的文件，存在缓存目录里，供启动页列出。
 
+use super::workspace_file;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub(super) const FILE_NAME: &str = "recent_files.json";
 const MAX_FILES: usize = 20;
-const MAX_WORKSPACES: usize = 50;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct WorkspaceEntry {
-    root: PathBuf,
+#[derive(Default, Serialize, Deserialize)]
+struct Record {
     /// 相对工作区根目录，最近的在前。
     files: Vec<PathBuf>,
 }
@@ -23,14 +22,10 @@ pub struct RecentFiles {
 
 impl RecentFiles {
     pub fn load(root: PathBuf, storage: Option<PathBuf>) -> Self {
-        let files = storage
+        let record: Option<Record> = storage
             .as_deref()
-            .map(read_entries)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|entry| entry.root == root)
-            .map(|entry| entry.files)
-            .unwrap_or_default();
+            .map(|storage| workspace_file::load(storage, &root));
+        let files = record.unwrap_or_default().files;
         Self {
             root,
             files,
@@ -70,41 +65,11 @@ impl RecentFiles {
     }
 
     fn save(&self) {
-        let Some(storage) = self.storage.as_deref() else {
-            return;
-        };
-        // 每次都重新读：别的 nekode 进程可能刚写过其他工作区的记录。
-        let mut entries = read_entries(storage);
-        entries.retain(|entry| entry.root != self.root);
-        entries.insert(
-            0,
-            WorkspaceEntry {
-                root: self.root.clone(),
-                files: self.files.clone(),
-            },
-        );
-        entries.truncate(MAX_WORKSPACES);
-        if let Err(err) = write_entries(storage, &entries) {
-            tracing::warn!(error = %err, "save recent files failed");
+        if let Some(storage) = self.storage.as_deref() {
+            let files = self.files.clone();
+            workspace_file::save(storage, &self.root, Record { files });
         }
     }
-}
-
-fn read_entries(storage: &Path) -> Vec<WorkspaceEntry> {
-    std::fs::read(storage)
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
-}
-
-fn write_entries(storage: &Path, entries: &[WorkspaceEntry]) -> std::io::Result<()> {
-    if let Some(parent) = storage.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // 先写临时文件再改名，中途被打断也不会留下半个 JSON。
-    let temp = storage.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(entries)?)?;
-    std::fs::rename(&temp, storage)
 }
 
 #[cfg(test)]

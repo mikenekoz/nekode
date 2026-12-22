@@ -4,7 +4,7 @@
 //! 要多占几行。
 
 use crate::core::text_window::column_of;
-use crate::models::TextBuffer;
+use crate::models::{Cursor, Pos, TextBuffer};
 use std::collections::BTreeMap;
 
 use super::state::{EditorTabState, EditorViewportState};
@@ -119,6 +119,17 @@ impl EditorTabState {
         } else if cursor_x >= view.horiz_offset + width {
             view.horiz_offset = cursor_x.saturating_sub(width.saturating_sub(1));
         }
+    }
+
+    /// 文件可能变短了，够不到的地方停在最后。
+    pub(super) fn restore_view(&mut self, (row, col): Pos, top: usize) -> bool {
+        let last = self.buffer.len_lines().saturating_sub(1);
+        let row = row.min(last);
+        let col = col.min(self.buffer.line_grapheme_len(row));
+        self.set_cursors(vec![Cursor::at((row, col))]);
+        self.viewport.follow_cursor = false;
+        self.viewport.scroll_to(ScreenRow::text(top.min(last)));
+        true
     }
 
     pub(super) fn keep_cursor_in_view(&mut self, tab_size: u8) {

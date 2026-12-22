@@ -4,6 +4,7 @@ use super::task::Task;
 use crate::core::wakeup::{WakeupSender, WakingSender};
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::services::adapters::search::{list_files, search_workspace};
+use crate::kernel::services::adapters::{SavedSession, SavedTab};
 use crate::kernel::services::ports::{
     DirEntryInfo, GlobalSearchMessage, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
 };
@@ -134,6 +135,21 @@ impl AsyncRuntime {
                 path: path.to_path_buf(),
                 content: std::fs::read_to_string(path)?,
             })
+        });
+    }
+
+    /// 一次读完再送出去，标签页的顺序才不会乱。
+    pub fn load_session(&self, session: SavedSession, storage: PathBuf) {
+        self.spawn(move |outbox| {
+            let read = |tab: SavedTab| {
+                let content = std::fs::read_to_string(&tab.path).ok()?;
+                Some((tab, content))
+            };
+            outbox.send(AppMessage::SessionLoaded {
+                tabs: session.tabs.into_iter().filter_map(read).collect(),
+                active: session.active,
+                storage,
+            });
         });
     }
 

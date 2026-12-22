@@ -33,13 +33,40 @@ pub fn wait_for_input(timeout: Duration, wakeup_fd: RawFd) -> io::Result<bool> {
     Ok(ready & libc::POLLIN != 0)
 }
 
+/// 标准输入接着管道时，写的一头关了不等于终端没了：按键是从 `/dev/tty` 读的。
+fn is_pipe(fd: RawFd) -> bool {
+    // SAFETY: `stat` 全零是有效的值，`fstat` 只往里写。
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        libc::fstat(fd, &mut stat) == 0 && stat.st_mode & libc::S_IFMT == libc::S_IFIFO
+    }
+}
+
+/// 终端窗口已经被关掉。
+fn is_terminal_gone() -> bool {
+    let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `stdin` 是一个有效的 `pollfd`。
+    let ready = unsafe { libc::poll(&mut stdin, 1, 0) };
+    ready > 0 && stdin.revents & libc::POLLHUP != 0 && !is_pipe(libc::STDIN_FILENO)
+}
+
 /// 取出已经到了的全部输入，不等待。
+/// 终端没了就返回 `UnexpectedEof`：再去读的话，crossterm 会一直空转。
 pub fn read_pending_input() -> io::Result<Vec<InputEvent>> {
     let mut events = Vec::new();
-    while crossterm::event::poll(Duration::ZERO)? {
+    loop {
+        if is_terminal_gone() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if !crossterm::event::poll(Duration::ZERO)? {
+            return Ok(coalesce_scrolls(events));
+        }
         events.push(into_input_event(crossterm::event::read()?));
     }
-    Ok(coalesce_scrolls(events))
 }
 
 /// 触控板一次会送来一长串滚轮事件。相邻、修饰键相同的上下滚动先互相抵消，只留净滚动量。

@@ -32,6 +32,7 @@ mod lsp;
 mod mouse;
 mod mouse_tracker;
 mod render;
+mod session;
 mod settings;
 mod state;
 #[cfg(test)]
@@ -40,6 +41,7 @@ mod tests;
 mod tick;
 mod util;
 
+use session::SessionState;
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MascotState,
@@ -133,6 +135,7 @@ pub struct Workbench {
     review: ReviewState,
     preview: PreviewState,
     recent_files: RecentFiles,
+    session: SessionState,
 }
 
 impl Workbench {
@@ -223,6 +226,7 @@ impl Workbench {
             review,
             preview: PreviewState::default(),
             recent_files,
+            session: SessionState::default(),
         };
 
         workbench.maybe_warn_clipboard_unavailable();
@@ -236,13 +240,17 @@ impl Workbench {
 
     /// 用户要退出或重启时，返回主循环该做的事。
     pub fn take_exit(&mut self) -> Option<EventResult> {
-        let exit = if self.store.state().ui.should_quit {
-            EventResult::Quit
+        if self.store.state().ui.should_quit {
+            Some(EventResult::Quit)
         } else {
-            EventResult::Restart(self.pending_restart.take()?)
-        };
+            self.pending_restart.take().map(EventResult::Restart)
+        }
+    }
+
+    /// 关掉之前把要留到下次的东西写进磁盘。
+    pub fn save_for_next_time(&mut self) {
         self.flush_completion_rank_save();
-        Some(exit)
+        self.save_session();
     }
 
     fn flush_completion_rank_save(&mut self) {
@@ -296,6 +304,11 @@ impl Workbench {
                 self.run_command(Command::FocusEditor);
                 self.apply_pending_revert();
             }
+            AppMessage::SessionLoaded {
+                tabs,
+                active,
+                storage,
+            } => self.show_session(storage, tabs, active),
             AppMessage::FilesListed(files) => {
                 let files = self.recent_first(files);
                 self.dispatch_kernel(KernelAction::FilesListed(files));

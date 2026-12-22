@@ -1,4 +1,5 @@
 use crate::kernel::editor::{ParsedSyntax, ReloadRequest, TabId};
+use crate::kernel::services::adapters::SavedTab;
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::models::Revision;
 use std::io;
@@ -29,6 +30,13 @@ pub enum AppMessage {
     FileLoaded {
         path: PathBuf,
         content: String,
+    },
+    /// 上次开着的标签页和它们的内容。已经读不了的文件不在里面。
+    SessionLoaded {
+        tabs: Vec<(SavedTab, String)>,
+        active: Option<PathBuf>,
+        /// 从哪里读出来的。
+        storage: PathBuf,
     },
     FileSaved {
         pane: usize,

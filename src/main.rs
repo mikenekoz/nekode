@@ -10,7 +10,7 @@ mod logging;
 use nekode::app::{EventResult, Workbench};
 use nekode::core::env::flag;
 use nekode::core::isolate::is_isolated;
-use nekode::core::wakeup::{wakeup_pipe, WakeupSender};
+use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
 use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use nekode::tui::input::{read_pending_input, wait_for_input};
@@ -170,7 +170,12 @@ impl Session {
 
     fn restart(&mut self, root: &Path) -> io::Result<()> {
         self.refresh_colors();
+        self.workbench.save_for_next_time();
+        let restores_session = self.workbench.remembers_session();
         *self = Self::open(root, self.colors, self.wakeup.clone())?;
+        if restores_session {
+            self.workbench.restore_session();
+        }
         tracing::info!("workspace restarted");
         Ok(())
     }
@@ -234,10 +239,23 @@ fn run_app(
 ) -> io::Result<()> {
     let (wakeup_tx, wakeup_rx) = wakeup_pipe()?;
     let mut session = Session::open(&startup.root, colors, wakeup_tx)?;
-    if let Some(path) = startup.open_file {
-        session.workbench.open_file(path);
+    match startup.open_file {
+        Some(path) => session.workbench.open_file(path),
+        None => session.workbench.restore_session(),
     }
+    let result = run_session(&mut session, terminal, window, term_rx, &wakeup_rx);
+    // 正常退出、收到信号、终端窗口被关掉，都会走到这里。
+    session.workbench.save_for_next_time();
+    result
+}
 
+fn run_session(
+    session: &mut Session,
+    terminal: &mut RatatuiTerminal,
+    window: &mut WindowStatus,
+    term_rx: &mpsc::Receiver<TerminationSignal>,
+    wakeup_rx: &WakeupReceiver,
+) -> io::Result<()> {
     let mut dirty = true;
     let mut last_tick = Instant::now();
 
@@ -267,7 +285,14 @@ fn run_app(
             wakeup_rx.drain();
         }
 
-        match session.process(woken)? {
+        let outcome = match session.process(woken) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                tracing::info!("terminal is gone");
+                return Ok(());
+            }
+            outcome => outcome?,
+        };
+        match outcome {
             EventResult::Quit => return Ok(()),
             EventResult::Restart(root) => {
                 session.restart(&root)?;

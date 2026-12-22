@@ -83,6 +83,7 @@ impl Workbench {
     fn apply_settings(&mut self, settings: ParsedSettings) {
         self.dispatch_kernel(KernelAction::SetOutlineVisible(settings.outline_visible));
         self.mascot.set_source(settings.mascot);
+        self.session.is_enabled = settings.restore_session;
         self.dispatch_kernel(KernelAction::EditorConfigUpdated {
             config: settings.editor_config,
         });
@@ -135,6 +136,7 @@ struct ParsedSettings {
     lsp_launch: LspLaunchSettings,
     outline_visible: bool,
     mascot: MascotSource,
+    restore_session: bool,
 }
 
 fn parse_settings(settings: Settings) -> ParsedSettings {
@@ -160,6 +162,7 @@ fn parse_settings(settings: Settings) -> ParsedSettings {
         lsp_launch: lsp_launch_settings(settings.lsp),
         outline_visible: settings.ui.outline,
         mascot: MascotSource::parse(&settings.ui.start_picture),
+        restore_session: settings.ui.restore_session,
     }
 }
 

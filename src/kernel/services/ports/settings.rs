@@ -50,6 +50,8 @@ pub struct UiSettings {
     pub outline: bool,
     /// 启动页上的图片：留空是自带的角色，`none` 是不显示，其余是图片路径。
     pub start_picture: String,
+    /// 打开文件夹时，接着打开上次关掉时的标签页。
+    pub restore_session: bool,
 }
 
 impl Default for UiSettings {
@@ -57,6 +59,7 @@ impl Default for UiSettings {
         Self {
             outline: true,
             start_picture: String::new(),
+            restore_session: true,
         }
     }
 }

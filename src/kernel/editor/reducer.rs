@@ -22,6 +22,9 @@ impl EditorState {
             EditorAction::GotoByteOffset { pane, byte_offset } => {
                 self.goto_byte_offset(pane, byte_offset)
             }
+            EditorAction::RestoreView { pane, cursor, top } => {
+                self.with_active_tab(pane, |tab, _| tab.restore_view(cursor, top))
+            }
             EditorAction::SetActiveTab { pane, index } => self.set_active_tab(pane, index),
             EditorAction::SetViewportSize {
                 pane,
