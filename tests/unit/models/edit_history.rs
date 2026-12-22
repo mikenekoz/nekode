@@ -41,6 +41,22 @@ fn editing_after_an_undo_drops_what_was_undone() {
 }
 
 #[test]
+fn an_amendment_belongs_to_the_last_unsaved_step() {
+    let mut history = EditHistory::default();
+    history.push(insert(0, "a"), vec![(0, 0)], vec![(0, 1)]);
+    history.amend(insert(1, "\n"), vec![(0, 0)]);
+    history.mark_saved(history.revision());
+    history.amend(insert(0, "x"), vec![(0, 1)]);
+    assert_eq!(history.undo().unwrap().changes.len(), 1, "after a save");
+    assert!(!history.is_dirty());
+
+    let undo = history.undo().unwrap();
+    let deleted: Vec<_> = undo.changes.iter().map(|c| c.deleted.as_str()).collect();
+    assert_eq!((deleted, undo.cursors), (vec!["\n", "a"], vec![(0, 0)]));
+    assert_eq!(history.redo().unwrap().cursors, [(0, 1)]);
+}
+
+#[test]
 fn it_is_dirty_unless_it_is_at_the_saved_revision() {
     let mut history = EditHistory::default();
     assert!(!history.is_dirty());

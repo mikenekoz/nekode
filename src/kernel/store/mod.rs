@@ -338,6 +338,7 @@ impl Store {
             }
             Action::Editor(action) => self.dispatch_editor_action(action),
             Action::OpenPath(path) => Effect::LoadFile(path).into(),
+            Action::SaveAsIs(tab_id) => self.save_as_is(tab_id),
             Action::EditorConfigUpdated { config } => {
                 DispatchResult::changed(update(&mut self.state.editor.config, config))
             }

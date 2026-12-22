@@ -213,7 +213,7 @@ impl Workbench {
         self.dispatch_editor(EditorAction::ReplaceRanges { tab_id, edits });
         // 本来没有未保存的修改，就把撤回的结果也存好。
         if was_saved {
-            self.run_command(Command::Save);
+            self.dispatch_kernel(KernelAction::SaveAsIs(tab_id));
         }
         self.review.reverted.push((tab_id, was_saved));
         self.notify("Reverted, press u to undo".to_string());
@@ -236,7 +236,7 @@ impl Workbench {
         self.dispatch_editor(EditorAction::SetActiveTab { pane, index });
         self.run_command(Command::Undo);
         if was_saved {
-            self.run_command(Command::Save);
+            self.dispatch_kernel(KernelAction::SaveAsIs(tab_id));
         }
         self.review.refresh_soon();
     }

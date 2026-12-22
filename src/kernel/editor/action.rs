@@ -44,6 +44,10 @@ pub enum EditorAction {
         tab_id: TabId,
         edits: Vec<(Range<usize>, String)>,
     },
+    /// 末尾没有换行就补一个。
+    EndWithNewline {
+        tab_id: TabId,
+    },
     /// 把主光标处的 `range` 换成片段，开始填它的占位符。`others` 是一起做的别的改动。
     InsertSnippet {
         tab_id: TabId,

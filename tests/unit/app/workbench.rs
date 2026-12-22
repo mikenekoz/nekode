@@ -2700,6 +2700,25 @@ fn review_reverts_one_change_and_undoes_it() {
 }
 
 #[test]
+fn review_reverts_exactly_even_without_a_final_newline() {
+    use crate::test_support::TestRepo;
+    let test = TestRepo::with_files(&[("one.txt", "a\nb")]);
+    test.write("one.txt", "a\nB");
+    let (mut workbench, rx) = open_review(&test);
+    let long = Duration::from_secs(10);
+    let has_saved = |w: &Workbench, text: &str| {
+        let tab = w.active_editor_tab();
+        tab.is_some_and(|tab| !tab.dirty && tab.buffer.text() == text)
+    };
+    press(&mut workbench, KeyCode::Char('r'));
+    drive_until(&mut workbench, &rx, long, |w| has_saved(w, "a\nb"));
+    assert_eq!(test.read("one.txt"), "a\nb");
+    press(&mut workbench, KeyCode::Char('u'));
+    drive_until(&mut workbench, &rx, long, |w| has_saved(w, "a\nB"));
+    assert_eq!(test.read("one.txt"), "a\nB");
+}
+
+#[test]
 fn review_leaves_a_file_that_changed_meanwhile_alone() {
     use crate::test_support::TestRepo;
     let test = TestRepo::with_files(&[("one.txt", "a\nb\n")]);

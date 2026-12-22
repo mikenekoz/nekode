@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::core::Command;
-use crate::kernel::editor::EditorAction;
+use crate::kernel::editor::{EditorAction, TabId};
 use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::panel::problems::ProblemItem;
@@ -27,6 +27,8 @@ pub enum Action {
     RunCommand(Command),
     Editor(EditorAction),
     OpenPath(PathBuf),
+    /// 把标签页原样存盘，末尾不补换行。
+    SaveAsIs(TabId),
     SetOutlineVisible(bool),
     EditorConfigUpdated {
         config: EditorConfig,

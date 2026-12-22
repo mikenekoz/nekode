@@ -450,6 +450,21 @@ impl EditorTabState {
         self.finish_change(changes, tab_size);
     }
 
+    /// 末尾没有换行就补一个，光标和正在填的片段都不动。空文件不补。
+    pub(super) fn end_with_newline(&mut self, tab_size: u8) -> bool {
+        let end = self.buffer.len_chars();
+        let last = end.checked_sub(1).map(|at| self.buffer.rope().char(at));
+        if last.is_none_or(|last| last == '\n') {
+            return false;
+        }
+        let changes = vec![self.buffer.change(end..end, self.buffer.line_break())];
+        self.buffer.apply(&changes);
+        let cursors = self.positions().collect();
+        self.history.amend(changes.clone(), cursors);
+        self.finish_change(changes, tab_size);
+        true
+    }
+
     /// 撤销或重做一步。
     fn travel(&mut self, step: Option<HistoryStep>, tab_size: u8) -> bool {
         let Some(step) = step else {

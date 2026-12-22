@@ -45,6 +45,9 @@ impl EditorState {
             EditorAction::ReplaceRanges { tab_id, edits } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.replace_ranges(edits, tab_size))
             }
+            EditorAction::EndWithNewline { tab_id } => {
+                self.with_tab(tab_id, |tab, tab_size| tab.end_with_newline(tab_size))
+            }
             EditorAction::InsertSnippet {
                 tab_id,
                 range,

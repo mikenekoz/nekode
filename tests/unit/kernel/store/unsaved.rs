@@ -156,3 +156,80 @@ fn a_file_changed_by_another_program_is_not_overwritten_silently() {
     let writes = choose(&mut store, "Overwrite");
     assert_eq!(written(&writes), [path("a")]);
 }
+
+/// 打开内容是 `content` 的文件。
+fn store_with(content: &str) -> Store {
+    let mut store = store_with_unsaved(&[]);
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: path("a"),
+        content: content.to_string(),
+    }));
+    store
+}
+
+fn text(store: &Store) -> String {
+    store.state().active_tab().unwrap().buffer.text()
+}
+
+fn save(store: &mut Store) -> String {
+    let effects = run(store, Command::Save);
+    let written = effects.iter().find_map(|effect| match effect {
+        Effect::WriteFile { rope, .. } => Some(rope.to_string()),
+        _ => None,
+    });
+    finish_writing(store, effects, true);
+    let tab = store.state().active_tab().unwrap();
+    assert!(!tab.dirty);
+    written.expect("written")
+}
+
+#[test]
+fn saving_ends_the_file_with_one_newline() {
+    for (content, saved) in [
+        ("a", "a\n"),
+        ("a\nb", "a\nb\n"),
+        ("a\r\nb", "a\r\nb\r\n"),
+        ("a\n", "a\n"),
+        ("a\n\n", "a\n\n"),
+        ("", ""),
+    ] {
+        let mut store = store_with(content);
+        assert_eq!(save(&mut store), saved, "{content:?}");
+        assert_eq!(text(&store), saved);
+        assert_eq!(save(&mut store), saved, "saved again");
+    }
+}
+
+#[test]
+fn the_added_newline_moves_nothing_and_is_undone_with_the_last_edit() {
+    let mut store = store_with("ab");
+    run(&mut store, Command::CursorLineEnd);
+    run(&mut store, Command::InsertChar('c'));
+    let cursor = |store: &Store| store.state().active_tab().unwrap().buffer.cursor();
+    assert_eq!(save(&mut store), "abc\n");
+    assert_eq!(cursor(&store), (0, 3));
+
+    // 接着打字，不受影响。
+    run(&mut store, Command::InsertChar('d'));
+    assert_eq!(text(&store), "abcd\n");
+    run(&mut store, Command::Undo);
+    run(&mut store, Command::Undo);
+    assert_eq!((text(&store), cursor(&store)), ("ab".into(), (0, 2)));
+    run(&mut store, Command::Redo);
+    assert_eq!(text(&store), "abc\n");
+}
+
+#[test]
+fn every_file_saved_before_quitting_ends_with_a_newline() {
+    let mut store = store_with_unsaved(&["a", "b"]);
+    run(&mut store, Command::Quit);
+    let texts: Vec<_> = choose(&mut store, "Save")
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::WriteFile { rope, .. } => Some(rope.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["x\n", "x\n"]);
+}

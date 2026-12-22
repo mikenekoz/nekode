@@ -113,6 +113,18 @@ impl EditHistory {
         self.done += 1;
     }
 
+    /// 顺带做的改动，光标不动：并进还没存盘的上一步，撤销时一起还原。
+    pub fn amend(&mut self, changes: Vec<TextChange>, cursors: Vec<Pos>) {
+        let is_dirty = self.is_dirty();
+        self.edits.truncate(self.done);
+        let Some(previous) = self.edits.last_mut().filter(|_| is_dirty) else {
+            return self.push(changes, cursors.clone(), cursors);
+        };
+        previous.revision = Revision::next();
+        previous.kind = Kind::Other;
+        previous.changes.extend(changes);
+    }
+
     pub fn undo(&mut self) -> Option<HistoryStep> {
         self.done = self.done.checked_sub(1)?;
         let edit = &self.edits[self.done];

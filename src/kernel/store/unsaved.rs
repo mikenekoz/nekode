@@ -3,7 +3,7 @@
 use crate::core::event::KeyCode;
 use crate::kernel::editor::{DiskState, EditorTabState, ReloadCause, TabId};
 use crate::kernel::state::AfterSave;
-use crate::kernel::{Effect, PendingAction};
+use crate::kernel::{EditorAction, Effect, PendingAction};
 use std::path::Path;
 
 use super::DispatchResult;
@@ -58,10 +58,7 @@ impl super::Store {
         overwrite: bool,
         then: Option<Box<PendingAction>>,
     ) -> DispatchResult {
-        let conflict = self.tabs().find(|tab| {
-            tab_ids.contains(&tab.id) && tab.disk_state == DiskState::ConflictExternalModified
-        });
-        if let Some(conflict) = conflict.filter(|_| !overwrite) {
+        if let Some(conflict) = self.conflict_among(&tab_ids).filter(|_| !overwrite) {
             let message = format!("\"{}\" was changed by another program.", conflict.title);
             let reload = PendingAction::ReloadTab(conflict.id);
             let mut choices = Vec::new();
@@ -78,6 +75,34 @@ impl super::Store {
             return self.open_confirm_dialog(message, choices);
         }
 
+        let mut result = DispatchResult::changed(false);
+        for tab_id in &tab_ids {
+            let end = EditorAction::EndWithNewline { tab_id: *tab_id };
+            let (changed, effects) = self.state.editor.dispatch_action(end);
+            result.state_changed |= changed;
+            result.effects.extend(effects);
+        }
+        result.effects.extend(self.write_tabs(tab_ids, then));
+        result
+    }
+
+    /// 原样存盘，末尾也不补换行。撤回改动时要和原来的内容一字不差。
+    pub(super) fn save_as_is(&mut self, tab_id: TabId) -> DispatchResult {
+        let tab_ids = vec![tab_id];
+        match self.conflict_among(&tab_ids) {
+            Some(_) => self.save_tabs(tab_ids, false, None),
+            None => (false, self.write_tabs(tab_ids, None)).into(),
+        }
+    }
+
+    /// 其中有没有哪个被别的程序改过。
+    fn conflict_among(&self, tab_ids: &[TabId]) -> Option<&EditorTabState> {
+        self.tabs().find(|tab| {
+            tab_ids.contains(&tab.id) && tab.disk_state == DiskState::ConflictExternalModified
+        })
+    }
+
+    fn write_tabs(&mut self, tab_ids: Vec<TabId>, then: Option<Box<PendingAction>>) -> Vec<Effect> {
         let mut writing = Vec::new();
         let mut effects = Vec::new();
         for (pane, state) in self.state.editor.panes.iter().enumerate() {
@@ -98,7 +123,7 @@ impl super::Store {
             tab_ids,
             then: *then,
         });
-        (false, effects).into()
+        effects
     }
 
     /// 一个文件写完了。该写的都写完后，接着做保存之后的事；有一个没写成就不做了。
