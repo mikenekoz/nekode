@@ -1,5 +1,6 @@
-use super::resolve_startup_paths;
+use super::{resolve_startup_paths, tick_interval};
 use std::path::PathBuf;
+use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
 /// 当前目录，里面有 `workspace/a.txt`。
@@ -87,4 +88,12 @@ fn a_name_that_is_not_utf8_can_be_opened() {
     std::fs::write(cwd.join(name), "hello\n").unwrap();
     let startup = resolve_startup_paths(&cwd, Some(name)).unwrap();
     assert_eq!(startup.open_file, Some(cwd.join(name)));
+}
+
+#[test]
+fn nothing_going_on_means_fewer_wakeups() {
+    let after = |millis| tick_interval(Duration::from_millis(millis)).as_millis();
+    // 跳到定义的高亮留 1.1 秒，要按时去掉。
+    assert_eq!([after(0), after(1200)], [50, 50]);
+    assert_eq!([after(5_000), after(60_000)], [250, 250]);
 }

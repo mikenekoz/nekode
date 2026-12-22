@@ -29,6 +29,17 @@ use nekode::ui::core::color_support::{resolve_terminal_color_support, TerminalCo
 const USAGE: &str = "Usage: nekode [path]";
 
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
+/// 这么久没有动静，就隔久一点再看一次，省电。
+const QUIET_AFTER: Duration = Duration::from_secs(5);
+const QUIET_TICK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// 已经 `quiet` 这么久没有输入，屏幕也没变过。
+fn tick_interval(quiet: Duration) -> Duration {
+    match quiet < QUIET_AFTER {
+        true => TICK_INTERVAL,
+        false => QUIET_TICK_INTERVAL,
+    }
+}
 
 #[derive(Debug)]
 struct StartupPaths {
@@ -176,6 +187,8 @@ struct Session {
     input_source: InputSource,
     /// 终端窗口在不在最前面。
     is_in_front: bool,
+    /// 上次有输入或者屏幕变了的时候。后台每隔两秒看一次 git，没有变化就不算。
+    last_active: Instant,
 }
 
 impl Session {
@@ -190,6 +203,7 @@ impl Session {
             wakeup,
             input_source: InputSource::new(Osc52Env::detect().is_ssh),
             is_in_front: true,
+            last_active: Instant::now(),
         })
     }
 
@@ -237,6 +251,7 @@ impl Session {
                 break;
             }
             host.on_input();
+            self.last_active = Instant::now();
             for event in &events {
                 match event {
                     InputEvent::FocusGained => self.is_in_front = true,
@@ -332,7 +347,8 @@ fn run_session(
 
         session.follow_letters();
 
-        let mut timeout = TICK_INTERVAL.saturating_sub(last_tick.elapsed());
+        let interval = tick_interval(session.last_active.elapsed());
+        let mut timeout = interval.saturating_sub(last_tick.elapsed());
         if let Some(at) = session.workbench.next_scroll_at() {
             timeout = timeout.min(at.saturating_duration_since(Instant::now()));
         }
@@ -360,7 +376,10 @@ fn run_session(
         }
         dirty |= session.workbench.advance_scroll();
 
-        if last_tick.elapsed() >= TICK_INTERVAL {
+        if dirty {
+            session.last_active = Instant::now();
+        }
+        if last_tick.elapsed() >= tick_interval(session.last_active.elapsed()) {
             last_tick = Instant::now();
             dirty |= session.workbench.tick();
             let elapsed_ms = last_tick.elapsed().as_millis() as u64;
