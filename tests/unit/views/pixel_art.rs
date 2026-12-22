@@ -91,12 +91,20 @@ fn raindrops_disappear_but_eyes_keep_their_highlights() {
     paint(70..72, 60..62, white);
     // 一大块亮的不是雨滴。
     paint(10..30, 80..90, white);
+    // 贴着一缕浅色头发的雨滴：雨滴去掉，头发留着。
+    let hair = to_lab(&Rgba([165, 115, 95, 255]));
+    let strand = to_lab(&Rgba([185, 135, 112, 255]));
+    paint(70..95, 5..45, hair);
+    paint(80..81, 10..40, strand);
+    paint(81..82, 20..22, white);
     remove_sparks(&mut dots, 100);
     let at = |x: usize, y: usize| dots[y * 100 + x].unwrap();
     assert_eq!(at(20, 20), skin);
     assert_eq!(at(60, 60), white);
     assert_eq!(at(70, 60), white);
     assert_eq!(at(20, 85), white);
+    assert_eq!(at(81, 20), hair);
+    assert_eq!(at(80, 20), strand);
 }
 
 /// 抠过的图：透明底上一个红方块，边上一圈半透明，颜色按 `mixed_in` 混进旧背景。

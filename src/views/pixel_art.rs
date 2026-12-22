@@ -26,8 +26,9 @@ const THREAD_TOLERANCE: f32 = 0.15;
 const MIN_BACKGROUND_SHARE: f32 = 0.35;
 /// 周围至少这么亮，零星的亮点才去掉。眼睛的高光落在深色里，要留着。
 const SPARK_GROUND: f32 = 0.33;
-/// 比周围亮这么多才算亮点。
-const SPARK_CONTRAST: f32 = 0.05;
+/// 比周围亮这么多才算亮点，和它一圈里至少有多少是平整的。先找淡的；特别亮的再单独找一遍，
+/// 免得和旁边的浅色连成一片，看着像一大块高光。
+const SPARKS: [(f32, f32); 2] = [(0.05, 1.0), (0.2, 0.6)];
 /// 亮点一圈的颜色最多差这么多。眼白和扣子旁边有描边，颜色杂，不是亮点。
 const SPARK_SPREAD: f32 = 0.1;
 /// 亮点的长宽最多是整张图高度的这么多分之一。
@@ -386,7 +387,8 @@ fn mix(colors: impl Iterator<Item = (Lab, f32)>) -> Option<Lab> {
     (total > 0.0).then(|| sum.map(|c: f32| c / total))
 }
 
-/// 缩小成 `width` × `height` 个大像素。和周围的平均颜色差得越多的像素，占的比重越大。
+/// 缩小成 `width` × `height` 个大像素。和周围的平均颜色差得越多的像素，占的比重越大；按色差的
+/// 平方算，描边才够利落。
 fn shrink(source: &RgbaImage, (width, height): (u32, u32)) -> Vec<Option<Lab>> {
     let stride = source.width();
     let (columns, rows) = (&spans(stride, width), &spans(source.height(), height));
@@ -423,7 +425,7 @@ fn shrink(source: &RgbaImage, (width, height): (u32, u32)) -> Vec<Option<Lab>> {
             let around = mix(near)?;
             let colors = covered(x, y).map(|(at, share)| {
                 let (color, alpha) = pixels[at];
-                (color, share * alpha * distance(color, around))
+                (color, share * alpha * distance_squared(color, around))
             });
             mix(colors).or(Some(own))
         })
@@ -453,40 +455,38 @@ fn remove_sparks(dots: &mut [Option<Lab>], width: usize) {
             Some(near[middle])
         })
         .collect();
-    let is_bright: Vec<bool> = dots
-        .iter()
-        .zip(&ground)
-        .map(|(dot, ground)| {
-            dot.zip(*ground).is_some_and(|(dot, ground)| {
-                dot[0] - ground[0] > SPARK_CONTRAST && ground[0] > SPARK_GROUND
-            })
-        })
-        .collect();
     let largest = size.1 / SPARK_SHARE;
-    for piece in pieces(&is_bright, width) {
-        let extent = |along: fn((usize, usize)) -> usize| {
-            let ends = piece.iter().map(|&index| along(at(index)));
-            let (low, high) =
-                ends.fold((usize::MAX, 0), |(low, high), i| (low.min(i), high.max(i)));
-            high - low + 1
+    for (contrast, flat_share) in SPARKS {
+        let is_bright = |(dot, ground): (&Option<Lab>, &Option<Lab>)| {
+            let lightness = dot.zip(*ground).map(|(dot, ground)| (dot[0], ground[0]));
+            lightness.is_some_and(|(dot, ground)| dot - ground > contrast && ground > SPARK_GROUND)
         };
-        if extent(|(x, _)| x).max(extent(|(_, y)| y)) > largest {
-            continue;
-        }
-        let rim = piece
-            .iter()
-            .flat_map(|&index| block_around(at(index), size));
-        let mut rim = rim.filter(|&(x, y)| !is_bright[y * width + x]);
-        let Some(color) = ground[piece[0]] else {
-            continue;
-        };
-        let is_flat = rim.all(|(x, y)| {
-            dots[y * width + x].is_some_and(|dot| distance(dot, color) < SPARK_SPREAD)
-        });
-        if is_flat {
-            piece
-                .into_iter()
-                .for_each(|index| dots[index] = ground[index]);
+        let is_bright: Vec<bool> = dots.iter().zip(&ground).map(is_bright).collect();
+        for piece in pieces(&is_bright, width) {
+            let extent = |along: fn((usize, usize)) -> usize| {
+                let ends = piece.iter().map(|&index| along(at(index)));
+                let (low, high) =
+                    ends.fold((usize::MAX, 0), |(low, high), i| (low.min(i), high.max(i)));
+                high - low + 1
+            };
+            let Some(color) = ground[piece[0]] else {
+                continue;
+            };
+            let around = piece
+                .iter()
+                .flat_map(|&index| block_around(at(index), size));
+            let rim = around
+                .map(|(x, y)| y * width + x)
+                .filter(|&i| !is_bright[i]);
+            let (flat, all) = rim.fold((0, 0), |(flat, all), i| {
+                let is_flat = dots[i].is_some_and(|dot| distance(dot, color) < SPARK_SPREAD);
+                (flat + usize::from(is_flat), all + 1)
+            });
+            if extent(|(x, _)| x).max(extent(|(_, y)| y)) <= largest
+                && flat as f32 >= all as f32 * flat_share
+            {
+                piece.iter().for_each(|&index| dots[index] = ground[index]);
+            }
         }
     }
 }

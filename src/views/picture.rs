@@ -12,11 +12,11 @@ const MAX_PIXELS: f64 = 2_000_000.0;
 /// 小图最多放大到几倍。
 const MAX_ENLARGE: f64 = 2.0;
 /// 像素画从上到下大约这么多个大像素：再多就看不出是像素画，再少看不清眼睛。
-const ART_HEIGHT: f64 = 340.0;
+const ART_HEIGHT: f64 = 170.0;
 /// 像素画最多用几种颜色。
-const ART_COLORS: usize = 96;
+const ART_COLORS: usize = 48;
 /// 像素画的画法改了就加一，存下来的旧图才会作废。
-pub const ART_VERSION: u32 = 3;
+pub const ART_VERSION: u32 = 4;
 /// 不知道格子的像素大小时，按这个比例算图片该占几行几列。
 const TYPICAL_CELL: (u16, u16) = (10, 20);
 
