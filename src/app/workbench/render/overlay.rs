@@ -6,7 +6,8 @@ use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};
-use crate::views::{doc, severity_color, severity_icon, single_line};
+use crate::views::doc::paint_doc_line;
+use crate::views::{severity_color, severity_icon, single_line};
 use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
@@ -646,19 +647,8 @@ impl Workbench {
                 row.w.saturating_sub(number_w as u16 + 1),
                 1,
             );
-            doc::paint_doc_line(
-                painter,
-                Pos::new(text.x, y),
-                text.w,
-                doc::DocPaintLineParams {
-                    line,
-                    theme,
-                    base_style: UiStyle::default().fg(theme.palette_fg),
-                    clip: text,
-                    horiz_offset: 0,
-                    tab_size,
-                },
-            );
+            let base = UiStyle::default().fg(theme.palette_fg);
+            paint_doc_line(painter, text, line, 0, tab_size, theme, base);
             if let Some((start, end)) = target.columns.filter(|_| is_target) {
                 let color = theme.search_current_match_bg;
                 paint_match(painter, text, &line.text, start, end, tab_size, color);

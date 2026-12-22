@@ -14,6 +14,12 @@ fn highlight_lines(
     super::highlight_lines(doc.language(), doc.trees(), rope, lines, whole)
 }
 
+fn highlight_snippet(language: LanguageId, text: &str) -> Vec<Vec<HighlightSpan>> {
+    let text = Rope::from_str(text);
+    let lines = 0..text.len_lines();
+    CodeSnippet::new(language, text).highlight(lines)
+}
+
 fn insert(doc: &mut SyntaxDocument, rope: &mut Rope, start: usize, text: &str) {
     let change = TextChange {
         start,

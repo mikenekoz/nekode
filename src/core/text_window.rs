@@ -4,6 +4,7 @@
 //! land on valid UTF-8 character boundaries.
 
 use crate::core::grapheme::graphemes;
+use std::ops::Range;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn clamp_to_char_boundary(text: &str, idx: usize) -> usize {
@@ -91,22 +92,30 @@ pub fn truncate_to_width(s: &str, max_width: usize) -> usize {
     end
 }
 
-/// 折成每行不超过 `width` 格，尽量在空格处断开。
+/// 折成每行不超过 `width` 格，尽量在空格处断开，去掉首尾的空白。
 pub fn wrap(text: &str, width: usize) -> Vec<&str> {
+    let text = text.trim();
+    let lines = wrap_ranges(text, width).into_iter();
+    lines.map(|line| &text[line]).collect()
+}
+
+/// 同 [`wrap`]，但保留开头的缩进，返回每行在 `text` 里的字节范围。
+pub fn wrap_ranges(text: &str, width: usize) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
-    let mut rest = text.trim();
-    while !rest.is_empty() {
+    let mut start = 0;
+    while start < text.len() {
+        let rest = &text[start..];
         let fits = truncate_to_width(rest, width);
         if fits == 0 {
             break;
         }
-        let at_space = rest[..fits].rfind(' ').filter(|_| fits < rest.len());
-        let end = match at_space {
-            Some(space) if !rest[fits..].starts_with(' ') => space,
-            _ => fits,
-        };
-        lines.push(rest[..end].trim_end());
-        rest = rest[end..].trim_start();
+        // 断开的地方正好是空格，或者后面没有了，就不用往回找；缩进不算可以断开的空格。
+        let is_word_cut = !rest[fits..].is_empty() && !rest[fits..].starts_with(' ');
+        let space = rest[..fits].rfind(' ').filter(|_| is_word_cut);
+        let space = space.filter(|at| !rest[..*at].trim().is_empty());
+        let end = space.unwrap_or(fits);
+        lines.push(start..start + rest[..end].trim_end().len());
+        start = text.len() - rest[end..].trim_start().len();
     }
     lines
 }

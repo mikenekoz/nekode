@@ -31,7 +31,6 @@ pub use state::{
     ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
 pub use syntax::{
-    highlight_lines, highlight_snippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax,
-    SyntaxTrees,
+    highlight_lines, CodeSnippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax, SyntaxTrees,
 };
 pub use viewport::{clamp_and_follow, cursor_column};

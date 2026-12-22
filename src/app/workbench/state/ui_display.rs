@@ -2,7 +2,7 @@
 
 use crate::kernel::services::ports::LspPosition;
 use crate::ui::core::geom::Rect;
-use crate::views::doc::RenderCache as DocRenderCache;
+use crate::views::markdown::MarkdownTextCache;
 use std::path::PathBuf;
 
 #[derive(Debug, Default)]
@@ -18,22 +18,13 @@ pub(in crate::app::workbench) struct HoverPopupRenderState {
     pub(in crate::app::workbench) last_anchor: Option<(u16, u16)>,
     pub(in crate::app::workbench) target: Option<IdleHoverTarget>,
     pub(in crate::app::workbench) viewport: PopupViewport,
-    pub(in crate::app::workbench) render_cache: DocRenderCache,
+    pub(in crate::app::workbench) text: MarkdownTextCache,
 }
 
 #[derive(Debug, Default)]
 pub(in crate::app::workbench) struct CompletionDocState {
-    pub(in crate::app::workbench) key: Option<CompletionDocKey>,
     pub(in crate::app::workbench) viewport: PopupViewport,
-    pub(in crate::app::workbench) render_cache: DocRenderCache,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app::workbench) struct CompletionDocKey {
-    pub(in crate::app::workbench) pane: usize,
-    pub(in crate::app::workbench) path: PathBuf,
-    pub(in crate::app::workbench) version: u64,
-    pub(in crate::app::workbench) selected: usize,
+    pub(in crate::app::workbench) text: MarkdownTextCache,
 }
 
 #[derive(Debug, Clone, Copy)]

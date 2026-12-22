@@ -2,7 +2,7 @@
 
 use crate::core::perf;
 use crate::kernel::language::LanguageId;
-use ropey::Rope;
+use ropey::{Rope, RopeSlice};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -55,15 +55,34 @@ pub fn highlight_lines(
     highlights
 }
 
-/// 单独一段代码的逐行高亮，例如悬停说明里的代码块。
-pub fn highlight_snippet(language: LanguageId, text: &str) -> Vec<Vec<HighlightSpan>> {
-    let rope = Rope::from_str(text);
-    match SyntaxTrees::parse(language, &rope, None) {
-        Some(trees) => {
-            let lines = 0..rope.len_lines();
-            highlight_lines(language, &trees, &rope, lines, |_| 0..usize::MAX)
+/// 单独一段代码，例如 Markdown 里的代码块。
+pub struct CodeSnippet {
+    language: LanguageId,
+    text: Rope,
+    trees: Option<SyntaxTrees>,
+}
+
+impl CodeSnippet {
+    pub fn new(language: LanguageId, text: Rope) -> Self {
+        let trees = SyntaxTrees::parse(language, &text, None);
+        Self {
+            language,
+            text,
+            trees,
         }
-        None => vec![Vec::new(); rope.len_lines()],
+    }
+
+    pub fn is(&self, language: LanguageId, text: RopeSlice<'_>) -> bool {
+        self.language == language && self.text.len_bytes() == text.len_bytes() && self.text == text
+    }
+
+    /// 第 `lines` 行各自的高亮。
+    pub fn highlight(&self, lines: Range<usize>) -> Vec<Vec<HighlightSpan>> {
+        let whole = |_| 0..usize::MAX;
+        match &self.trees {
+            Some(trees) => highlight_lines(self.language, trees, &self.text, lines, whole),
+            None => vec![Vec::new(); lines.len()],
+        }
     }
 }
 

@@ -419,17 +419,17 @@ fn markdown_task_toggle_edit(
     col: usize,
 ) -> Option<EditorAction> {
     let rope = tab.buffer.rope();
-    let marker = md.task_marker(row, rope)?;
+    let task = md.task_marker(row, rope)?;
     let line_start = rope.line_to_byte(row);
-    let start = rope.byte_to_char(line_start + marker.source_start);
-    let end = rope.byte_to_char(line_start + marker.source_end);
+    let start = rope.byte_to_char(line_start + task.range.start);
+    let end = rope.byte_to_char(line_start + task.range.end);
     let clicked = tab.buffer.pos_to_char((row, col));
     if !(start..end).contains(&clicked) {
         return None;
     }
-    let mark = if marker.checked { " " } else { "x" };
+    let mark = if task.is_done { " " } else { "x" };
     Some(EditorAction::ReplaceRanges {
         tab_id: tab.id,
-        edits: vec![(start + 1..start + 2, mark.to_string())],
+        edits: vec![(start + 1..end - 1, mark.to_string())],
     })
 }

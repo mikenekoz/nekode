@@ -3,10 +3,11 @@
 //! All display-coordinate logic lives here, keeping the kernel free of
 //! screen/viewport concerns.
 
+use crate::core::grapheme::graphemes;
 use crate::core::text_window::{cells, Cell};
 use crate::kernel::editor::{EditorTabState, EditorViewportState};
 use crate::models::TextBuffer;
-use crate::views::markdown::{self, MarkdownDocument};
+use crate::views::markdown::MarkdownDocument;
 
 /// Convert a screen x position to a source column for a regular (non-markdown) line.
 pub fn screen_to_col(
@@ -41,45 +42,27 @@ fn is_left_half(cell: &Cell<'_>, target: u32) -> bool {
     target.saturating_sub(cell.column) <= cell.width.saturating_sub(1) / 2
 }
 
-/// For a markdown WYSIWYG line, convert a screen x position to a source column.
+/// 点在排版后的 Markdown 上时，对应原文的第几列。
 fn screen_to_col_markdown(
     md: &MarkdownDocument,
     tab: &EditorTabState,
     row: usize,
     x: u16,
     tab_size: u8,
-) -> Option<usize> {
-    let rendered = md.render_line(row, tab.buffer.rope(), tab.viewport.width);
-
+) -> usize {
+    let line = md.render_line(row, tab.buffer.rope(), tab.viewport.width);
     let target = tab.viewport.horiz_offset + x as u32;
-    let clicked = cells(&rendered.text, target, tab_size).next();
-    let display_byte = match clicked {
+    let clicked = cells(&line.text, target, tab_size).next();
+    let byte = line.source_byte(match clicked {
         Some(cell) if is_left_half(&cell, target) => cell.byte,
         Some(cell) => cell.byte + cell.text.len(),
-        None => rendered.text.len(),
-    };
-
-    let src_byte_in_line = markdown::display_to_source_byte(&rendered.offset_map, display_byte);
-
-    let rope = tab.buffer.rope();
-    let line_start_byte = rope.line_to_byte(row);
-    let line_end_byte = if row + 1 < rope.len_lines() {
-        rope.line_to_byte(row + 1)
-    } else {
-        rope.len_bytes()
-    };
-    let line_len_bytes = line_end_byte.saturating_sub(line_start_byte);
-    let clamped_src_byte_in_line = src_byte_in_line.min(line_len_bytes);
-    let abs_src_byte = line_start_byte + clamped_src_byte_in_line;
-
-    if abs_src_byte >= rope.len_bytes() {
-        return Some(tab.buffer.line_grapheme_len(row));
-    }
-    Some(tab.buffer.char_to_pos(rope.byte_to_char(abs_src_byte)).1)
+        None => line.text.len(),
+    });
+    let source = tab.buffer.line(row);
+    graphemes(&source[..byte.min(source.len())]).count()
 }
 
-/// Unified entry point: automatically dispatches between markdown and regular
-/// coordinate conversion based on file type and cursor position.
+/// 屏幕上第 `x` 格对应这一行的第几列。
 pub fn resolve_source_col(
     tab: &EditorTabState,
     md: Option<&MarkdownDocument>,
@@ -88,7 +71,7 @@ pub fn resolve_source_col(
     tab_size: u8,
 ) -> Option<usize> {
     match md.filter(|_| !tab.has_cursor_on(row)) {
-        Some(md) => screen_to_col_markdown(md, tab, row, x, tab_size),
+        Some(md) => Some(screen_to_col_markdown(md, tab, row, x, tab_size)),
         None => screen_to_col(&tab.viewport, &tab.buffer, tab_size, row, x),
     }
 }

@@ -535,7 +535,10 @@ impl Workbench {
         };
         let docs = &mut self.render_cache.markdown_docs;
         if docs.get(&tab.id).map(MarkdownDocument::version) != Some(tab.edit_version) {
-            let doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version);
+            let mut doc = MarkdownDocument::new(tab.buffer.rope(), tab.edit_version);
+            if let Some(old) = docs.remove(&tab.id) {
+                doc.reuse(old, tab.buffer.rope());
+            }
             docs.insert(tab.id, doc);
         }
     }

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tree_sitter::{InputEdit, Node, Tree};
 
 use highlight::AbsHighlightSpan;
-pub use highlight::{highlight_lines, highlight_snippet};
+pub use highlight::{highlight_lines, CodeSnippet};
 pub use parse::SyntaxTrees;
 use parse::{input_edits, whole_text_edit};
 pub(crate) use util::{is_comment_kind, is_string_kind};

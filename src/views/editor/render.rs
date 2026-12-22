@@ -1,5 +1,5 @@
 use crate::core::grapheme::graphemes;
-use crate::core::text_window::{self, cells, column_of, Cell};
+use crate::core::text_window::{self, cells, column_of};
 use crate::kernel::editor::{
     clamp_and_follow, cursor_column, EditorPaneState, EditorTabState, HighlightSpan,
     SearchBarField, SearchBarMode, SearchBarState,
@@ -11,8 +11,8 @@ use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Mod, Style};
 use crate::ui::core::theme::Theme;
-use crate::views::doc::{self, DocSpan, DocSpanKind};
-use crate::views::markdown::{self, MarkdownDocument};
+use crate::views::doc::{paint_doc_line, paint_line, DocSpanKind};
+use crate::views::markdown::MarkdownDocument;
 use crate::views::severity_color;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
@@ -491,7 +491,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         let first_match = ctx.search_matches.partition_point(|m| m.line < row);
         let matches = ctx.search_matches[first_match..].iter().enumerate();
         let matches = matches.take_while(|(_, found)| found.line == row);
-        // 拖拽落点的临时行高亮（不做常驻当前行高亮）。
+        // 刚跳转到的那一行亮一下（不做常驻的当前行高亮）。
         let is_target = ctx.transient_row_highlight.is_some_and(|h| h.row == row);
         let content = ContentRow {
             row,
@@ -509,6 +509,9 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
                 })
                 .collect(),
         };
+        if is_target {
+            painter.fill_rect(content.area, content.base);
+        }
 
         // Markdown 按排版后的样子显示，光标所在的行显示原文。
         if let Some(markdown) = ctx.markdown.filter(|_| !tab.has_cursor_on(row)) {
@@ -517,7 +520,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         }
         let end = match ctx.markdown {
             Some(markdown) => {
-                let highlights = markdown.highlight_source_line(row, tab.buffer.rope());
+                let highlights = markdown.source_highlights(row, tab.buffer.rope());
                 paint_source_row(painter, tab, &ctx, &highlights, &content)
             }
             None => {
@@ -568,73 +571,48 @@ fn paint_source_row(
     let underlines = ctx.diagnostics.underlines(tab, row);
     let mut highlights = highlights.iter().peekable();
     let mut matches = content.matches.iter().peekable();
-    let mut style_of = |cell: &Cell<'_>| {
-        while highlights.next_if(|span| span.end <= cell.byte).is_some() {}
-        while matches.next_if(|(m, _)| m.end <= cell.byte).is_some() {}
-        let mut style = base;
-        if content.is_selected(cell.index) {
-            style = Style::default()
-                .bg(theme.palette_selected_bg)
-                .fg(theme.palette_selected_fg);
-        } else {
-            if let Some(span) = highlights.peek().filter(|span| span.start <= cell.byte) {
-                style = style.fg(theme.syntax_fg(span.kind.color_group()));
+    paint_line(
+        painter,
+        area,
+        line,
+        ctx.horiz_offset,
+        ctx.tab_size,
+        |cell| {
+            while highlights.next_if(|span| span.end <= cell.byte).is_some() {}
+            while matches.next_if(|(m, _)| m.end <= cell.byte).is_some() {}
+            let mut style = base;
+            if content.is_selected(cell.index) {
+                style = Style::default()
+                    .bg(theme.palette_selected_bg)
+                    .fg(theme.palette_selected_fg);
+            } else {
+                if let Some(span) = highlights.peek().filter(|span| span.start <= cell.byte) {
+                    style = style.fg(theme.syntax_fg(span.kind.color_group()));
+                }
+                if let Some((_, is_current)) = matches.peek().filter(|(m, _)| m.start <= cell.byte)
+                {
+                    style = style.bg(match is_current {
+                        true => theme.search_current_match_bg,
+                        false => theme.search_match_bg,
+                    });
+                }
+                if in_tabstop((row, cell.index)) {
+                    style = style.bg(theme.palette_selected_bg);
+                }
+                if is_bracket((row, cell.index)) {
+                    style = style.fg(theme.bracket_match_fg).add_mod(Mod::BOLD);
+                }
             }
-            if let Some((_, is_current)) = matches.peek().filter(|(m, _)| m.start <= cell.byte) {
-                style = style.bg(match is_current {
-                    true => theme.search_current_match_bg,
-                    false => theme.search_match_bg,
-                });
+            let marks = underlines.iter();
+            let marks = marks.filter(|mark| (mark.start..mark.end).contains(&cell.byte));
+            match marks.map(|mark| mark.severity).min() {
+                Some(severity) => style
+                    .underline(severity_color(theme, severity))
+                    .add_mod(Mod::UNDERCURL),
+                None => style,
             }
-            if in_tabstop((row, cell.index)) {
-                style = style.bg(theme.palette_selected_bg);
-            }
-            if is_bracket((row, cell.index)) {
-                style = style.fg(theme.bracket_match_fg).add_mod(Mod::BOLD);
-            }
-        }
-        let marks = underlines.iter();
-        let marks = marks.filter(|mark| (mark.start..mark.end).contains(&cell.byte));
-        match marks.map(|mark| mark.severity).min() {
-            Some(severity) => style
-                .underline(severity_color(theme, severity))
-                .add_mod(Mod::UNDERCURL),
-            None => style,
-        }
-    };
-
-    // 样式相同的连在一起画。
-    let mut run: Option<(u16, Range<usize>, Style)> = None;
-    let flush = |run: Option<(u16, Range<usize>, Style)>, painter: &mut Painter| {
-        if let Some((x, bytes, style)) = run {
-            painter.text_clipped(Pos::new(x, area.y), &line[bytes], style, area);
-        }
-    };
-    let mut end = area.x;
-    for cell in cells(line, ctx.horiz_offset, ctx.tab_size).filter(|cell| cell.width > 0) {
-        let left = cell.column.saturating_sub(ctx.horiz_offset);
-        if left >= u32::from(area.w) {
-            break;
-        }
-        let x = area.x + left as u16;
-        end = area.x + (cell.end() - ctx.horiz_offset).min(u32::from(area.w)) as u16;
-        let style = style_of(&cell);
-        // Tab 和只露出一部分的宽字符没有字可画，只铺底色。
-        if cell.text == "\t" || u32::from(end - x) < cell.width {
-            flush(run.take(), painter);
-            if style != base {
-                painter.style_rect(Rect::new(x, area.y, end - x, 1), style);
-            }
-            continue;
-        }
-        let bytes = cell.byte..cell.byte + cell.text.len();
-        match &mut run {
-            Some((_, run, same)) if *same == style && run.end == bytes.start => run.end = bytes.end,
-            _ => flush(run.replace((x, bytes, style)), painter),
-        }
-    }
-    flush(run, painter);
-    end
+        },
+    )
 }
 
 /// 缩进引导线要淡，像 VS Code 和 Helix 那样，不能抢眼。
@@ -694,51 +672,27 @@ fn paint_markdown_row(
     content: &ContentRow<'_>,
 ) {
     let area = content.area;
-    let rendered = markdown.render_line(content.row, tab.buffer.rope(), area.w as usize);
-    let mut line = doc::from_markdown_rendered(rendered);
-
-    // 选区和查找结果记的是原文的位置，换算到排版之后的文字上。
+    let mut line = markdown.render_line(content.row, tab.buffer.rope(), area.w.into());
+    for (bytes, is_current) in &content.matches {
+        line.mark_source(bytes.clone(), DocSpanKind::Match(*is_current));
+    }
     let byte_of = |col: usize| {
         let before = graphemes(content.line).take(col);
         before.map(str::len).sum::<usize>()
     };
-    let selected = content.selected.iter();
-    let selected = selected.map(|(start, end)| {
-        let bytes = byte_of(*start)..byte_of(*end);
-        (bytes, DocSpanKind::Selection)
-    });
-    let matches = content.matches.iter();
-    let matches = matches.map(|(bytes, current)| (bytes.clone(), DocSpanKind::Match(*current)));
-    let offset_map = line.offset_map.as_deref().unwrap_or_default();
-    let mut marks: Vec<DocSpan> = Vec::new();
-    for (bytes, kind) in selected.chain(matches) {
-        for cell in cells(&line.text, 0, 1) {
-            if !bytes.contains(&markdown::display_to_source_byte(offset_map, cell.byte)) {
-                continue;
-            }
-            let end = cell.byte + cell.text.len();
-            match marks.last_mut() {
-                Some(last) if last.kind == kind && last.end == cell.byte => last.end = end,
-                _ => marks.push(DocSpan {
-                    start: cell.byte,
-                    end,
-                    kind,
-                }),
-            }
-        }
+    for (start, end) in &content.selected {
+        line.mark_source(byte_of(*start)..byte_of(*end), DocSpanKind::Selection);
     }
-    line.spans.extend(marks);
-    line.spans.sort_by_key(|span| (span.start, span.end));
-
-    let params = doc::DocPaintLineParams {
-        line: &line,
-        theme: ctx.theme,
-        base_style: content.base,
-        clip: area,
-        horiz_offset: ctx.horiz_offset,
-        tab_size: ctx.tab_size,
-    };
-    doc::paint_doc_line(painter, Pos::new(area.x, area.y), area.w, params);
+    let (skip, tab_size) = (ctx.horiz_offset, ctx.tab_size);
+    paint_doc_line(
+        painter,
+        area,
+        &line,
+        skip,
+        tab_size,
+        ctx.theme,
+        content.base,
+    );
 }
 
 fn paint_vertical_scrollbar(

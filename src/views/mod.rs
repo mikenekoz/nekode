@@ -3,8 +3,8 @@
 //! 所有 UI 视图组件：
 //! - ExplorerView: 文件浏览器
 //! - Editor: 纯渲染/命中测试
-//! - doc: 文档/帮助渲染
-//! - markdown: Markdown 所见即所得的解析与渲染
+//! - doc: 排版好的一行文字，以及怎样画出来
+//! - markdown: Markdown 所见即所得，建立在 doc 之上
 //! - picture: 图片缩放
 
 pub mod doc;

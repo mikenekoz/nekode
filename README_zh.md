@@ -250,7 +250,7 @@ zcode
   * **窗口标题**：显示当前文件和工作区名。在 Ghostty 1.2 及以上版本里，建立索引等后台任务还会显示原生进度条。
 * **配色跟随终端**：启动时读取终端的前景色、背景色和 16 色调色板，据此推算整套界面和语法高亮的颜色，深色浅色都适用；对比度不够的颜色会自动调整。运行中换了终端主题，执行一次 `Settings: Reload` 即可跟上。
 * **多语言语法高亮**：主要基于 tree-sitter，支持 Rust、Go、Python、JavaScript、TypeScript（含 JSX/TSX）、Java、C、C++（含 CUDA `.cu`/`.cuh`）、JSON、YAML、TOML、HTML（含内嵌 CSS/JS）、XML、CSS、SQL、Bash。另有括号配对高亮和缩进引导线。
-* **Markdown 所见即所得**：非光标所在行按渲染效果显示（隐藏标记符号、应用格式），光标所在行显示源码，文件内容始终是原始 Markdown。
+* **Markdown 所见即所得**：非光标所在行按渲染效果显示（隐藏标记符号、应用格式），光标所在行显示源码，文件内容始终是原始 Markdown。写明语言的代码块按那种语言高亮，表格自动对齐。
 * **多语言 LSP 支持（可选）**：为 Rust、Go、Python、JS/TS、Java、C、C++ 提供诊断、悬停、补全（含代码片段）、签名帮助、跳转定义、查找引用、重命名、Code Action、格式化、文档 / 工作区符号、Inlay Hints 和代码折叠。
   * monorepo 友好：按语言“就近 marker”识别 root，并按 (language, root) 启动 / 复用 server。
   * server 自动发现：优先使用项目内 `node_modules/.bin` 与 Python 虚拟环境（如果存在）。

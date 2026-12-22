@@ -1,326 +1,264 @@
+use super::popup::lay_out;
 use super::*;
-use ropey::Rope;
+use DocSpanKind::*;
 
-// ---------------------------------------------------------------------------
-// Block classification tests
-// ---------------------------------------------------------------------------
+/// 原文、显示出来的文字、有样式的各段。
+type Case = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, DocSpanKind)],
+);
 
-#[test]
-fn classify_heading_levels() {
-    let rope = Rope::from_str("# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::Heading(1));
-    assert_eq!(md.block_kind(1), MdBlockKind::Heading(2));
-    assert_eq!(md.block_kind(2), MdBlockKind::Heading(3));
-    assert_eq!(md.block_kind(3), MdBlockKind::Heading(4));
-    assert_eq!(md.block_kind(4), MdBlockKind::Heading(5));
-    assert_eq!(md.block_kind(5), MdBlockKind::Heading(6));
+fn render(source: &str, row: usize) -> DocLine {
+    let rope = Rope::from_str(source);
+    MarkdownDocument::new(&rope, 0).render_line(row, &rope, 12)
+}
+
+/// 每一段有样式的文字。
+fn styled(line: &DocLine) -> Vec<(&str, DocSpanKind)> {
+    let spans = line.spans.iter();
+    let spans = spans.map(|span| (&line.text[span.range.clone()], span.kind));
+    spans.collect()
 }
 
 #[test]
-fn classify_code_fence() {
-    let rope = Rope::from_str("text\n```rust\nlet x = 1;\n```\nmore text\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::Paragraph);
-    assert_eq!(md.block_kind(1), MdBlockKind::CodeFence);
-    assert_eq!(md.block_kind(2), MdBlockKind::CodeBlock);
-    assert_eq!(md.block_kind(3), MdBlockKind::CodeFence);
-    assert_eq!(md.block_kind(4), MdBlockKind::Paragraph);
+fn lines_look_like_what_they_mean() {
+    let cases: &[Case] = &[
+        ("# Title", "Title", &[("Title", Heading(1))]),
+        ("  ###### Deep", "Deep", &[("Deep", Heading(6))]),
+        ("####### Seven", "####### Seven", &[]),
+        ("#tag", "#tag", &[]),
+        ("- one", "• one", &[("• ", Marker)]),
+        ("  * [x] two", "  • [x] two", &[("• ", Marker)]),
+        ("12. three", "12. three", &[("12. ", Marker)]),
+        (". three", ". three", &[]),
+        ("> said", "│ said", &[("said", Quote), ("│ ", QuoteBar)]),
+        ("---", "────────────", &[("────────────", Rule)]),
+        ("* * *", "────────────", &[("────────────", Rule)]),
+        ("--", "--", &[]),
+        ("   ", "", &[]),
+    ];
+    for (source, text, spans) in cases {
+        let line = render(source, 0);
+        assert_eq!(line.text, *text, "{source:?}");
+        assert_eq!(styled(&line), *spans, "{source:?}");
+    }
 }
 
 #[test]
-fn classify_lists() {
-    let rope = Rope::from_str("- item1\n* item2\n+ item3\n1. ordered\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::UnorderedList);
-    assert_eq!(md.block_kind(1), MdBlockKind::UnorderedList);
-    assert_eq!(md.block_kind(2), MdBlockKind::UnorderedList);
-    assert_eq!(md.block_kind(3), MdBlockKind::OrderedList);
+fn inline_marks_are_hidden() {
+    let cases: &[Case] = &[
+        ("a **b** c", "a b c", &[("b", Bold)]),
+        ("*中文* _x_", "中文 x", &[("x", Italic), ("中文", Italic)]),
+        ("~~old~~", "old", &[("old", Strike)]),
+        ("***both***", "both", &[("both", Bold), ("both", Italic)]),
+        ("**a `b*` c**", "a b* c", &[("a b* c", Bold), ("b*", Code)]),
+        ("*a **b***", "a b", &[("a b", Italic), ("b", Bold)]),
+        ("``x ` y``", "x ` y", &[("x ` y", Code)]),
+        ("[**go**](a(b)c)!", "go!", &[("go", Link), ("go", Bold)]),
+        (r"\*not\* a\b", r"*not* a\b", &[]),
+        // 这些不是格式。
+        ("2 * 3 * 4", "2 * 3 * 4", &[]),
+        ("snake_case_name", "snake_case_name", &[]),
+        ("**open", "**open", &[]),
+        ("[x] (y) [](z)", "[x] (y) [](z)", &[]),
+        ("~5 or ~6", "~5 or ~6", &[]),
+        ("`open", "`open", &[]),
+    ];
+    for (source, text, spans) in cases {
+        let line = render(source, 0);
+        assert_eq!(line.text, *text, "{source:?}");
+        assert_eq!(styled(&line), *spans, "{source:?}");
+    }
 }
 
 #[test]
-fn classify_blockquote() {
-    let rope = Rope::from_str("> quoted text\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::BlockQuote);
+fn every_shown_byte_knows_where_it_came_from() {
+    // 每个显示出来的字符、以及行尾，对应原文第几个字节。
+    let origins = |source: &str| {
+        let line = render(source, 0);
+        let bytes = line
+            .text
+            .char_indices()
+            .map(|(byte, _)| line.source_byte(byte));
+        let all: Vec<usize> = bytes.chain([line.source_byte(line.text.len())]).collect();
+        all
+    };
+    assert_eq!(origins("## ab"), [3, 4, 5]);
+    assert_eq!(origins("a **b** c"), [0, 1, 4, 7, 8, 9]);
+    assert_eq!(origins(" - ab"), [0, 1, 1, 3, 4, 5]);
+    assert_eq!(origins("> a"), [0, 0, 2, 3]);
+    assert_eq!(origins("`a`"), [1, 3]);
+    assert_eq!(origins(r"\*a"), [1, 2, 3]);
 }
 
 #[test]
-fn classify_horizontal_rule() {
-    let rope = Rope::from_str("---\n***\n___\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::HorizontalRule);
-    assert_eq!(md.block_kind(1), MdBlockKind::HorizontalRule);
-    assert_eq!(md.block_kind(2), MdBlockKind::HorizontalRule);
-}
-
-#[test]
-fn classify_blank_line() {
-    let rope = Rope::from_str("text\n\nmore\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    assert_eq!(md.block_kind(0), MdBlockKind::Paragraph);
-    assert_eq!(md.block_kind(1), MdBlockKind::Blank);
-    assert_eq!(md.block_kind(2), MdBlockKind::Paragraph);
-}
-
-#[test]
-fn classify_table_block() {
-    let rope = Rope::from_str("| Name | Value |\n| :--- | ---: |\n| foo | 42 |\n| bar | 7 |\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    assert_eq!(md.block_kind(0), MdBlockKind::Table);
-    assert_eq!(md.block_kind(1), MdBlockKind::Table);
-    assert_eq!(md.block_kind(2), MdBlockKind::Table);
-    assert_eq!(md.block_kind(3), MdBlockKind::Table);
-}
-
-// ---------------------------------------------------------------------------
-// Inline rendering tests
-// ---------------------------------------------------------------------------
-
-#[test]
-fn render_heading_strips_markers() {
-    let rope = Rope::from_str("# Hello World\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-    assert_eq!(rendered.text, "Hello World");
-    assert!(!rendered.spans.is_empty());
-    assert!(rendered.spans.iter().any(|span| span.start == 0
-        && span.end == rendered.text.len()
-        && span.kind == MdSpanKind::Heading(1)));
-}
-
-#[test]
-fn render_unordered_list_link_span_covers_full_label() {
-    let rope = Rope::from_str("- [License](#license)\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "• License");
-    let content_start = "• ".len();
-    let content_end = content_start + "License".len();
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == content_start && span.end == content_end && span.kind == MdSpanKind::Link
-    }));
-}
-
-#[test]
-fn render_unordered_list_bold_hides_markers() {
-    let rope = Rope::from_str("- **LSP**\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "• LSP");
-    let content_start = "• ".len();
-    let content_end = content_start + "LSP".len();
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == content_start && span.end == content_end && span.kind == MdSpanKind::Bold
-    }));
-}
-
-#[test]
-fn render_unordered_task_list_keeps_brackets() {
-    let rope = Rope::from_str("- [ ] pending task\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "• [ ] pending task");
-    assert!(rendered.text.contains("[ ]"));
-}
-
-#[test]
-fn render_checked_task_list_keeps_brackets() {
-    let rope = Rope::from_str("- [x] done task\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "• [x] done task");
-    assert!(rendered.text.contains("[x]"));
-}
-
-#[test]
-fn render_ordered_list_bold_hides_markers() {
-    let rope = Rope::from_str("1. **LSP**\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "1. LSP");
-    let content_start = "1. ".len();
-    let content_end = content_start + "LSP".len();
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == content_start && span.end == content_end && span.kind == MdSpanKind::Bold
-    }));
-}
-
-#[test]
-fn render_blockquote_bold_hides_markers() {
-    let rope = Rope::from_str("> **LSP**\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "│ LSP");
-    let content_start = "│ ".len();
-    let content_end = content_start + "LSP".len();
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == content_start && span.end == content_end && span.kind == MdSpanKind::Bold
-    }));
-}
-
-#[test]
-fn render_hr_fills_width() {
-    let rope = Rope::from_str("---\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 40);
-    // Should be 40 repetitions of ─
-    assert_eq!(rendered.text.chars().count(), 40);
-    assert!(rendered.text.chars().all(|c| c == '─'));
-}
-
-#[test]
-fn render_code_fence_uses_block_decoration() {
-    let rope = Rope::from_str("```rust\nlet x = 1;\n```\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    let opening = md.render_line(0, &rope, 80);
-    let closing = md.render_line(2, &rope, 80);
-
-    assert!(opening.text.starts_with("─"));
-    assert!(opening.text.contains("code: rust"));
-    assert!(closing.text.chars().all(|c| c == '─'));
-}
-
-#[test]
-fn render_code_block_uses_plain_content_without_bg() {
-    let rope = Rope::from_str("```\nfn main() {}\n```\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    let rendered = md.render_line(1, &rope, 80);
-
-    assert_eq!(rendered.text, "fn main() {}");
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == 0 && span.end == rendered.text.len() && span.kind == MdSpanKind::Code
-    }));
-}
-
-#[test]
-fn render_table_header_and_separator() {
-    let rope = Rope::from_str("| Name | Value |\n| :--- | ---: |\n| foo | 42 |\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    let header = md.render_line(0, &rope, 80);
-    let separator = md.render_line(1, &rope, 80);
-    let row = md.render_line(2, &rope, 80);
-
-    assert!(header.text.contains(" │ "));
-    assert!(header.text.contains("Name"));
-    assert!(header.text.contains("Value"));
-    assert!(separator.text.contains("┼"));
-    assert!(separator.text.chars().all(|ch| matches!(ch, '─' | '┼')));
-    assert!(row.text.contains("foo"));
-    assert!(row.text.contains("42"));
-}
-
-#[test]
-fn render_table_separator_aligns_with_header_dividers() {
-    let rope =
-        Rope::from_str("| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    let header = md.render_line(0, &rope, 100);
-    let separator = md.render_line(1, &rope, 100);
-
-    let header_dividers: Vec<usize> = header
-        .text
-        .chars()
-        .enumerate()
-        .filter_map(|(idx, ch)| (ch == '│').then_some(idx))
+fn a_fence_ends_at_a_matching_one() {
+    let text = "~~~rust ignore\nlet a = 1;\n```\n# b\n~~~~\n# c\n```\nlast";
+    let rope = Rope::from_str(text);
+    let doc = MarkdownDocument::new(&rope, 0);
+    let lines: Vec<String> = (0..rope.len_lines())
+        .map(|row| doc.render_line(row, &rope, 16).text)
         .collect();
-    let sep_dividers: Vec<usize> = separator
-        .text
-        .chars()
-        .enumerate()
-        .filter_map(|(idx, ch)| (ch == '┼').then_some(idx))
+    let expected = [
+        "─ code: rust ───",
+        "let a = 1;",
+        "```",
+        "# b",
+        "────────────────",
+        "c",
+        "─ code ─────────",
+        // 没有结尾的一直到文件末尾。
+        "last",
+    ];
+    assert_eq!(lines, expected);
+    // 同一行里开头又结尾的是行内代码。
+    assert_eq!(render("```a``` b", 0).text, "a b");
+}
+
+#[test]
+fn code_is_highlighted_in_its_own_language() {
+    let text = "```rust\nfn a() {}\n// b\n```\n```\nfn a() {}\n```\n";
+    let keyword = Syntax(HighlightKind::Keyword);
+    assert!(styled(&render(text, 1)).contains(&("fn", keyword)));
+    let comment = Syntax(HighlightKind::Comment);
+    assert_eq!(styled(&render(text, 2)), [("// b", comment)]);
+    // 没写语言的照原样显示。
+    assert_eq!(styled(&render(text, 5)), []);
+
+    // 光标所在的行显示原文，颜色不变。
+    let rope = Rope::from_str(text);
+    let spans = MarkdownDocument::new(&rope, 0).source_highlights(2, &rope);
+    let spans: Vec<_> = spans.iter().map(|s| (s.start, s.end, s.kind)).collect();
+    assert_eq!(spans, [(0, 4, HighlightKind::Comment)]);
+}
+
+#[test]
+fn code_is_parsed_again_only_when_it_changes() {
+    let parsed = |doc: &MarkdownDocument| {
+        let code = doc.code.iter().map(|block| block.parsed.get().is_some());
+        code.collect::<Vec<bool>>()
+    };
+    let before = Rope::from_str("```rust\nfn a() {}\n```\n```rust\nfn b() {}\n```\n");
+    let old = MarkdownDocument::new(&before, 0);
+    assert_eq!(parsed(&old), [false, false]);
+    old.render_line(1, &before, 0);
+    old.render_line(4, &before, 0);
+
+    // 前面加了一块，第一块没变，第二块改了。
+    let after = Rope::from_str("```\n```\n\n```rust\nfn a() {}\n```\n```rust\nfn bb() {}\n```\n");
+    let mut new = MarkdownDocument::new(&after, 1);
+    new.reuse(old, &after);
+    assert_eq!(parsed(&new), [false, true, false]);
+    let keyword = Syntax(HighlightKind::Keyword);
+    assert!(styled(&new.render_line(4, &after, 0)).contains(&("fn", keyword)));
+}
+
+#[test]
+fn the_cursor_row_dims_its_marks() {
+    let dimmed = |source: &str| {
+        let rope = Rope::from_str(source);
+        let spans = MarkdownDocument::new(&rope, 0).source_highlights(0, &rope);
+        let spans = spans
+            .iter()
+            .map(|span| source[span.start..span.end].to_string());
+        spans.collect::<String>()
+    };
+    assert_eq!(dimmed("  ## a"), "## ");
+    assert_eq!(dimmed("- a"), "- ");
+    assert_eq!(dimmed("- [ ] a"), "- [ ]");
+    assert_eq!(dimmed("1. a"), "1. ");
+    assert_eq!(dimmed("> a"), "> ");
+    assert_eq!(dimmed("---"), "---");
+    assert_eq!(dimmed("```rust"), "```rust");
+    assert_eq!(dimmed("a **b**"), "");
+}
+
+#[test]
+fn tables_line_up() {
+    let source = "\
+| Name | Count | Note |
+| :--- | ---: | :---: |
+| `a\\|b` | 7 | 中 |
+long name | 1234567 | x
+| only | two |
+";
+    let rope = Rope::from_str(source);
+    let doc = MarkdownDocument::new(&rope, 0);
+    let rows: Vec<String> = (0..5)
+        .map(|row| doc.render_line(row, &rope, 0).text)
         .collect();
-
-    assert_eq!(header_dividers, sep_dividers);
-}
-
-// ---------------------------------------------------------------------------
-// Offset map tests
-// ---------------------------------------------------------------------------
-
-#[test]
-fn offset_map_heading() {
-    let rope = Rope::from_str("## Title\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-    // Display "Title" maps to source bytes starting at 3 (after "## ")
-    assert_eq!(rendered.text, "Title");
-    assert!(!rendered.offset_map.is_empty());
-    // First display byte 0 should map to source byte 3
-    assert_eq!(rendered.offset_map[0], (0, 3));
+    let expected = [
+        "Name      │   Count │ Note",
+        "──────────┼─────────┼─────",
+        "a\\|b      │       7 │  中 ",
+        "long name │ 1234567 │  x  ",
+        // 列数对不上，表格到此为止。
+        "| only | two |",
+    ];
+    assert_eq!(rows, expected);
+    let header = doc.render_line(0, &rope, 0);
+    assert!(styled(&header).contains(&("Count", Bold)));
+    // 点在补齐的空白上等于点在格子的边上。
+    assert_eq!(header.source_byte(header.text.find("  Count").unwrap()), 9);
 }
 
 #[test]
-fn offset_map_bold_inline() {
-    let rope = Rope::from_str("hello **world** end\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-    // "hello world end" - ** markers hidden
-    assert_eq!(rendered.text, "hello world end");
+fn task_markers_are_found_in_lists() {
+    let marker = |source: &str| {
+        let rope = Rope::from_str(source);
+        MarkdownDocument::new(&rope, 0).task_marker(0, &rope)
+    };
+    let found = |is_done, range| Some(TaskMarker { is_done, range });
+    assert_eq!(marker("- [ ] a"), found(false, 2..5));
+    assert_eq!(marker("  * [X]"), found(true, 4..7));
+    assert_eq!(marker("- [y] a"), None);
+    assert_eq!(marker("- [x]a"), None);
+    assert_eq!(marker("- 中文"), None);
+    assert_eq!(marker("[x] a"), None);
 }
 
 #[test]
-fn offset_map_inline_code_end_maps_to_closing_marker() {
-    let rope = Rope::from_str("`abc`\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
+fn popups_wrap_text_but_not_code() {
+    let markdown = "\
+**one two** three four
 
-    assert_eq!(rendered.text, "abc");
-    assert_eq!(
-        display_to_source_byte(&rendered.offset_map, rendered.text.len()),
-        "`abc`".len()
-    );
+---
+- [link text](x) more
+
+```go
+	return a + b + c
+```
+";
+    let text = lay_out(markdown, 14, 4);
+    let lines: Vec<&str> = text.lines.iter().map(|line| line.text.as_str()).collect();
+    let expected = [
+        "one two three",
+        "four",
+        "",
+        "──────────────",
+        "• link text",
+        "more",
+        "",
+        "\treturn a + b + c",
+    ];
+    assert_eq!(lines, expected);
+    assert_eq!(text.width, 14);
+    assert_eq!(styled(&text.lines[0]), [("one two", Bold)]);
+    assert!(styled(&text.lines[7]).contains(&("return", Syntax(HighlightKind::KeywordControl))));
+
+    // 浮窗只有内容那么宽，分隔线也是。
+    let text = lay_out("ab\n\n---\n\nabcd\n", 80, 4);
+    assert_eq!(text.width, 4);
+    assert_eq!(text.lines[2].text, "────");
 }
 
 #[test]
-fn inline_code_supports_multi_backtick_delimiter() {
-    let rope = Rope::from_str("``code ` span``\n");
-    let md = MarkdownDocument::new(&rope, 0);
-    let rendered = md.render_line(0, &rope, 80);
-
-    assert_eq!(rendered.text, "code ` span");
-    assert!(rendered.spans.iter().any(|span| {
-        span.start == 0 && span.end == "code ` span".len() && span.kind == MdSpanKind::Code
-    }));
-}
-
-#[test]
-fn code_fence_requires_matching_delimiter_to_close() {
-    let rope = Rope::from_str("```rust\nlet x = 1;\n~~~\nstill code\n```\n");
-    let md = MarkdownDocument::new(&rope, 0);
-
-    assert_eq!(md.block_kind(0), MdBlockKind::CodeFence);
-    assert_eq!(md.block_kind(1), MdBlockKind::CodeBlock);
-    assert_eq!(md.block_kind(2), MdBlockKind::CodeBlock);
-    assert_eq!(md.block_kind(3), MdBlockKind::CodeBlock);
-    assert_eq!(md.block_kind(4), MdBlockKind::CodeFence);
-}
-
-// ---------------------------------------------------------------------------
-// display_to_source_byte tests
-// ---------------------------------------------------------------------------
-
-#[test]
-fn display_to_source_byte_stripped_prefix() {
-    // Display bytes 0..5 map to source bytes 3..8 (prefix stripped)
-    let map: Vec<(usize, usize)> = (0..5).map(|i| (i, i + 3)).collect();
-    assert_eq!(display_to_source_byte(&map, 0), 3);
-    assert_eq!(display_to_source_byte(&map, 4), 7);
-}
-
-#[test]
-fn display_to_source_byte_empty_map() {
-    let map: Vec<(usize, usize)> = Vec::new();
-    assert_eq!(display_to_source_byte(&map, 0), 0);
+fn popup_text_is_laid_out_once() {
+    let mut cache = MarkdownTextCache::default();
+    let mut is_new = |text: &str, width| cache.get(text, width, 4).1;
+    assert!(is_new("alpha beta", 24));
+    assert!(!is_new("alpha beta", 24));
+    assert!(is_new("alpha beta", 32));
+    assert!(is_new("alpha", 32));
 }

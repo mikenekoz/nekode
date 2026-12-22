@@ -2,8 +2,8 @@
 //!
 //! 只在选中项变化时读一次文件；已打开的文件直接取编辑器里的内容，未保存的修改也看得到。
 
-use crate::kernel::editor::{highlight_snippet, EditorTabState, LanguageId};
-use crate::views::doc::{DocLine, DocSpan, DocSpanKind};
+use crate::kernel::editor::{CodeSnippet, EditorTabState, LanguageId};
+use crate::views::doc::DocLine;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -116,27 +116,17 @@ fn clip_line(line: &str) -> &str {
 }
 
 fn highlight(path: &Path, lines: Vec<String>) -> Vec<DocLine> {
-    let mut spans = LanguageId::from_path(path)
-        .map(|language| highlight_snippet(language, &lines.join("\n")))
-        .unwrap_or_default()
-        .into_iter();
-    lines
-        .into_iter()
-        .map(|text| DocLine {
-            text,
-            spans: spans
-                .next()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|span| DocSpan {
-                    start: span.start,
-                    end: span.end,
-                    kind: DocSpanKind::Syntax(span.kind),
-                })
-                .collect(),
-            offset_map: None,
-        })
-        .collect()
+    let highlights = LanguageId::from_path(path).map(|language| {
+        let code = CodeSnippet::new(language, lines.join("\n").into());
+        code.highlight(0..lines.len())
+    });
+    let highlights = highlights.unwrap_or_default();
+    let lines = lines.iter().enumerate();
+    let lines = lines.map(|(row, line)| {
+        let highlights = highlights.get(row).map_or(&[][..], Vec::as_slice);
+        DocLine::code(line, highlights)
+    });
+    lines.collect()
 }
 
 #[cfg(test)]
