@@ -25,16 +25,13 @@ use super::coord::shows_source;
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
 use super::preview::{Origin, PreviewLine};
-use super::search_bar_layout::{
-    search_bar_match_info, search_bar_nav_origin, windowed_search_text, SEARCH_NAV_BUTTONS_WIDTH,
-};
+use super::search_bar_layout::{FindRow, FIND_LABEL, NAV_BUTTONS};
 use super::sticky::ScreenLines;
 
 // U+250A "BOX DRAWINGS LIGHT QUADRUPLE DASH VERTICAL" keeps guides subtle.
 const INDENT_GUIDE_SYMBOL: &str = "\u{250A}";
 
 /// Width of the search bar navigation buttons: " ▲ ▼ ✕"
-const SEARCH_NAV_BUTTONS: &str = " \u{25B2} \u{25BC} \u{2715}";
 const V_SCROLL_TRACK_SYMBOL: char = '│';
 const V_SCROLL_THUMB_SYMBOL: char = '█';
 
@@ -133,25 +130,7 @@ fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, t
     let base = Style::default().bg(theme.tab_bar_bg).fg(theme.palette_fg);
     painter.fill_rect(area, base);
 
-    let match_info = search_bar_match_info(state);
-    let case_indicator = if state.query.case_sensitive {
-        "[Aa]"
-    } else {
-        "[aa]"
-    };
-    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
-
-    // Find 行：Search 整条、Replace 顶行共用；Replace 仅多画一行替换框。
-    let find_row = Rect::new(area.x, area.y, area.w, 1);
-    paint_find_row(
-        painter,
-        find_row,
-        state,
-        case_indicator,
-        regex_indicator,
-        &match_info,
-        theme,
-    );
+    paint_find_row(painter, Rect::new(area.x, area.y, area.w, 1), state, theme);
 
     if matches!(state.mode, SearchBarMode::Replace) && area.h >= 2 {
         let replace_area = Rect::new(area.x, area.y.saturating_add(1), area.w, 1);
@@ -186,72 +165,26 @@ fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, t
     }
 }
 
-/// 绘制搜索栏 Find 行（Search 整条、Replace 顶行共用）。导航按钮位置取自权威的
-/// `search_bar_nav_origin`，与 `hit_test_search_bar` 同源，杜绝点击漂移。
-fn paint_find_row(
-    painter: &mut Painter,
-    row: Rect,
-    state: &SearchBarState,
-    case_indicator: &str,
-    regex_indicator: &str,
-    match_info: &str,
-    theme: &Theme,
-) {
-    let label_style = Style::default().fg(theme.header_fg);
-    let muted_style = Style::default().fg(theme.palette_muted_fg);
-
-    let (visible_text, _start) = windowed_search_text(
-        state.query.pattern.as_str(),
-        state.cursor_pos,
-        state.focused_field == SearchBarField::Search,
-        row.w,
-        case_indicator,
-        regex_indicator,
-        match_info,
-    );
-    let input_style = if state.focused_field == SearchBarField::Search {
-        Style::default().fg(theme.palette_fg)
-    } else {
-        muted_style
+/// 查找那一行；替换时它在上面。
+fn paint_find_row(painter: &mut Painter, row: Rect, state: &SearchBarState, theme: &Theme) {
+    let label = Style::default().fg(theme.header_fg);
+    let muted = Style::default().fg(theme.palette_muted_fg);
+    let bright = Style::default().fg(theme.palette_fg);
+    let input = match state.focused_field {
+        SearchBarField::Search => bright,
+        SearchBarField::Replace => muted,
     };
-
-    let mut x = row.x;
-    painter.text_clipped(Pos::new(x, row.y), "Find: ", label_style, row);
-    x = x.saturating_add("Find: ".width() as u16);
-
-    painter.text_clipped(Pos::new(x, row.y), visible_text, input_style, row);
-    x = x.saturating_add(visible_text.width().min(u16::MAX as usize) as u16);
-
-    painter.text_clipped(Pos::new(x, row.y), " ", Style::default(), row);
-    x = x.saturating_add(1);
-
-    painter.text_clipped(Pos::new(x, row.y), case_indicator, muted_style, row);
-    x = x.saturating_add(case_indicator.width().min(u16::MAX as usize) as u16);
-
-    painter.text_clipped(Pos::new(x, row.y), regex_indicator, muted_style, row);
-    x = x.saturating_add(regex_indicator.width().min(u16::MAX as usize) as u16);
-
-    painter.text_clipped(Pos::new(x, row.y), " ", Style::default(), row);
-    x = x.saturating_add(1);
-
-    painter.text_clipped(Pos::new(x, row.y), match_info, label_style, row);
-
-    // 导航按钮（▲ ▼ ✕）摆放取权威 nav-origin，命中据此同源定位。
-    let (nav_x, _nav_y) = search_bar_nav_origin(row.x, row.y, row.w, state);
-    paint_search_bar_nav_buttons(painter, nav_x, row.y, row, theme);
-}
-
-/// Paint ▲ ▼ ✕ navigation buttons after match info. Returns the x position after buttons.
-fn paint_search_bar_nav_buttons(
-    painter: &mut Painter,
-    x: u16,
-    y: u16,
-    row_clip: Rect,
-    theme: &Theme,
-) -> u16 {
-    let style = Style::default().fg(theme.palette_fg);
-    painter.text_clipped(Pos::new(x, y), SEARCH_NAV_BUTTONS, style, row_clip);
-    x.saturating_add(SEARCH_NAV_BUTTONS_WIDTH)
+    let find = FindRow::new(row, state);
+    let parts = [
+        (row.x, FIND_LABEL, label),
+        (find.text_x, find.text, input),
+        (find.switches_x, &find.switches, muted),
+        (find.match_info_x, &find.match_info, label),
+        (find.nav_x, NAV_BUTTONS, bright),
+    ];
+    for (x, text, style) in parts {
+        painter.text_clipped(Pos::new(x, row.y), text, style, row);
+    }
 }
 
 fn windowed_replace_text(
@@ -836,43 +769,10 @@ fn cursor_position_search_bar(area: Rect, state: &SearchBarState) -> Option<(u16
         return None;
     }
 
-    let match_info = search_bar_match_info(state);
-    let case_indicator = if state.query.case_sensitive {
-        "[Aa]"
-    } else {
-        "[aa]"
-    };
-    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
-
     match state.focused_field {
         SearchBarField::Search => {
-            let y = area.y;
-            let cursor = state.cursor_pos.min(state.query.pattern.len());
-            let (_visible, start) = windowed_search_text(
-                state.query.pattern.as_str(),
-                cursor,
-                true,
-                area.w,
-                case_indicator,
-                regex_indicator,
-                &match_info,
-            );
-            let before = state.query.pattern.get(start..cursor).unwrap_or_default();
-
-            let prefix_w = "Find: ".width() as u16;
-            let suffix_w = 1u16
-                .saturating_add(case_indicator.width() as u16)
-                .saturating_add(regex_indicator.width() as u16)
-                .saturating_add(1)
-                .saturating_add(match_info.width() as u16)
-                .saturating_add(SEARCH_NAV_BUTTONS_WIDTH);
-
-            let x = area
-                .x
-                .saturating_add(prefix_w)
-                .saturating_add(before.width() as u16)
-                .min(area.x.saturating_add(area.w.saturating_sub(suffix_w)));
-            Some((x, y))
+            let last = area.right().saturating_sub(1);
+            Some((FindRow::new(area, state).cursor_x.min(last), area.y))
         }
         SearchBarField::Replace => {
             let y = area.y.saturating_add(1);

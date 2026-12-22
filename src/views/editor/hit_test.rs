@@ -2,7 +2,7 @@ use crate::kernel::editor::SearchBarState;
 use crate::ui::core::geom::Pos;
 
 use super::layout::{EditorPaneLayout, VerticalScrollbarMetrics};
-use super::search_bar_layout::search_bar_nav_origin;
+use super::search_bar_layout::FindRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchBarHitResult {
@@ -35,11 +35,7 @@ pub fn hit_test_search_bar(
         return None;
     }
 
-    let (nav_x, nav_y) = search_bar_nav_origin(area.x, area.y, area.w, state);
-    if row != nav_y {
-        return None;
-    }
-
+    let nav_x = FindRow::new(area, state).nav_x;
     if column == nav_x.saturating_add(1) {
         return Some(SearchBarHitResult::PrevMatch);
     }

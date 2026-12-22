@@ -1,17 +1,70 @@
-//! 搜索栏布局的唯一规范实现：match-info 文案、可视文本窗口、导航按钮原点。
-//!
-//! 绘制（`render::paint_search_bar`）与命中（`hit_test::hit_test_search_bar`）必须对导航
-//! 按钮（▲ ▼ ✕）用完全相同的 x 计算，否则点击会漂移到错误按钮。两边共消费本模块的
-//! `search_bar_nav_origin`，杜绝两份坐标走查各自漂移。
+//! 查找那一行的布局。画出来、放光标、看点到了哪个按钮，都从这里取位置，免得各算各的。
 
 use crate::core::text_window;
 use crate::kernel::editor::{SearchBarField, SearchBarState};
+use crate::ui::core::geom::Rect;
 use unicode_width::UnicodeWidthStr;
 
-/// 导航按钮区 " ▲ ▼ ✕" 的显示宽度。
-pub(super) const SEARCH_NAV_BUTTONS_WIDTH: u16 = 8;
+pub(super) const FIND_LABEL: &str = "Find: ";
+/// 上一处、下一处、关闭。
+pub(super) const NAV_BUTTONS: &str = " \u{25B2} \u{25BC} \u{2715}";
 
-pub(super) fn search_bar_match_info(state: &SearchBarState) -> String {
+/// 查找那一行的各个部分写什么，从哪一列开始。
+pub(super) struct FindRow<'a> {
+    /// 搜索词露出来的那一段。
+    pub text: &'a str,
+    pub text_x: u16,
+    /// 光标在哪一列；正在填的是替换内容时没有用。
+    pub cursor_x: u16,
+    /// 区分大小写、正则这两个开关。
+    pub switches: String,
+    pub switches_x: u16,
+    /// 第几处、共几处，或者哪里写错了。
+    pub match_info: String,
+    pub match_info_x: u16,
+    pub nav_x: u16,
+}
+
+impl<'a> FindRow<'a> {
+    pub fn new(row: Rect, state: &'a SearchBarState) -> Self {
+        let case = if state.query.case_sensitive {
+            "[Aa]"
+        } else {
+            "[aa]"
+        };
+        let regex = if state.query.is_regex { "[.*]" } else { "[  ]" };
+        let switches = format!(" {case}{regex} ");
+        let match_info = match_info(state);
+
+        let width = |text: &str| text.width().min(u16::MAX.into()) as u16;
+        let others = [FIND_LABEL, &switches, &match_info, NAV_BUTTONS].map(width);
+        let taken = others.into_iter().fold(0, u16::saturating_add);
+        let pattern = state.query.pattern.as_str();
+        let cursor = match state.focused_field {
+            SearchBarField::Search => state.cursor_pos.min(pattern.len()),
+            SearchBarField::Replace => pattern.len(),
+        };
+        let (start, end) = text_window::window(pattern, cursor, row.w.saturating_sub(taken).into());
+        let text = &pattern[start..end];
+
+        let text_x = row.x.saturating_add(width(FIND_LABEL));
+        let before = pattern.get(start..cursor).unwrap_or_default();
+        let switches_x = text_x.saturating_add(width(text));
+        let match_info_x = switches_x.saturating_add(width(&switches));
+        Self {
+            text,
+            text_x,
+            cursor_x: text_x.saturating_add(width(before)).min(switches_x),
+            nav_x: match_info_x.saturating_add(width(&match_info)),
+            switches,
+            switches_x,
+            match_info,
+            match_info_x,
+        }
+    }
+}
+
+fn match_info(state: &SearchBarState) -> String {
     if let Some(err) = state.last_error.as_deref() {
         err.to_string()
     } else if state.matches.is_empty() {
@@ -26,60 +79,6 @@ pub(super) fn search_bar_match_info(state: &SearchBarState) -> String {
     }
 }
 
-pub(super) fn windowed_search_text<'a>(
-    text: &'a str,
-    cursor_pos: usize,
-    focused: bool,
-    area_width: u16,
-    case_indicator: &str,
-    regex_indicator: &str,
-    match_info: &str,
-) -> (&'a str, usize) {
-    let prefix = "Find: ";
-    let suffix_w = 1u16
-        .saturating_add(case_indicator.width() as u16)
-        .saturating_add(regex_indicator.width() as u16)
-        .saturating_add(1)
-        .saturating_add(match_info.width() as u16)
-        .saturating_add(SEARCH_NAV_BUTTONS_WIDTH);
-    let prefix_w = prefix.width() as u16;
-    let available = area_width.saturating_sub(prefix_w).saturating_sub(suffix_w) as usize;
-    let cursor = if focused { cursor_pos } else { text.len() }.min(text.len());
-    let (start, end) = text_window::window(text, cursor, available);
-    (&text[start..end], start)
-}
-
-/// 导航按钮（▲ ▼ ✕）的左上角原点。绘制据此摆放按钮、命中据此定位点击，二者同源。
-pub(super) fn search_bar_nav_origin(
-    area_x: u16,
-    area_y: u16,
-    area_w: u16,
-    state: &SearchBarState,
-) -> (u16, u16) {
-    let match_info = search_bar_match_info(state);
-    let case_indicator = if state.query.case_sensitive {
-        "[Aa]"
-    } else {
-        "[aa]"
-    };
-    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
-    let (visible_text, _start) = windowed_search_text(
-        state.query.pattern.as_str(),
-        state.cursor_pos,
-        state.focused_field == SearchBarField::Search,
-        area_w,
-        case_indicator,
-        regex_indicator,
-        &match_info,
-    );
-
-    let mut x = area_x;
-    x = x.saturating_add("Find: ".width() as u16);
-    x = x.saturating_add(visible_text.width().min(u16::MAX as usize) as u16);
-    x = x.saturating_add(1);
-    x = x.saturating_add(case_indicator.width().min(u16::MAX as usize) as u16);
-    x = x.saturating_add(regex_indicator.width().min(u16::MAX as usize) as u16);
-    x = x.saturating_add(1);
-    x = x.saturating_add(match_info.width().min(u16::MAX as usize) as u16);
-    (x, area_y)
-}
+#[cfg(test)]
+#[path = "../../../tests/unit/views/editor/search_bar_layout.rs"]
+mod tests;
