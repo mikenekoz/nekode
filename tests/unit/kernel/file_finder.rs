@@ -38,3 +38,27 @@ fn a_line_number_can_follow_the_name() {
     finder.edit_query(|query| query.truncate("main:".len()));
     assert_eq!(finder.position(), None);
 }
+
+#[test]
+fn a_new_list_keeps_the_file_that_was_chosen() {
+    let selected = |finder: &FileFinder| finder.list.selected().unwrap().path.clone();
+    let list = |files: [&str; 4]| files.map(String::from).to_vec();
+    let mut finder = finder(&["a.rs", "b.rs", "c.rs"]);
+    finder.start();
+    finder.set_files(list(["d.rs", "a.rs", "b.rs", "c.rs"]));
+    assert_eq!(selected(&finder), "d.rs", "nothing was chosen");
+    finder.start();
+    finder.list.move_selection(-1);
+    finder.set_files(list(["b.rs", "a.rs", "d.rs", "c.rs"]));
+    assert_eq!(selected(&finder), "c.rs");
+}
+
+#[test]
+fn the_previous_file_comes_first_before_the_new_list_arrives() {
+    let mut finder = finder(&["a.rs", "b.rs", "c.rs"]);
+    finder.set_recent(vec!["b.rs".into(), "a.rs".into()]);
+    finder.start();
+    finder.set_recent(vec!["a.rs".into(), "b.rs".into()]);
+    assert_eq!(listed(&finder), ["a.rs", "b.rs", "c.rs"]);
+    assert!(finder.scanning);
+}

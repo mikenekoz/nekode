@@ -89,7 +89,9 @@ pub enum Action {
     },
     /// 往浮层的输入框里输入文字。
     OverlayInput(String),
-    /// 工作区里的文件列好了，最近打开的在前。
+    /// 「快速打开」里排在最前的文件。
+    RecentFiles(Vec<String>),
+    /// 工作区里的文件列好了。
     FilesListed(Vec<String>),
     /// 跳到当前文件的某一行，从 0 数起。
     JumpToLine(usize),

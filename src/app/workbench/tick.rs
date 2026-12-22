@@ -86,7 +86,6 @@ impl Workbench {
             return false;
         };
         self.file_listing = None;
-        let files = self.recent_first(files);
         self.dispatch_kernel(KernelAction::FilesListed(files))
     }
 

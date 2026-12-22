@@ -200,6 +200,8 @@ impl Workbench {
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
             KernelEffect::ListFiles { root } => {
+                let recent = self.recent_labels();
+                self.dispatch_kernel(KernelAction::RecentFiles(recent));
                 self.file_listing = Some(self.runtime.list_files(root));
             }
             KernelEffect::StartGlobalSearch { root, matcher } => {

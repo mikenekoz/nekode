@@ -1,7 +1,7 @@
 //! 快速打开：输入名字的一部分，在工作区里找文件。
 
 use super::command_line::parse_position;
-use super::panel::list_selection::ListSelectionState;
+use super::panel::list_selection::{ListPanel, ListSelectionState};
 use crate::core::fuzzy::fuzzy_match_path;
 
 /// 列表最多显示这么多条；再多也不会有人往下翻。
@@ -20,7 +20,9 @@ pub struct FileFinder {
     pub query: String,
     /// 正在列出工作区里的文件。
     pub scanning: bool,
-    /// 最近打开的在前。
+    /// 最近打开的，排在最前。
+    recent: Vec<String>,
+    /// 其余的文件。
     files: Vec<String>,
     pub list: ListSelectionState<FoundFile>,
 }
@@ -35,8 +37,29 @@ impl FileFinder {
 
     pub fn set_files(&mut self, files: Vec<String>) {
         self.scanning = false;
-        self.files = files;
+        self.set_others(files);
+        // 已经往下选过的还选着它；没动过的，选新列表里的第一个。
+        let has_moved = self.list.selected_index() > 0;
+        let selected = self.list.selected().filter(|_| has_moved);
+        let selected = selected.map(|file| file.path.clone());
         self.filter();
+        let listed = |path| self.list.items().iter().position(|file| file.path == path);
+        if let Some(row) = selected.and_then(listed) {
+            self.list.select(row);
+        }
+    }
+
+    /// 换成现在的 `recent`；新的列表还没出来时，上次的也按它排。
+    pub fn set_recent(&mut self, recent: Vec<String>) {
+        self.recent = recent;
+        let files = std::mem::take(&mut self.files);
+        self.set_others(files);
+        self.filter();
+    }
+
+    fn set_others(&mut self, mut files: Vec<String>) {
+        files.retain(|file| !self.recent.contains(file));
+        self.files = files;
     }
 
     pub fn edit_query(&mut self, edit: impl FnOnce(&mut String)) {
@@ -52,8 +75,9 @@ impl FileFinder {
     fn filter(&mut self) {
         let name = self.query.split(':').next().unwrap_or_default();
         let mut found: Vec<_> = self
-            .files
+            .recent
             .iter()
+            .chain(&self.files)
             .filter_map(|path| Some((fuzzy_match_path(name, path)?, path)))
             .collect();
         if !name.trim().is_empty() {

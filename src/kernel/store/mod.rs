@@ -383,6 +383,10 @@ impl Store {
             | Action::ExplorerPathDeleted { .. }
             | Action::ExplorerPathRenamed { .. }) => self.reduce_explorer_action(action),
             Action::OverlayInput(text) => self.edit_overlay_query(|query| query.push_str(&text)),
+            Action::RecentFiles(files) => {
+                self.state.file_finder.set_recent(files);
+                DispatchResult::changed(true)
+            }
             Action::FilesListed(files) => {
                 self.state.file_finder.set_files(files);
                 DispatchResult::changed(true)
