@@ -22,6 +22,17 @@ impl super::Store {
         self.go_to(path, target)
     }
 
+    /// 去列表里选中的地方。审阅开着就收起来，不然会挡住。
+    pub(super) fn open_from_list(
+        &mut self,
+        path: PathBuf,
+        target: Option<EditorTarget>,
+    ) -> DispatchResult {
+        let mut result = self.jump_to(path, target);
+        result.effects.push(Effect::CloseReview);
+        result
+    }
+
     /// 跳到当前文件的某一行，从 0 数起。
     pub(super) fn jump_to_line(&mut self, line: usize, column: Option<usize>) -> DispatchResult {
         match self.active_path() {

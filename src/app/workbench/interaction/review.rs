@@ -23,6 +23,8 @@ impl Workbench {
             self.notify("This folder is not in a git repository".to_string());
             return;
         }
+        // 开着的列表收起来，不然会盖在审阅上面。
+        self.dispatch_kernel(KernelAction::RunCommand(Command::CloseOverlay));
         let tab = self.active_editor_tab();
         let place = tab.and_then(|tab| Some((tab.path.clone()?, tab.buffer.cursor().0)));
         self.review.open(place);

@@ -36,7 +36,10 @@ fn a_found_file_opens_at_the_given_line() {
     input(&mut store, "main:7");
     let effects = run(&mut store, Command::SearchResultsOpenSelected);
     let opened = PathBuf::from("/ws/src/main.rs");
-    assert!(matches!(effects.as_slice(), [Effect::LoadFile(path)] if *path == opened));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::LoadFile(path), Effect::CloseReview] if *path == opened
+    ));
     assert_eq!(store.state().ui.focus, FocusTarget::Editor);
     assert!(!store.state().ui.overlay.is_visible());
     let waiting = store.state().ui.pending_editor_nav.as_ref();

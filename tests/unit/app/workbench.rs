@@ -2811,6 +2811,32 @@ fn a_collapsed_change_is_shown_before_it_can_be_reverted() {
 }
 
 #[test]
+fn an_open_list_does_not_cover_the_review() {
+    let (_test, mut workbench) = review_of(&["a.txt"]);
+    press(&mut workbench, KeyCode::Esc);
+    assert!(!workbench.review.is_open);
+    workbench.run_command(Command::OpenDiagnostics);
+    assert!(workbench.store.state().ui.overlay.is_visible());
+    workbench.run_command(Command::ReviewChanges);
+    assert!(!workbench.store.state().ui.overlay.is_visible());
+    assert!(workbench.review.is_open);
+    press(&mut workbench, KeyCode::Esc);
+    assert!(!workbench.review.is_open);
+}
+
+#[test]
+fn opening_something_from_a_list_over_the_review_closes_the_review() {
+    let (test, mut workbench) = review_of(&["a.txt"]);
+    workbench.run_command(Command::OpenFile);
+    let files = vec!["a.txt".to_string()];
+    workbench.dispatch_kernel(KernelAction::FilesListed(files));
+    assert!(workbench.review.is_open);
+    workbench.run_command(Command::SearchResultsOpenSelected);
+    assert!(!workbench.review.is_open);
+    drop(test);
+}
+
+#[test]
 fn a_change_taller_than_the_screen_keeps_its_buttons() {
     use crate::test_support::TestRepo;
     let test = TestRepo::with_files(&[("a.txt", "")]);

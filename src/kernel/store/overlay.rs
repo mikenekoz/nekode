@@ -110,7 +110,7 @@ impl super::Store {
             }),
         };
         match target {
-            Some((path, target)) => self.jump_to(path, Some(target)),
+            Some((path, target)) => self.open_from_list(path, Some(target)),
             None => DispatchResult::changed(false),
         }
     }
@@ -126,7 +126,7 @@ impl super::Store {
             column: column.map(|column| column.saturating_sub(1)),
         });
         self.close_overlay();
-        self.jump_to(path, target)
+        self.open_from_list(path, target)
     }
 
     /// 选中文件标题时跳到它的第一处匹配。

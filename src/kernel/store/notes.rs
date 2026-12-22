@@ -228,9 +228,7 @@ impl super::Store {
         match side {
             Side::Now => {
                 let column = None;
-                let mut result = self.jump_to(path, Some(EditorTarget::Line { line, column }));
-                result.effects.push(Effect::CloseReview);
-                result
+                self.open_from_list(path, Some(EditorTarget::Line { line, column }))
             }
             Side::Before => DispatchResult {
                 effects: vec![Effect::ShowOldCode { path, row: line }],
