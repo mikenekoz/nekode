@@ -26,7 +26,10 @@ pub(super) fn save<T: Serialize + DeserializeOwned>(storage: &Path, root: &Path,
     let root = root.to_path_buf();
     entries.insert(0, Entry { root, value });
     entries.truncate(MAX_WORKSPACES);
-    if let Err(error) = write(storage, &entries) {
+    let written = serde_json::to_vec(&entries)
+        .map_err(Into::into)
+        .and_then(|data| write_whole(storage, &data));
+    if let Err(error) = written {
         tracing::warn!(%error, storage = %storage.display(), "save failed");
     }
 }
@@ -38,12 +41,12 @@ fn read<T: DeserializeOwned>(storage: &Path) -> Vec<Entry<T>> {
         .unwrap_or_default()
 }
 
-fn write<T: Serialize>(storage: &Path, entries: &[Entry<T>]) -> std::io::Result<()> {
-    if let Some(parent) = storage.parent() {
+/// 先写临时文件再改名，中途被打断也不会留下半个文件。
+pub(super) fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // 先写临时文件再改名，中途被打断也不会留下半个 JSON。
-    let temp = storage.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(entries)?)?;
-    std::fs::rename(&temp, storage)
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temp, data)?;
+    std::fs::rename(&temp, path)
 }

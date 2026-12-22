@@ -95,7 +95,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + p` | Quick open: type part of a file name to find and open it; `name:line` goes straight to that line |
 | `F1` / `Ctrl + Shift + p` | Open the command line (see [Command Line](#command-line)) |
 | `Ctrl + ,` | Open `setting.json` |
-| `Ctrl + b` | Toggle sidebar |
+| `F9` / `Ctrl + b` | Toggle sidebar |
 | `Ctrl + Shift + e` | Focus Explorer |
 | `Ctrl + Shift + f` | Open the global search overlay, searching for the selected text if there is any |
 | `Ctrl + j` | Open the diagnostics (Problems) overlay |
@@ -349,7 +349,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 | Option | Default | Description |
 | --- | --- | --- |
 | `outline` | `true` | Show the outline below the file list; `View: Toggle Outline` in the command line toggles it for the session |
-| `start_picture` | `""` | The picture on the right of the start page. Empty shows the built-in character, a path (`~/` works) shows your own picture, and `"none"` shows nothing |
+| `start_picture` | `""` | The picture on the right of the start page. Empty shows the built-in character, a path (`~/` works) shows your own picture, and `"none"` shows nothing. The finished pixel art is kept in the `start_picture` folder next to the settings file and is only redrawn when the picture or the window size changes |
 | `restore_session` | `false` | Set it to `true` to bring back the tabs, cursors, and scroll positions from last time when you open a folder; by default nekode always begins at the start page |
 
 Colors follow the terminal, so there are no color options. A `theme` section left over from an older `setting.json` has no effect and can be removed.
@@ -440,6 +440,8 @@ Install one of the following:
   ```
 
   In order: forward combinations such as `Ctrl + Shift + F`; no half-second wait after `Esc`; redraw pictures as soon as you reattach; true color, wavy underlines below errors, and flicker-free frames. Then restart tmux with `tmux kill-server`, which closes all of its sessions, so save your work in them first.
+
+  tmux keeps `Ctrl + B` for itself as the default prefix key. Inside tmux, toggle the sidebar with `F9`, or press `Ctrl + B` twice.
 
 * **SSH**: on a slow connection, add `Compression yes` for that server to `~/.ssh/config` on your own computer to make scrolling more responsive.
 

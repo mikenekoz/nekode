@@ -193,6 +193,8 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
         Command::OpenCommandLine,
     );
     bindings.insert(Key::ctrl(KeyCode::Char('b')), Command::ToggleSidebar);
+    // tmux 默认把 Ctrl+B 留给自己，按一次到不了这里。
+    bindings.insert(Key::simple(KeyCode::F(9)), Command::ToggleSidebar);
     bindings.insert(Key::ctrl_shift(KeyCode::Char('e')), Command::FocusExplorer);
     bindings.insert(Key::ctrl_shift(KeyCode::Char('f')), Command::FocusSearch);
     bindings.insert(Key::ctrl(KeyCode::Char('j')), Command::OpenDiagnostics);

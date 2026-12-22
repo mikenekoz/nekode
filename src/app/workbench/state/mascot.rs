@@ -1,11 +1,15 @@
 //! 启动页上的图片：自带的角色，或者设置里指定的图。在后台画成像素画，好了再显示。
+//! 画好的存到磁盘上，图片和窗口大小没变就直接用。
 
 use super::picture::{decode, LoadedPicture};
 use super::Background;
 use crate::core::color::Rgb;
 use crate::core::wakeup::WakeupSender;
-use crate::views::Picture;
-use image::DynamicImage;
+use crate::kernel::services::adapters::DiskCache;
+use crate::views::{pixel_art, Picture, ART_VERSION};
+use image::{DynamicImage, ImageFormat, RgbaImage};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Cursor;
 use std::path::PathBuf;
 use tokio::runtime::Handle;
 
@@ -43,6 +47,16 @@ impl MascotSource {
             Self::Hidden => Err("hidden".to_string()),
         }
     }
+
+    /// [`Self::load`] 的结果取决于哪些内容，就把哪些算进去。
+    fn hash_content(&self, accent: Rgb, hasher: &mut DefaultHasher) -> std::io::Result<()> {
+        match self {
+            Self::BuiltIn => (BASE, ACCENT, accent).hash(hasher),
+            Self::File(path) => std::fs::read(path)?.hash(hasher),
+            Self::Hidden => {}
+        }
+        Ok(())
+    }
 }
 
 /// 自带的角色，发梢、眼睛和发夹染成 `accent`。
@@ -66,8 +80,37 @@ struct MascotKey {
     cell_pixels: Option<(u16, u16)>,
 }
 
+impl MascotKey {
+    fn draw(&self, cache: Option<&DiskCache>) -> LoadedPicture {
+        let art = self.art(cache)?;
+        Ok(Picture::from_pixel_art(&art, self.space, self.cell_pixels))
+    }
+
+    fn art(&self, cache: Option<&DiskCache>) -> Result<RgbaImage, String> {
+        let mut hasher = DefaultHasher::new();
+        (ART_VERSION, self.space, self.cell_pixels).hash(&mut hasher);
+        let hashed = self.source.hash_content(self.accent, &mut hasher);
+        hashed.map_err(|error| error.to_string())?;
+        let hash = hasher.finish();
+        // 存的文件坏了就当没有，重画。
+        let saved = cache.and_then(|cache| cache.get(hash));
+        if let Some(art) = saved.and_then(|png| image::load_from_memory(&png).ok()) {
+            return Ok(art.into_rgba8());
+        }
+        let source = self.source.load(self.accent)?;
+        let art = pixel_art(source, self.space, self.cell_pixels);
+        let mut png = Cursor::new(Vec::new());
+        if let Some(cache) = cache.filter(|_| art.write_to(&mut png, ImageFormat::Png).is_ok()) {
+            cache.put(hash, png.get_ref());
+        }
+        Ok(art)
+    }
+}
+
 pub(in crate::app::workbench) struct MascotState {
     source: MascotSource,
+    /// 没有就每次都重画。
+    cache: Option<DiskCache>,
     /// 正在打开文件，启动页马上就看不到了，先不画：画一张要占几十 MB 内存。
     is_on_hold: bool,
     /// `None` 表示还在画。
@@ -76,9 +119,14 @@ pub(in crate::app::workbench) struct MascotState {
 }
 
 impl MascotState {
-    pub(in crate::app::workbench) fn new(executor: Handle, wakeup: Option<WakeupSender>) -> Self {
+    pub(in crate::app::workbench) fn new(
+        cache: Option<DiskCache>,
+        executor: Handle,
+        wakeup: Option<WakeupSender>,
+    ) -> Self {
         Self {
             source: MascotSource::default(),
+            cache,
             is_on_hold: false,
             current: None,
             background: Background::new(executor, wakeup),
@@ -122,9 +170,9 @@ impl MascotState {
                 return None;
             }
             self.current = Some((key.clone(), None));
+            let cache = self.cache.clone();
             self.background.spawn(move || {
-                let picture = key.source.load(key.accent);
-                let picture = picture.map(|p| Picture::pixel_art(p, key.space, key.cell_pixels));
+                let picture = key.draw(cache.as_ref());
                 (key, picture)
             });
         }

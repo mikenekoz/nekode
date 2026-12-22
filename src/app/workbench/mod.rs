@@ -6,8 +6,8 @@ use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::{
-    AppMessage, AsyncRuntime, ClipboardService, FileOp, FileWatcherService, KeybindingService,
-    LspLaunchSettings, LspService, RecentFiles, Task,
+    AppMessage, AsyncRuntime, ClipboardService, DiskCache, FileOp, FileWatcherService,
+    KeybindingService, LspLaunchSettings, LspService, RecentFiles, Task,
 };
 use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
@@ -151,7 +151,12 @@ impl Workbench {
         let minimap = MinimapState::new(is_remote, runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let formulas = FormulaState::new(runtime.tokio_handle(), runtime.wakeup());
-        let mascot = MascotState::new(runtime.tokio_handle(), runtime.wakeup());
+        let start_pictures = settings_enabled().then(|| DiskCache::named("start_picture"));
+        let mascot = MascotState::new(
+            start_pictures.flatten(),
+            runtime.tokio_handle(),
+            runtime.wakeup(),
+        );
         let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
         let review = ReviewState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());

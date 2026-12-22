@@ -30,7 +30,7 @@ pub use editor::{
     VerticalScrollbarMetrics, MINIMAP_COLS, MINIMAP_TILE_ROWS,
 };
 pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
-pub use picture::{Picture, PictureDrawing};
+pub use picture::{pixel_art, Picture, PictureDrawing, ART_VERSION};
 pub use review::{
     count_labels, is_side_by_side, paint_counts, review_button_at, review_rows, ReviewButton,
     ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow,

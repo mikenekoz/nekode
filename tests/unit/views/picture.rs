@@ -56,3 +56,16 @@ fn huge_screens_do_not_send_huge_images() {
     let crate::ui::core::image::ImageData::Rgba { width, height, .. } = image.data();
     assert!(f64::from(width * height) <= MAX_PIXELS * 1.01);
 }
+
+#[test]
+fn pixel_art_is_enlarged_into_squares_in_the_bottom_right_corner() {
+    let (red, blue) = (Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255]));
+    let art = RgbaImage::from_fn(2, 1, |x, _| if x == 0 { red } else { blue });
+    let pixels = enlarge(&art, 3, (8, 4));
+    let expected = RgbaImage::from_fn(8, 4, |x, y| match (x, y) {
+        (2..5, 1..) => red,
+        (5.., 1..) => blue,
+        _ => Rgba([0; 4]),
+    });
+    assert!(pixels == expected);
+}

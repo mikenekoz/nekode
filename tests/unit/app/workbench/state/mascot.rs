@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 const GREEN: Rgb = (142, 192, 124);
 
 fn state(runtime: &tokio::runtime::Runtime, source: MascotSource) -> MascotState {
-    let mut state = MascotState::new(runtime.handle().clone(), None);
+    let mut state = MascotState::new(None, runtime.handle().clone(), None);
     state.set_source(source);
     state
 }
@@ -79,4 +79,59 @@ fn nothing_is_drawn_while_a_file_is_being_opened() {
     // 打不开的话还是要看到启动页。
     state.hold(false);
     assert!(load(&mut state).is_ok());
+}
+
+fn key(source: MascotSource, accent: Rgb, space: (u16, u16)) -> MascotKey {
+    MascotKey {
+        source,
+        accent,
+        space,
+        cell_pixels: None,
+    }
+}
+
+#[test]
+fn a_saved_drawing_is_used_until_the_picture_or_the_window_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = DiskCache::new(dir.path().join("cache"));
+    let path = dir.path().join("mine.png");
+    let paint = |color| {
+        let picture = RgbaImage::from_pixel(40, 40, image::Rgba(color));
+        picture.save(&path).unwrap();
+    };
+    let count = || std::fs::read_dir(dir.path().join("cache")).unwrap().count();
+    let mine = |accent, space| key(MascotSource::File(path.clone()), accent, space);
+
+    paint([200, 30, 30, 255]);
+    let red = mine(GREEN, (20, 10)).art(Some(&cache)).unwrap();
+    assert_eq!(count(), 1);
+    // 换主题不影响自己的图。
+    let again = mine((0, 0, 255), (20, 10)).art(Some(&cache)).unwrap();
+    assert_eq!((again == red, count()), (true, 1));
+    mine(GREEN, (30, 15)).art(Some(&cache)).unwrap();
+    assert_eq!(count(), 2);
+
+    // 路径没变，内容换了。
+    paint([30, 30, 200, 255]);
+    let blue = mine(GREEN, (20, 10)).art(Some(&cache)).unwrap();
+    assert_eq!((blue != red, count()), (true, 3));
+}
+
+#[test]
+fn the_saved_drawing_is_really_read_and_a_broken_one_is_redrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = DiskCache::new(dir.path().into());
+    let key = key(MascotSource::BuiltIn, GREEN, (20, 10));
+    let drawn = key.art(Some(&cache)).unwrap();
+    let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let file = file.unwrap().path();
+
+    let marked = RgbaImage::from_pixel(drawn.width(), drawn.height(), image::Rgba([1, 2, 3, 255]));
+    marked.save_with_format(&file, ImageFormat::Png).unwrap();
+    assert!(key.art(Some(&cache)).unwrap() == marked);
+
+    std::fs::write(&file, "broken").unwrap();
+    assert!(key.art(Some(&cache)).unwrap() == drawn);
+    let repaired = image::load_from_memory(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(repaired.into_rgba8() == drawn);
 }

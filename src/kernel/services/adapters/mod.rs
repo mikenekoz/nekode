@@ -1,6 +1,7 @@
 //! Service adapters: OS/runtime specific implementations (IO/async).
 
 pub mod clipboard;
+pub mod disk_cache;
 pub mod file_watcher;
 pub mod git;
 pub mod keybinding;
@@ -13,6 +14,7 @@ pub mod settings;
 mod workspace_file;
 
 pub use clipboard::ClipboardService;
+pub use disk_cache::DiskCache;
 pub use file_watcher::{FileWatchEvent, FileWatcherService};
 pub use git::{text_on_disk, ChangedFile, GitRepo, HeadStamp};
 pub use keybinding::{KeybindingContext, KeybindingService};

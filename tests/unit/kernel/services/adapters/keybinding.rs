@@ -83,3 +83,15 @@ fn modified_enter_and_backspace_keep_their_legacy_meaning_when_unbound() {
         Some(Command::FindPrev)
     );
 }
+
+#[test]
+fn the_sidebar_has_a_key_that_tmux_does_not_take() {
+    let service = KeybindingService::new();
+    for key in [Key::ctrl(KeyCode::Char('b')), Key::simple(KeyCode::F(9))] {
+        let command = service.resolve(KeybindingContext::Editor, &key);
+        assert_eq!(command, Some(&Command::ToggleSidebar));
+    }
+    // 界面上提示的是在哪都能用的那个。
+    let shown = service.key_for(&Command::ToggleSidebar);
+    assert_eq!(shown, Some(Key::simple(KeyCode::F(9))));
+}
