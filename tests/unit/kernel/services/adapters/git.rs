@@ -78,3 +78,39 @@ fn a_folder_outside_any_repository_and_a_repository_without_commits() {
     assert_eq!(files[0].change, FileChange::Added);
     assert_eq!(repo.committed_text(&unborn.join("a.txt")), None);
 }
+
+#[test]
+fn conflicts_and_files_taken_out_of_the_index_are_compared_with_the_last_commit() {
+    let test = TestRepo::with_files(&[("base.txt", "base"), ("kept.txt", "kept\n")]);
+    test.git(&["checkout", "-q", "-b", "theirs"]);
+    test.write("both.txt", "theirs\n");
+    test.commit_all();
+    test.git(&["checkout", "-q", "-"]);
+    test.write("both.txt", "ours\n");
+    test.commit_all();
+    // 有冲突时 git 以失败结束。
+    let merge = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["merge", "-q", "theirs"])
+        .current_dir(&test.root)
+        .output();
+    assert!(!merge.unwrap().status.success());
+    test.git(&["rm", "-q", "--cached", "kept.txt"]);
+    test.write("planned.txt", "planned");
+    test.git(&["add", "-N", "planned.txt"]);
+
+    let repo = GitRepo::containing(&test.root).unwrap();
+    let files = repo.changed_files();
+    let files = files.iter().map(|file| {
+        let name = file.path.file_name().unwrap().to_str().unwrap();
+        (name, file.change, file.old_path.is_some())
+    });
+    assert_eq!(
+        files.collect::<Vec<_>>(),
+        [
+            ("both.txt", FileChange::Modified, true),
+            ("kept.txt", FileChange::Modified, true),
+            ("planned.txt", FileChange::Added, false),
+        ]
+    );
+}

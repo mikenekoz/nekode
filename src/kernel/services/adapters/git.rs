@@ -79,6 +79,8 @@ impl GitRepo {
         let output = String::from_utf8_lossy(&output);
         let mut files = parse_status(&self.root, &output);
         files.sort_by(|a, b| a.path.cmp(&b.path));
+        // 从暂存区里删掉、磁盘上还留着的会列两次，前一条才知道上次提交里有它。
+        files.dedup_by(|later, earlier| later.path == earlier.path);
         files
     }
 }
@@ -136,15 +138,19 @@ fn parse_status(root: &Path, output: &str) -> Vec<ChangedFile> {
             continue;
         };
         let path = root.join(path);
-        // 第三个字段是它在上次提交里的权限，符号链接也写在这里。
-        let old_mode = rest.split(' ').nth(2).filter(|_| matches!(kind, "1" | "2"));
+        // 它在上次提交里的权限，符号链接也写在这里；那时没有它就全是 0。
+        let old_mode = match kind {
+            "1" | "2" => rest.split(' ').nth(2),
+            // 合并时的冲突，我们这边的在第四个字段。
+            "u" => rest.split(' ').nth(3),
+            _ => None,
+        };
         let meta = path.symlink_metadata();
         let old_path = match kind {
-            "?" => None,
             "2" => entries.next().map(|old| root.join(old)),
-            // 暂存区里新增、还没提交过。
-            _ if rest.starts_with('A') => None,
-            _ => Some(path.clone()),
+            _ => old_mode
+                .filter(|mode| *mode != "000000")
+                .map(|_| path.clone()),
         };
         let change = match (&old_path, meta.is_ok()) {
             // 新增之后又删掉，等于没动过。
