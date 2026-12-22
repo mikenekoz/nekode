@@ -1638,7 +1638,8 @@ fn test_shift_scroll_down_moves_editor_horizontally() {
         .pane(0)
         .and_then(|pane| pane.active_tab())
         .expect("active tab");
-    assert!(tab.viewport.horiz_offset > 0);
+    // 滚多远和 Tab 显示多宽无关。
+    assert_eq!(tab.viewport.horiz_offset, 4);
     assert_eq!(tab.viewport.line_offset, line_before);
 }
 
@@ -1941,18 +1942,9 @@ fn click_cursor_alignment_wide_chars_round_to_nearest_boundary() {
 
 #[test]
 fn click_cursor_alignment_tab_splits_symmetrically() {
-    // 宽 4 的 Tab：左半两格(偏移0,1) → Tab 起点，右半两格(偏移2,3) → Tab 终点。
-    // 行首两个 Tab 占屏 8 格，第 9 格起是 ASCII。修复前为左偏的 [-1,-2,+1,0]。
+    // 宽 8 的 Tab：点左半四格落到起点，点右半四格落到终点。
     let deltas = click_cursor_deltas("\t\tabcdefgh\n", 8);
-    let first_tab = &deltas[0..4];
-    assert!(
-        first_tab[0] <= 0 && first_tab[1] <= 0,
-        "Tab 左半应落到起点（光标不偏右），实际 {first_tab:?}"
-    );
-    assert!(
-        first_tab[2] > 0 && first_tab[3] > 0,
-        "Tab 右半应落到终点（光标偏右），实际 {first_tab:?}"
-    );
+    assert_eq!(deltas, [0, -1, -2, -3, 4, 3, 2, 1]);
 }
 
 fn paste(workbench: &mut Workbench, text: &str) {

@@ -130,7 +130,7 @@ fn tab_walks_through_the_placeholders() {
     press(&mut tab, Command::InsertChar('x'));
     assert!(tab.active_tabstop().is_none());
     press(&mut tab, Command::InsertTab);
-    assert_eq!(tab.buffer.text(), "fn f(arg) { x\t }");
+    assert_eq!(tab.buffer.text(), "fn f(arg) { x    }");
 }
 
 #[test]

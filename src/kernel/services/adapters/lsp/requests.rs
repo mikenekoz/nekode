@@ -417,7 +417,7 @@ fn definition_params(at: TextDocumentPositionParams) -> lsp_types::GotoDefinitio
 
 fn formatting_options(indent: IndentUnit) -> lsp_types::FormattingOptions {
     let (tab_size, insert_spaces) = match indent {
-        IndentUnit::Tabs(_) => (4, false),
+        IndentUnit::Tabs(_) => (8, false),
         IndentUnit::Spaces(width) => (width.into(), true),
     };
     lsp_types::FormattingOptions {

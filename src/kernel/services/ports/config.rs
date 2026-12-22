@@ -112,7 +112,7 @@ impl LspHoverConfig {
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
-            tab_size: 4,
+            tab_size: 8,
             default_viewport_height: 20,
             triple_click_ms: 450,
             click_slop: 2,

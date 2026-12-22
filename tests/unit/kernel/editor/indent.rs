@@ -29,8 +29,10 @@ fn the_indent_is_read_from_the_text() {
 fn typing_follows_the_indent_of_the_file() {
     let cases = [
         // 空文件看语言。
-        ("a.py", "^", "\t", "\t^"),
-        ("a.c", "^", "\t", "\t\t^"),
+        ("a.py", "^", "\t", "    ^"),
+        ("a.rs", "^", "\t", "    ^"),
+        ("a.c", "^", "\t", "\t^"),
+        ("a.cu", "^", "\t", "\t^"),
         ("a.yaml", "a:^", "\n\t", "a:\n  ^"),
         // 回车多缩进一级，Tab 补到下一级的位置。
         (
@@ -41,7 +43,8 @@ fn typing_follows_the_indent_of_the_file() {
         ),
         ("a.rs", "a\n    b\n  ^c", "\t", "a\n    b\n    ^c"),
         ("a.rs", "a\n    b\n中^", "\t", "a\n    b\n中  ^"),
-        ("a.c", "a {\n\tb\n^", "\t", "a {\n\tb\n\t^"),
+        ("a.rs", "a\n\tb\n^", "\t", "a\n\tb\n\t^"),
+        ("a.c", "a {\n\t\tb\n^", "\t", "a {\n\t\tb\n\t\t^"),
         ("a.rs", "a\n    b {^}", "\n", "a\n    b {\n        ^\n    }"),
         // 退格在缩进里一次退一级，在文字中间只删一个。
         ("a.rs", "a\n        ^b", "\u{8}", "a\n^b"),

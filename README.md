@@ -287,7 +287,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
   * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
 * **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, anything in `.gitignore`, `node_modules`, and build caches, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. It stops at the first 5,000 matches (500 per file) and says so. In-file find starts from the selected text, jumps to the first match after the cursor as you type, and supports regex, case sensitivity, and replace (`$1` refers to a capture group in regex mode).
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
-* **Indentation follows the file**: The Tab key, auto-indent on newline, bracket expansion, completion snippets, and formatting use whatever the file already uses: tabs, or 2, 4, or more spaces per level. In files indented with spaces, `Tab` fills up to the next level and `Backspace` goes back one level at a time. A file with no indentation yet uses two tabs for C/C++/CUDA, two spaces for YAML (which does not allow tabs), and one tab for everything else.
+* **Indentation follows the file**: The Tab key, auto-indent on newline, bracket expansion, completion snippets, and formatting use whatever the file already uses: tabs, or 2, 4, or more spaces per level. In files indented with spaces, `Tab` fills up to the next level and `Backspace` goes back one level at a time. A file with no indentation yet uses four spaces for Python and Rust, two spaces for YAML (which does not allow tabs), and one tab for everything else.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.
 * **Key mapping**: Every key can be rebound or unbound per context in `setting.json`.
 * **Copy with location**: `Ctrl + Shift + C` copies `src/main.rs:12-30` followed by those lines, so an AI assistant or a colleague knows exactly which code you mean. With several cursors, each piece carries its own location. Some terminals, mostly on Linux, keep this key for themselves; use the right-click menu there, or press `F1` and choose `Edit: Copy with Location`.
@@ -311,7 +311,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 ```json
 {
   "editor": {
-    "tab_size": 4,
+    "tab_size": 8,
     "show_line_numbers": true,
     "breadcrumbs": true,
     "sticky_header": true,
@@ -325,7 +325,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `tab_size` | `4` | Display width of a tab character (what gets inserted follows the file) |
+| `tab_size` | `8` | Display width of a tab character (what gets inserted follows the file) |
 | `show_line_numbers` | `true` | Show line numbers |
 | `breadcrumbs` | `true` | Show the file path and the function around the cursor below the tabs |
 | `sticky_header` | `true` | Keep the first line of the enclosing function at the top after it scrolls away |

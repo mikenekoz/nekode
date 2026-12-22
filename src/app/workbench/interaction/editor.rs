@@ -24,6 +24,9 @@ use crate::views::{
 };
 use std::time::Instant;
 
+/// 竖着滚一行的力气，横着滚这么多格。
+const COLUMNS_PER_LINE: isize = 4;
+
 impl Workbench {
     pub(in super::super) fn handle_editor_mouse(
         &mut self,
@@ -409,7 +412,7 @@ impl Workbench {
 
     fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
         let lines = self.wheel_step();
-        let columns = lines * self.store.state().editor.config.tab_size.max(1) as isize;
+        let columns = lines * COLUMNS_PER_LINE;
         let sideways = event.modifiers.contains(KeyModifiers::SHIFT);
         let (lines, columns) = match event.kind {
             MouseEventKind::ScrollUp if !sideways => (-lines, 0),

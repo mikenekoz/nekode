@@ -6,7 +6,7 @@ fn editing_whole_lines() {
     type Case<'a> = (&'a str, &'a str, &'a [Command], &'a str);
     let cases: &[Case] = &[
         // 缩进：空行不动，整段还选着。
-        ("a.rs", "~a\n\nb\n^c", &[InsertTab], "~\ta\n\n\tb\n^c"),
+        ("a.c", "~a\n\nb\n^c", &[InsertTab], "~\ta\n\n\tb\n^c"),
         ("a.rs", "~a\n\n  b\n^c", &[InsertTab], "~  a\n\n    b\n^c"),
         ("a.rs", "a\n  b\n    c^", &[Outdent], "a\n  b\n  c^"),
         ("a.rs", "~\ta\n\n\t  b\n^c", &[Outdent], "~a\n\n  b\n^c"),

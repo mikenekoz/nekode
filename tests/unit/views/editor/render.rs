@@ -643,7 +643,7 @@ fn scrolling_sideways_keeps_text_in_its_column() {
     tab.viewport.follow_cursor = false;
     let rows = painted(tab, Theme::default().palette_selected_bg, |_| {});
     let texts: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
-    assert_eq!(texts[0], "   ab");
+    assert_eq!(texts[0], "       ab");
     assert!(texts[1].starts_with(" 文"), "{texts:?}");
     assert_eq!(texts[2], "123456789");
 }

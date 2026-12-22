@@ -13,19 +13,19 @@ fn typing() {
         ("a.py", "^", "(", "(^)"),
         ("a.txt", "^", "(", "(^"),
         // 在空括号里回车，右括号另起一行；中间只有空白也算空的。
-        ("a.rs", "fn main() ^", "{\n", "fn main() {\n\t^\n}"),
-        ("a.rs", "fn main() ^", "{  \n", "fn main() {\n\t^\n}"),
+        ("a.rs", "fn main() ^", "{\n", "fn main() {\n    ^\n}"),
+        ("a.rs", "fn main() ^", "{  \n", "fn main() {\n    ^\n}"),
         ("a.rs", "\tvec![^];", "\n", "\tvec![\n\t\t^\n\t];"),
         ("a.go", "import (^)", "\n", "import (\n\t^\n)"),
         // 缩进单位随语言变。
-        ("a.cpp", "int main() ^", "{\n", "int main() {\n\t\t^\n}"),
-        ("a.rs", "^", "\t", "\t^"),
-        ("a.c", "^", "\t", "\t\t^"),
+        ("a.cpp", "int main() ^", "{\n", "int main() {\n\t^\n}"),
+        ("a.rs", "^", "\t", "    ^"),
+        ("a.go", "^", "\t", "\t^"),
         // 新的一行沿用缩进，冒号之后更深一级。
         ("a.py", "\tx = 1^", "\n", "\tx = 1\n\t^"),
-        ("a.py", "if value:  ^", "\n", "if value:  \n\t^"),
+        ("a.py", "if value:  ^", "\n", "if value:  \n    ^"),
         // 换行符和文件里原有的一致。
-        ("a.rs", "x\r\n{^}", "\n", "x\r\n{\r\n\t^\r\n}"),
+        ("a.rs", "x\r\n{^}", "\n", "x\r\n{\r\n    ^\r\n}"),
         // 注释里不补括号，下一行又恢复。
         ("a.rs", "/// f^", "({\n(", "/// f({\n(^)"),
         // 选中的内容被换掉；能成对的就包起来，还选着它。
@@ -33,14 +33,14 @@ fn typing() {
         ("a.rs", "a ~b^ c", "(", "a (~b^) c"),
         ("a.rs", "a ^b~ c", "\"x", "a \"x^\" c"),
         ("a.txt", "a ~b^ c", "(", "a (^ c"),
-        ("a.rs", "{~x^}", "\n", "{\n\t^\n}"),
+        ("a.rs", "{~x^}", "\n", "{\n    ^\n}"),
         // 组合字符和前一个字符合成一个字素。
         ("a.txt", "e^x", "\u{301}y", "e\u{301}y^x"),
         ("a.txt", "e^", "\u{301}\u{8}", "^"),
         // 每个光标都输入，同一行的也各自挪开。
         ("a.txt", "a^bcd^ef\n^", "X", "aX^bcdX^ef\nX^"),
         ("a.rs", "f^ g^", "()", "f()^ g()^"),
-        ("a.rs", "{^}\n{^}", "\n", "{\n\t^\n}\n{\n\t^\n}"),
+        ("a.rs", "{^}\n{^}", "\n", "{\n    ^\n}\n{\n    ^\n}"),
     ];
     for (path, before, keys, after) in cases {
         let mut tab = open(path, before);

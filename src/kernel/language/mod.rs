@@ -59,7 +59,8 @@ impl LanguageId {
     /// 文件里还没有缩进时用的缩进。
     pub fn default_indent(self) -> IndentUnit {
         match self {
-            Self::C | Self::Cpp | Self::Cuda => IndentUnit::Tabs(2),
+            // PEP 8 和 rustfmt 的写法。
+            Self::Python | Self::Rust => IndentUnit::Spaces(4),
             // YAML 不允许用 Tab 缩进。
             Self::Yaml => IndentUnit::Spaces(2),
             _ => IndentUnit::Tabs(1),
