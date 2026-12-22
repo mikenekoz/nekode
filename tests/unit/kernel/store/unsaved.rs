@@ -146,8 +146,7 @@ fn closing_asks_only_when_there_is_something_to_lose() {
 #[test]
 fn a_file_changed_by_another_program_is_not_overwritten_silently() {
     let mut store = store_with_unsaved(&["a"]);
-    let changed = EditorAction::FileExternallyModified { path: path("a") };
-    let _ = store.dispatch(Action::Editor(changed));
+    changed_by_another_program(&mut store, "a");
 
     assert!(run(&mut store, Command::Save).is_empty());
     let effects = choose(&mut store, "Reload, losing mine");
@@ -156,6 +155,53 @@ fn a_file_changed_by_another_program_is_not_overwritten_silently() {
     run(&mut store, Command::Save);
     let writes = choose(&mut store, "Overwrite");
     assert_eq!(written(&writes), [path("a")]);
+}
+
+fn changed_by_another_program(store: &mut Store, name: &str) {
+    let changed = EditorAction::FileExternallyModified { path: path(name) };
+    let _ = store.dispatch(Action::Editor(changed));
+}
+
+#[test]
+fn every_file_changed_by_another_program_is_asked_about() {
+    let mut store = store_with_unsaved(&["a", "b", "c"]);
+    changed_by_another_program(&mut store, "a");
+    changed_by_another_program(&mut store, "c");
+    assert!(run(&mut store, Command::SaveAndQuit).is_empty());
+
+    assert!(choose(&mut store, "Overwrite").is_empty());
+    let message = &store.state().ui.confirm_dialog.as_ref().unwrap().message;
+    assert!(message.starts_with("\"c\""), "{message}");
+    let writes = choose(&mut store, "Overwrite");
+    assert_eq!(written(&writes), [path("a"), path("b"), path("c")]);
+    finish_writing(&mut store, writes, true);
+    assert!(store.state().ui.should_quit);
+}
+
+#[test]
+fn saving_and_quitting_works_with_nothing_to_save() {
+    let mut store = store_with("a\n");
+    run(&mut store, Command::SaveAndQuit);
+    assert!(store.state().ui.should_quit);
+}
+
+#[test]
+fn quitting_after_a_save_minds_everything_typed_meanwhile() {
+    let mut store = store_with_unsaved(&["a", "b"]);
+    let writes = run(&mut store, Command::Save);
+    finish_writing(&mut store, writes, true);
+    // 只有 a 要存；存的时候又在 b 里打字，还按了一次保存。
+    run(&mut store, Command::Quit);
+    let quitting = choose(&mut store, "Save");
+    assert_eq!(written(&quitting), [path("a")]);
+    run(&mut store, Command::InsertChar('y'));
+    let saving = run(&mut store, Command::Save);
+    run(&mut store, Command::InsertChar('z'));
+    finish_writing(&mut store, quitting, true);
+    assert!(asks(&store) && !store.state().ui.should_quit);
+    finish_writing(&mut store, saving, true);
+    choose(&mut store, "Don't save");
+    assert!(store.state().ui.should_quit);
 }
 
 /// 打开内容是 `content` 的文件。

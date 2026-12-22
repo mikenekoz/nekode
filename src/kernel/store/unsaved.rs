@@ -46,7 +46,7 @@ impl super::Store {
         };
         let save = PendingAction::SaveTabs {
             tab_ids: unsaved,
-            overwrite: false,
+            overwrite: Vec::new(),
             then: Some(Box::new(then.clone())),
         };
         let choices = [
@@ -56,13 +56,19 @@ impl super::Store {
         self.open_confirm_dialog(message, choices)
     }
 
+    pub(super) fn save_tab(&mut self, tab_id: TabId, overwrite: bool) -> DispatchResult {
+        let overwrite = Vec::from_iter(overwrite.then_some(tab_id));
+        self.save_tabs(vec![tab_id], overwrite, None)
+    }
+
+    /// 保存这些标签页，全部写完后接着做 `then`。被别的程序改过的一个个问，只有答应了的才覆盖。
     pub(super) fn save_tabs(
         &mut self,
         tab_ids: Vec<TabId>,
-        overwrite: bool,
+        mut overwrite: Vec<TabId>,
         then: Option<Box<PendingAction>>,
     ) -> DispatchResult {
-        if let Some(conflict) = self.conflict_among(&tab_ids).filter(|_| !overwrite) {
+        if let Some(conflict) = self.conflict_among(&tab_ids, &overwrite) {
             let message = format!("\"{}\" was changed by another program.", conflict.title);
             let reload = PendingAction::ReloadTab(conflict.id);
             let mut choices = Vec::new();
@@ -70,9 +76,10 @@ impl super::Store {
             if then.is_none() {
                 choices.push((KeyCode::Char('r'), "Reload, losing mine", reload));
             }
+            overwrite.push(conflict.id);
             let save = PendingAction::SaveTabs {
                 tab_ids,
-                overwrite: true,
+                overwrite,
                 then,
             };
             choices.insert(0, (KeyCode::Char('o'), "Overwrite", save));
@@ -86,33 +93,52 @@ impl super::Store {
             result.state_changed |= changed;
             result.effects.extend(effects);
         }
-        result.effects.extend(self.write_tabs(tab_ids, then));
+        let writes = self.write_tabs(&tab_ids);
+        match then {
+            // 没有要写的，直接做下一件事。
+            Some(then) if writes.is_empty() => {
+                let next = self.go_on(*then);
+                result.effects.extend(next.effects);
+                result.state_changed |= next.state_changed;
+            }
+            Some(then) => {
+                let writing = writes.iter().filter_map(|write| match write {
+                    Effect::WriteFile { path, .. } => Some(path.clone()),
+                    _ => None,
+                });
+                self.state.ui.after_save = Some(AfterSave {
+                    writing: writing.collect(),
+                    then: *then,
+                });
+            }
+            None => {}
+        }
+        result.effects.extend(writes);
         result
     }
 
     /// 原样存盘，末尾也不补换行。撤回改动时要和原来的内容一字不差。
     pub(super) fn save_as_is(&mut self, tab_id: TabId) -> DispatchResult {
-        let tab_ids = vec![tab_id];
-        match self.conflict_among(&tab_ids) {
-            Some(_) => self.save_tabs(tab_ids, false, None),
-            None => (false, self.write_tabs(tab_ids, None)).into(),
+        match self.conflict_among(&[tab_id], &[]) {
+            Some(_) => self.save_tab(tab_id, false),
+            None => (false, self.write_tabs(&[tab_id])).into(),
         }
     }
 
-    /// 其中有没有哪个被别的程序改过。
-    fn conflict_among(&self, tab_ids: &[TabId]) -> Option<&EditorTabState> {
+    /// 其中有没有哪个被别的程序改过，又没答应覆盖。
+    fn conflict_among(&self, tab_ids: &[TabId], overwrite: &[TabId]) -> Option<&EditorTabState> {
         self.tabs().find(|tab| {
-            tab_ids.contains(&tab.id) && tab.disk_state == DiskState::ConflictExternalModified
+            tab.disk_state == DiskState::ConflictExternalModified
+                && tab_ids.contains(&tab.id)
+                && !overwrite.contains(&tab.id)
         })
     }
 
-    fn write_tabs(&mut self, tab_ids: Vec<TabId>, then: Option<Box<PendingAction>>) -> Vec<Effect> {
-        let mut writing = Vec::new();
+    fn write_tabs(&self, tab_ids: &[TabId]) -> Vec<Effect> {
         let mut effects = Vec::new();
         for (pane, state) in self.state.editor.panes.iter().enumerate() {
             for tab in state.tabs.iter().filter(|tab| tab_ids.contains(&tab.id)) {
                 if let Some(path) = tab.path.clone() {
-                    writing.push(path.clone());
                     effects.push(Effect::WriteFile {
                         pane,
                         path,
@@ -122,11 +148,6 @@ impl super::Store {
                 }
             }
         }
-        self.state.ui.after_save = then.map(|then| AfterSave {
-            writing,
-            tab_ids,
-            then: *then,
-        });
         effects
     }
 
@@ -140,11 +161,16 @@ impl super::Store {
             self.state.ui.after_save = Some(after);
             return DispatchResult::changed(false);
         }
-        // 写盘的时候又改了的，再问一次。
-        self.ask_to_save(
-            self.unsaved_tabs(|id| after.tab_ids.contains(&id)),
-            after.then,
-        )
+        self.go_on(after.then)
+    }
+
+    /// 该写的都写完了，接着做 `then`。写盘的时候又改了的，再问一次。
+    fn go_on(&mut self, then: PendingAction) -> DispatchResult {
+        let unsaved = self.unsaved_tabs(|id| match &then {
+            PendingAction::CloseTabs { tab_ids, .. } => tab_ids.contains(&id),
+            _ => true,
+        });
+        self.ask_to_save(unsaved, then)
     }
 
     pub(super) fn reload_active_tab(&mut self) -> DispatchResult {

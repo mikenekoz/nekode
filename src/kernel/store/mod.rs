@@ -544,7 +544,7 @@ impl Store {
             }
             Command::Save => {
                 let tab = self.state.active_tab().map(|tab| tab.id);
-                self.save_tabs(tab.into_iter().collect(), false, None)
+                self.save_tabs(tab.into_iter().collect(), Vec::new(), None)
             }
             Command::ReloadSettings => Effect::ReloadSettings.into(),
             Command::OpenSettings => Effect::OpenSettings.into(),
@@ -589,7 +589,7 @@ impl Store {
             Command::CloseOverlay => DispatchResult::changed(self.close_overlay()),
             Command::SaveAndQuit => {
                 let quit = Some(Box::new(PendingAction::Quit));
-                self.save_tabs(self.unsaved_tabs(|_| true), false, quit)
+                self.save_tabs(self.unsaved_tabs(|_| true), Vec::new(), quit)
             }
             Command::QuitWithoutSaving => self.quit_without_saving(),
             Command::OpenFile => self.find_file(),

@@ -145,8 +145,8 @@ pub enum PendingAction {
     /// 保存标签页，全部写完后接着做 `then`。
     SaveTabs {
         tab_ids: Vec<TabId>,
-        /// 磁盘上的内容被别的程序改过也照样覆盖。
-        overwrite: bool,
+        /// 其中这些，磁盘上的内容被别的程序改过也照样覆盖。
+        overwrite: Vec<TabId>,
         then: Option<Box<PendingAction>>,
     },
     /// 用磁盘上的内容换掉标签页里的，没保存的修改一并丢掉。
@@ -190,7 +190,6 @@ pub struct ConfirmDialog {
 #[derive(Debug, Clone)]
 pub struct AfterSave {
     pub writing: Vec<PathBuf>,
-    pub tab_ids: Vec<TabId>,
     pub then: PendingAction,
 }
 

@@ -105,7 +105,7 @@ impl super::Store {
                 true if all => self.run_pending(PendingAction::Quit),
                 true => self.quit_without_saving(),
             },
-            Ex::WriteAll => self.save_tabs(self.unsaved_tabs(|_| true), false, None),
+            Ex::WriteAll => self.save_tabs(self.unsaved_tabs(|_| true), Vec::new(), None),
             Ex::Edit { path: None, force } => match (force, active) {
                 (true, Some(tab)) => self.run_pending(PendingAction::ReloadTab(tab)),
                 _ => self.find_file(),
@@ -155,7 +155,7 @@ impl super::Store {
         }
         let (first, end) = self.rows_of(tab, &rows)?;
         Ok(match command {
-            Ex::Write { path: None, force } => self.save_tabs(vec![tab_id], force, None),
+            Ex::Write { path: None, force } => self.save_tab(tab_id, force),
             Ex::Write {
                 path: Some(path),
                 force,
@@ -612,7 +612,7 @@ impl super::Store {
             return DispatchResult::changed(false);
         };
         if tab.path.as_ref() == Some(&path) {
-            return self.save_tabs(vec![tab.id], overwrite, None);
+            return self.save_tab(tab.id, overwrite);
         }
         let rope = tab.buffer.rope().clone();
         Effect::SaveCopy {
