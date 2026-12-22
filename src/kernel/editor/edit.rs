@@ -92,8 +92,20 @@ impl EditorTabState {
         (changed, Vec::new())
     }
 
+    /// 只是越过正文里已经有的右括号或右引号时，也算打了它。
+    fn type_at_cursors(
+        &mut self,
+        tab_size: u8,
+        edit: impl Fn(&Self, Range<usize>) -> CursorEdit,
+    ) -> bool {
+        let version = self.edit_version;
+        let changed = self.edit_at_cursors(tab_size, edit);
+        self.vim.typed_over = changed && self.edit_version == version;
+        changed
+    }
+
     fn insert_char(&mut self, ch: char, config: &EditorConfig) -> bool {
-        self.edit_at_cursors(config.tab_size, |tab, range| {
+        self.type_at_cursors(config.tab_size, |tab, range| {
             let next = tab.buffer.rope().get_char(range.end);
             let is_closing = matches!(ch, ')' | ']' | '}' | '"' | '\'');
             if is_closing && range.is_empty() && next == Some(ch) {
@@ -146,7 +158,7 @@ impl EditorTabState {
     /// 右边紧挨着右括号或右引号时越过它，一次一个；否则输入一级缩进。
     fn insert_tab(&mut self, tab_size: u8) -> bool {
         let unit = self.indent_unit();
-        self.edit_at_cursors(tab_size, |tab, range| {
+        self.type_at_cursors(tab_size, |tab, range| {
             if tab.is_before_closing(range.end) {
                 return CursorEdit::move_to(range.end + 1);
             }

@@ -68,6 +68,8 @@ pub(super) struct TabVim {
     /// 上下移动时按显示的宽度对齐，这是一个 Tab 的宽度；常规模式没有，按字数对齐。
     pub tab_size: Option<u8>,
     pub failed: bool,
+    /// 刚才打的右括号或右引号正文里已经有了，只是越过它。
+    pub typed_over: bool,
     marks: FxHashMap<char, usize>,
     last_visual: Option<LastVisual>,
     /// 上次选中的内容被删掉时，怎样改就是恢复它，恢复之后选中的又是什么。
@@ -161,6 +163,7 @@ impl EditorState {
         for tab in self.panes.iter_mut().filter_map(|p| p.active_tab_mut()) {
             tab.vim.on_char = on_char;
             tab.vim.failed = false;
+            tab.vim.typed_over = false;
             let cursor = tab.cursors().swap_remove(0);
             if on_char && cursor.selected().is_some() {
                 let visual = tab.as_visual(&cursor);
@@ -507,6 +510,16 @@ impl EditorState {
             let one_edit = tab.edit_version == session.version + 1;
             let at = tab.buffer.pos_to_char(caret);
             session.follow(one_edit.then_some(&tab.last_changes), at);
+        } else if tab.vim.typed_over {
+            let from = tab.buffer.pos_to_char(session.caret);
+            let to = tab.buffer.pos_to_char(caret);
+            let typed = session.typed.take();
+            session.typed = Some(match typed {
+                Some(typed) if typed.contains(&from) || typed.end == from => {
+                    typed.start..typed.end.max(to)
+                }
+                _ => from..to,
+            });
         } else if caret != session.caret {
             // 挪到别处接着打的字，算另一次改动。
             session.typed = None;

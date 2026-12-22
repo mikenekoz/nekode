@@ -322,6 +322,17 @@ fn overlapping_edits_lose_no_text() {
 }
 
 #[test]
+fn typing_over_a_closing_bracket_is_part_of_the_same_insertion() {
+    let mut vim = Vim::open("a.rs", "a\nb\n", (0, 0));
+    vim.press("Afoo();<Esc>");
+    assert_eq!(vim.shown(), "afoo()|;\nb\n");
+    vim.press("j.");
+    assert_eq!(vim.shown(), "afoo();\nbfoo()|;\n");
+    vim.press("uu");
+    assert_eq!(vim.tab().buffer.text(), "a\nb\n");
+}
+
+#[test]
 fn yanked_text_is_shared_with_other_programs() {
     let mut vim = Vim::open("a.txt", "one two\n", (0, 0));
     vim.press("yw");
