@@ -411,6 +411,16 @@ impl Workbench {
             AppMessage::FileReloaded { request, content } => {
                 self.dispatch_editor(EditorAction::FileReloaded { content, request });
             }
+            AppMessage::ReloadFailed { request, error } => {
+                let is_missing = error.kind() == std::io::ErrorKind::NotFound;
+                if !is_missing {
+                    self.notify_failure("reload", &request.path, &error.to_string());
+                }
+                self.dispatch_editor(EditorAction::ReloadFailed {
+                    request,
+                    is_missing,
+                });
+            }
             AppMessage::SyntaxParsed { tab_id, parsed } => {
                 self.dispatch_editor(EditorAction::SyntaxParsed { tab_id, parsed });
             }

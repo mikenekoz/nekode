@@ -120,6 +120,10 @@ impl EditorState {
             EditorAction::FileReloaded { content, request } => self.file_reloaded(request, content),
             EditorAction::SyntaxParsed { tab_id, parsed } => self.syntax_parsed(tab_id, parsed),
             EditorAction::FileExternallyModified { path } => self.file_externally_modified(path),
+            EditorAction::ReloadFailed {
+                request,
+                is_missing,
+            } => self.reload_failed(request, is_missing),
             EditorAction::FileExternallyDeleted { path } => self.file_externally_deleted(path),
         };
 
@@ -622,6 +626,20 @@ impl EditorState {
         }
         tab.reload_from_content(&content, &config);
         self.open_paths_version = self.open_paths_version.saturating_add(1);
+        (true, Vec::new())
+    }
+
+    /// 磁盘上的已经不是手里这份了，存盘之前要问。
+    fn reload_failed(&mut self, request: ReloadRequest, is_missing: bool) -> (bool, Vec<Effect>) {
+        let tabs = self.panes.iter_mut().flat_map(|pane| &mut pane.tabs);
+        let mut tabs = tabs.filter(|tab| tab.path.as_ref() == Some(&request.path));
+        let Some(tab) = tabs.find(|tab| tab.is_latest_reload(&request)) else {
+            return (false, Vec::new());
+        };
+        tab.disk_state = match is_missing {
+            true => DiskState::MissingOnDisk,
+            false => DiskState::ConflictExternalModified,
+        };
         (true, Vec::new())
     }
 

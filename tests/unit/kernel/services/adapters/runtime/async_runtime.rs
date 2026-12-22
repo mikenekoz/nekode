@@ -17,3 +17,20 @@ fn the_last_save_wins_even_when_quitting_right_after() {
         .filter(|message| matches!(message, AppMessage::FileSaved { success, .. } if *success));
     assert_eq!(saved.count(), 2);
 }
+
+#[test]
+fn a_file_that_cannot_be_read_again_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, [0xff, 0xfe]).unwrap();
+    let (tx, rx) = channel();
+    let runtime = AsyncRuntime::new(tx, None).unwrap();
+    runtime.reload_file(ReloadRequest {
+        pane: 0,
+        path,
+        cause: crate::kernel::editor::ReloadCause::ExternalSync,
+        request_id: 1,
+    });
+    let message = rx.recv_timeout(std::time::Duration::from_secs(10));
+    assert!(matches!(message, Ok(AppMessage::ReloadFailed { .. })));
+}

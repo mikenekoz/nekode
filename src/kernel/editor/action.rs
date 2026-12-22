@@ -175,6 +175,11 @@ pub enum EditorAction {
     FileExternallyModified {
         path: PathBuf,
     },
+    /// 别的程序改了文件，却读不出来。
+    ReloadFailed {
+        request: ReloadRequest,
+        is_missing: bool,
+    },
     FileExternallyDeleted {
         path: PathBuf,
     },

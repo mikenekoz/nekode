@@ -120,6 +120,34 @@ fn test_reload_cause_manual_overwrites_dirty_but_external_sync_does_not() {
 }
 
 #[test]
+fn a_file_that_cannot_be_reloaded_is_marked() {
+    let path = PathBuf::from("test.txt");
+    for (is_missing, expected) in [
+        (true, DiskState::MissingOnDisk),
+        (false, DiskState::ConflictExternalModified),
+    ] {
+        let mut editor = EditorState::new(EditorConfig::default());
+        let _ = editor.dispatch_action(EditorAction::OpenFile {
+            pane: 0,
+            path: path.clone(),
+            content: "base".to_string(),
+        });
+        let modified = EditorAction::FileExternallyModified { path: path.clone() };
+        let (_, effects) = editor.dispatch_action(modified);
+        let [Effect::ReloadFile(request)] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        editor.dispatch_action(EditorAction::ReloadFailed {
+            request: request.clone(),
+            is_missing,
+        });
+        let tab = editor.pane(0).and_then(|pane| pane.active_tab()).unwrap();
+        assert_eq!(tab.disk_state, expected);
+        assert_eq!(tab.buffer.text(), "base");
+    }
+}
+
+#[test]
 fn only_a_newer_reload_is_applied() {
     let mut editor = EditorState::new(EditorConfig::default());
     let path = PathBuf::from("test.txt");

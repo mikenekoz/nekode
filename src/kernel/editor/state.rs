@@ -274,9 +274,13 @@ impl EditorTabState {
         })
     }
 
+    pub fn is_latest_reload(&self, request: &ReloadRequest) -> bool {
+        request.request_id >= self.last_reload_request_id
+    }
+
     /// 读到的内容能不能换上去。读文件的这会儿又打了字就不能换，但要记着磁盘上的已经不一样了。
     pub fn accept_reload(&mut self, request: &ReloadRequest) -> bool {
-        if request.request_id < self.last_reload_request_id {
+        if !self.is_latest_reload(request) {
             return false;
         }
         if request.request_id == self.last_applied_reload_request_id {

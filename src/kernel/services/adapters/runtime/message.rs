@@ -78,6 +78,10 @@ pub enum AppMessage {
         request: ReloadRequest,
         content: String,
     },
+    ReloadFailed {
+        request: ReloadRequest,
+        error: io::Error,
+    },
     SyntaxParsed {
         tab_id: TabId,
         parsed: ParsedSyntax,

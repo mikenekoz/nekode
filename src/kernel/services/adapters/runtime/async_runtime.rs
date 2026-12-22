@@ -189,9 +189,10 @@ impl AsyncRuntime {
 
     pub fn reload_file(&self, request: ReloadRequest) {
         self.spawn(move |outbox| {
-            if let Ok(content) = std::fs::read_to_string(&request.path) {
-                outbox.send(AppMessage::FileReloaded { request, content });
-            }
+            outbox.send(match std::fs::read_to_string(&request.path) {
+                Ok(content) => AppMessage::FileReloaded { request, content },
+                Err(error) => AppMessage::ReloadFailed { request, error },
+            });
         });
     }
 
