@@ -1,11 +1,12 @@
 use crate::kernel::panel::list_selection::{ListPanel, ListSelectionState};
-use crate::kernel::services::ports::{FileMatches, GlobalSearchMessage, Match};
+use crate::kernel::services::ports::{FileMatches, FoundLine, GlobalSearchMessage};
+use crate::models::{Matcher, SearchQuery};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct SearchFileResult {
     pub path: PathBuf,
-    pub matches: Vec<Match>,
+    pub matches: Vec<FoundLine>,
     pub expanded: bool,
 }
 
@@ -24,11 +25,9 @@ pub enum SearchResultItem {
 pub struct SearchState {
     pub query: String,
     pub searching: bool,
-    pub active_search_id: Option<u64>,
     pub files_searched: usize,
-    pub files_with_matches: usize,
-    pub total_matches: usize,
-    pub file_count: usize,
+    /// 匹配太多，后面的没有列出来。
+    pub is_truncated: bool,
     pub files: Vec<SearchFileResult>,
     /// 展开后的结果行：文件标题，以及它下面的各处匹配。
     pub list: ListSelectionState<SearchResultItem>,
@@ -36,97 +35,56 @@ pub struct SearchState {
 }
 
 impl SearchState {
-    /// 清空上次的结果。没有输入时返回 `false`，不用搜索。
-    pub fn begin_search(&mut self) -> bool {
-        self.searching = !self.query.is_empty();
-        self.active_search_id = None;
+    /// 清空上次的结果。没有输入或者搜索词不合法时返回 `None`，不用搜索。
+    pub fn begin_search(&mut self) -> Option<Matcher> {
+        self.searching = false;
         self.files_searched = 0;
-        self.files_with_matches = 0;
-        self.total_matches = 0;
-        self.file_count = 0;
+        self.is_truncated = false;
         self.files.clear();
         self.list.clear();
         self.last_error = None;
-        self.searching
-    }
-
-    pub fn set_active_search_id(&mut self, search_id: u64) -> bool {
-        if self.active_search_id == Some(search_id) {
-            return false;
+        if self.query.is_empty() {
+            return None;
         }
-        self.active_search_id = Some(search_id);
-        true
-    }
-
-    pub fn apply_message(&mut self, msg: GlobalSearchMessage) -> bool {
-        let search_id = match &msg {
-            GlobalSearchMessage::FileMatches { search_id, .. }
-            | GlobalSearchMessage::Progress { search_id, .. }
-            | GlobalSearchMessage::Complete { search_id, .. }
-            | GlobalSearchMessage::Cancelled { search_id }
-            | GlobalSearchMessage::Error { search_id, .. } => *search_id,
+        // 界面上没有这两个开关：固定按字面量搜索，不分大小写。
+        let query = SearchQuery {
+            pattern: self.query.clone(),
+            case_sensitive: false,
+            is_regex: false,
         };
+        let matcher = query.compile();
+        self.searching = matcher.is_ok();
+        matcher.map_err(|error| self.last_error = Some(error)).ok()
+    }
 
-        if self.active_search_id != Some(search_id) {
-            return false;
-        }
+    pub fn total_matches(&self) -> usize {
+        self.files.iter().map(|file| file.matches.len()).sum()
+    }
 
-        match msg {
-            GlobalSearchMessage::FileMatches {
-                file_matches: FileMatches { path, matches },
-                ..
-            } => {
-                self.total_matches += matches.len();
-                self.file_count += 1;
-
-                let file_index = self.files.len();
-                let match_count = matches.len();
-                self.files.push(SearchFileResult {
-                    path,
-                    matches,
-                    expanded: true,
-                });
-                self.list.edit_items(|rows| {
-                    rows.push(SearchResultItem::FileHeader { file_index });
-                    rows.extend(match_rows(file_index, match_count));
-                });
-                true
-            }
-            GlobalSearchMessage::Progress {
+    pub fn apply_message(&mut self, message: GlobalSearchMessage) {
+        match message {
+            GlobalSearchMessage::Found {
+                files,
                 files_searched,
-                files_with_matches,
-                ..
             } => {
-                let changed = self.files_searched != files_searched
-                    || self.files_with_matches != files_with_matches;
                 self.files_searched = files_searched;
-                self.files_with_matches = files_with_matches;
-                changed
+                for FileMatches { path, matches } in files {
+                    let file_index = self.files.len();
+                    let match_count = matches.len();
+                    self.files.push(SearchFileResult {
+                        path,
+                        matches,
+                        expanded: true,
+                    });
+                    self.list.edit_items(|rows| {
+                        rows.push(SearchResultItem::FileHeader { file_index });
+                        rows.extend(match_rows(file_index, match_count));
+                    });
+                }
             }
-            GlobalSearchMessage::Complete {
-                total_files,
-                total_matches,
-                ..
-            } => {
-                let changed = self.searching
-                    || self.files_searched != total_files
-                    || self.total_matches != total_matches;
+            GlobalSearchMessage::Finished { is_truncated } => {
                 self.searching = false;
-                self.files_searched = total_files;
-                self.total_matches = total_matches;
-                changed
-            }
-            GlobalSearchMessage::Cancelled { .. } => {
-                let changed = self.searching;
-                self.searching = false;
-                changed
-            }
-            GlobalSearchMessage::Error { message, .. } => {
-                let changed =
-                    self.searching || self.last_error.as_deref() != Some(message.as_str());
-                self.searching = false;
-                self.last_error = Some(message);
-                changed
+                self.is_truncated = is_truncated;
             }
         }
     }

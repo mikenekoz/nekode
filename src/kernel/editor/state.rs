@@ -1,6 +1,7 @@
-use crate::kernel::services::ports::{EditorConfig, LspFoldingRange, Match};
+use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
 use crate::models::{
-    EditHistory, EditOp, Granularity, OpId, OpKind, SecondaryCursor, Selection, TextBuffer,
+    EditHistory, EditOp, Granularity, Match, OpId, OpKind, SearchQuery, SecondaryCursor, Selection,
+    TextBuffer,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
@@ -9,6 +10,7 @@ use std::time::Instant;
 use unicode_xid::UnicodeXID;
 
 use super::diagnostics::TabDiagnostics;
+use super::search::SearchedText;
 use super::syntax::{highlight_lines, ParseJob, ParsedSyntax, SyntaxDocument};
 use super::{viewport, HighlightSpan, LanguageId};
 
@@ -57,16 +59,13 @@ pub struct SearchBarState {
     pub visible: bool,
     pub mode: SearchBarMode,
     pub focused_field: SearchBarField,
-    pub search_text: String,
+    pub query: SearchQuery,
     pub replace_text: String,
     pub cursor_pos: usize,
-    pub case_sensitive: bool,
-    pub use_regex: bool,
     pub matches: Vec<Match>,
     pub current_match_index: Option<usize>,
-    pub searching: bool,
-    pub active_search_id: Option<u64>,
     pub last_error: Option<String>,
+    pub(super) searched: Option<SearchedText>,
 }
 
 impl Default for SearchBarState {
@@ -75,16 +74,13 @@ impl Default for SearchBarState {
             visible: false,
             mode: SearchBarMode::Search,
             focused_field: SearchBarField::Search,
-            search_text: String::new(),
+            query: SearchQuery::default(),
             replace_text: String::new(),
             cursor_pos: 0,
-            case_sensitive: false,
-            use_regex: false,
             matches: Vec::new(),
             current_match_index: None,
-            searching: false,
-            active_search_id: None,
             last_error: None,
+            searched: None,
         }
     }
 }

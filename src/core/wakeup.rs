@@ -6,12 +6,13 @@
 
 use std::io;
 use std::os::unix::io::RawFd;
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 /// Write end of the wakeup pipe. Cloneable — hand out copies to any thread
 /// that needs to wake the main loop. The underlying fd is reference-counted
 /// and only closed when the last clone is dropped.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct WakeupSender {
     fd: Arc<OwnedFd>,
 }
@@ -23,6 +24,7 @@ pub struct WakeupReceiver {
 }
 
 /// RAII wrapper for a raw fd that closes on drop.
+#[derive(Debug)]
 struct OwnedFd(RawFd);
 
 impl Drop for OwnedFd {
@@ -34,49 +36,63 @@ impl Drop for OwnedFd {
     }
 }
 
-// SAFETY: The raw fd is just an integer handle; sending across threads is safe.
-unsafe impl Send for OwnedFd {}
-unsafe impl Sync for OwnedFd {}
+/// 往主循环送东西的通道，送到就叫醒它。
+#[derive(Debug)]
+pub struct WakingSender<T> {
+    sender: Sender<T>,
+    wakeup: Option<WakeupSender>,
+}
+
+impl<T> WakingSender<T> {
+    pub fn new(sender: Sender<T>, wakeup: Option<WakeupSender>) -> Self {
+        Self { sender, wakeup }
+    }
+
+    /// 对方已经不要了就什么也不做。
+    pub fn send(&self, item: T) {
+        if self.sender.send(item).is_ok() {
+            if let Some(wakeup) = &self.wakeup {
+                wakeup.wake();
+            }
+        }
+    }
+
+    pub fn wakeup(&self) -> Option<WakeupSender> {
+        self.wakeup.clone()
+    }
+}
+
+impl<T> Clone for WakingSender<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.sender.clone(), self.wakeup.clone())
+    }
+}
 
 /// Create a wakeup pipe pair.
 ///
-/// The read end is set to non-blocking so `drain()` never blocks.
+/// Both ends are non-blocking: `drain()` never waits for more, and `wake()`
+/// never waits for room.
 pub fn wakeup_pipe() -> io::Result<(WakeupSender, WakeupReceiver)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: fds is a valid 2-element array.
-    let ret = unsafe { libc::pipe(fds.as_mut_ptr()) };
-    if ret != 0 {
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let read_fd = fds[0];
-    let write_fd = fds[1];
-
-    // Set read end to non-blocking.
-    // SAFETY: read_fd is a valid fd just created by pipe().
-    unsafe {
-        let flags = libc::fcntl(read_fd, libc::F_GETFL);
-        if flags == -1 {
-            let err = io::Error::last_os_error();
-            libc::close(read_fd);
-            libc::close(write_fd);
-            return Err(err);
-        }
-        if libc::fcntl(read_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
-            let err = io::Error::last_os_error();
-            libc::close(read_fd);
-            libc::close(write_fd);
-            return Err(err);
+    let [read_end, write_end] = fds.map(OwnedFd);
+    for fd in [&read_end, &write_end] {
+        // SAFETY: fd is a valid fd just created by pipe().
+        let result = unsafe {
+            let flags = libc::fcntl(fd.0, libc::F_GETFL);
+            libc::fcntl(fd.0, libc::F_SETFL, flags | libc::O_NONBLOCK)
+        };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
         }
     }
-
-    Ok((
-        WakeupSender {
-            fd: Arc::new(OwnedFd(write_fd)),
-        },
-        WakeupReceiver {
-            fd: OwnedFd(read_fd),
-        },
-    ))
+    let sender = WakeupSender {
+        fd: Arc::new(write_end),
+    };
+    Ok((sender, WakeupReceiver { fd: read_end }))
 }
 
 impl WakeupSender {

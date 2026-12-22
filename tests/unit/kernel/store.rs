@@ -318,10 +318,6 @@ fn escape_closes_editor_search_bar() {
 
     let result = store.dispatch(Action::RunCommand(Command::Escape));
 
-    assert!(matches!(
-        result.effects.as_slice(),
-        [Effect::CancelEditorSearch]
-    ));
     assert!(result.state_changed);
     assert!(!store.state.editor.pane(0).unwrap().search_bar.visible);
 }
@@ -1605,61 +1601,6 @@ fn completion_does_not_close_on_viewport_resize() {
         pane: 0,
         width: 80,
         height: 20,
-    }));
-
-    assert!(store.state.ui.completion.visible);
-    assert!(store.state.ui.completion.visible_len() > 0);
-}
-
-#[test]
-fn completion_does_not_close_on_editor_search_messages() {
-    let mut store = new_store();
-    store.state.ui.focus = FocusTarget::Editor;
-    let path = store.state.workspace_root.join("main.rs");
-    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
-        pane: 0,
-        path: path.clone(),
-        content: "fn main() { pri }\n".to_string(),
-    }));
-    let _ = store.dispatch(Action::RunCommand(Command::CursorLineEnd));
-    let _ = store.dispatch(Action::RunCommand(Command::LspCompletion));
-
-    let items = vec![LspCompletionItem {
-        id: 1,
-        label: "println!".to_string(),
-        detail: None,
-        kind: None,
-        documentation: None,
-        insert_text: "println!".to_string(),
-        insert_text_format: crate::kernel::services::ports::LspInsertTextFormat::PlainText,
-        insert_range: None,
-        replace_range: None,
-        sort_text: None,
-        filter_text: None,
-        additional_text_edits: Vec::new(),
-        command: None,
-        data: None,
-    }];
-
-    let _ = store.dispatch(Action::LspCompletion {
-        items,
-        is_incomplete: false,
-    });
-
-    assert!(store.state.ui.completion.visible);
-    assert!(store.state.ui.completion.visible_len() > 0);
-
-    let search_id = 7u64;
-    let _ = store.dispatch(Action::Editor(EditorAction::SearchStarted {
-        pane: 0,
-        search_id,
-    }));
-    let _ = store.dispatch(Action::Editor(EditorAction::SearchMessage {
-        pane: 0,
-        message: crate::kernel::services::ports::SearchMessage::Complete {
-            search_id,
-            total: 0,
-        },
     }));
 
     assert!(store.state.ui.completion.visible);

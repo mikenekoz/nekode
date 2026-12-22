@@ -87,9 +87,6 @@ pub enum Action {
     FilesListed(Vec<String>),
     /// 跳到当前文件的某一行，从 0 数起。
     JumpToLine(usize),
-    SearchStarted {
-        search_id: u64,
-    },
     SearchMessage(GlobalSearchMessage),
     LspDiagnostics {
         path: PathBuf,

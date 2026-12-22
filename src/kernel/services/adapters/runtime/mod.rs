@@ -3,7 +3,9 @@
 mod async_runtime;
 mod fs_ops;
 mod message;
+mod task;
 
 pub use async_runtime::AsyncRuntime;
 pub use fs_ops::is_same_entry;
 pub use message::{AppMessage, FileOp};
+pub use task::{Reporter, Task};

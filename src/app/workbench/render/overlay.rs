@@ -301,17 +301,19 @@ impl Workbench {
         self.paint_query(painter, area, &search.query, "Type to search in all files");
 
         let summary = if search.searching {
-            format!(
-                "Searching… {} files ({} with matches)",
-                search.files_searched, search.files_with_matches
-            )
+            format!("Searching… {} files", search.files_searched)
         } else if let Some(err) = &search.last_error {
-            format!("Error: {err}")
-        } else if search.total_matches > 0 {
-            format!(
-                "{} results in {} files",
-                search.total_matches, search.file_count
-            )
+            err.clone()
+        } else if !search.files.is_empty() {
+            let count = |n: usize, one: &str, many: &str| {
+                format!("{n} {}", if n == 1 { one } else { many })
+            };
+            let results = count(search.total_matches(), "result", "results");
+            let files = count(search.files.len(), "file", "files");
+            match search.is_truncated {
+                true => format!("First {results} in {files}, type more to narrow"),
+                false => format!("{results} in {files}"),
+            }
         } else if !search.query.is_empty() {
             "No results".to_string()
         } else {
@@ -513,23 +515,16 @@ impl Workbench {
                 match_index,
             } => {
                 let file = search.files.get(file_index)?;
-                let mat = file.matches.get(match_index)?;
-                let row = Row::default().text(format!("  {:>4}  ", mat.line + 1), muted);
+                let found = file.matches.get(match_index)?;
+                let (start, end) = (found.highlight.start, found.highlight.end);
                 let base = UiStyle::default().fg(theme.palette_fg);
+                let hit = base.bg(theme.search_match_bg).add_mod(Mod::BOLD);
                 Some(
-                    match self
-                        .preview
-                        .match_text(search.active_search_id, &file.path, mat)
-                    {
-                        Some(found) => row
-                            .text(&found.text[..found.start], base)
-                            .text(
-                                &found.text[found.start..found.end],
-                                base.bg(theme.search_match_bg).add_mod(Mod::BOLD),
-                            )
-                            .text(&found.text[found.end..], base),
-                        None => row.text(format!("col {}", mat.col + 1), muted),
-                    },
+                    Row::default()
+                        .text(format!("  {:>4}  ", found.at.line + 1), muted)
+                        .text(&found.text[..start], base)
+                        .text(&found.text[start..end], hit)
+                        .text(&found.text[end..], base),
                 )
             }
         }
@@ -555,11 +550,11 @@ impl Workbench {
                     } => (file_index, match_index),
                 };
                 let file = state.search.files.get(file_index)?;
-                let mat = file.matches.get(match_index)?;
+                let found = file.matches.get(match_index)?.at;
                 Some(PreviewTarget {
                     path: file.path.clone(),
-                    line: Some(mat.line),
-                    columns: Some((mat.col, mat.col + mat.end.saturating_sub(mat.start))),
+                    line: Some(found.line),
+                    columns: Some((found.col, found.col + found.end - found.start)),
                 })
             }
             OverlayKind::Files => {

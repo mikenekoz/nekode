@@ -1,4 +1,3 @@
-use crate::kernel::services::ports::SearchMessage;
 use crate::models::{Granularity, OpId};
 use std::path::PathBuf;
 
@@ -70,53 +69,10 @@ pub enum EditorAction {
         pane: usize,
         delta_columns: isize,
     },
-    SearchBarAppend {
+    /// 在搜索栏里输入或粘贴。
+    SearchBarInput {
         pane: usize,
-        ch: char,
-    },
-    SearchBarBackspace {
-        pane: usize,
-    },
-    SearchBarDeleteForward {
-        pane: usize,
-    },
-    SearchBarCursorLeft {
-        pane: usize,
-    },
-    SearchBarCursorRight {
-        pane: usize,
-    },
-    SearchBarCursorHome {
-        pane: usize,
-    },
-    SearchBarCursorEnd {
-        pane: usize,
-    },
-    SearchBarSwitchField {
-        pane: usize,
-    },
-    SearchBarToggleCaseSensitive {
-        pane: usize,
-    },
-    SearchBarToggleRegex {
-        pane: usize,
-    },
-    SearchBarToggleReplaceMode {
-        pane: usize,
-    },
-    ReplaceCurrent {
-        pane: usize,
-    },
-    ReplaceAll {
-        pane: usize,
-    },
-    SearchStarted {
-        pane: usize,
-        search_id: u64,
-    },
-    SearchMessage {
-        pane: usize,
-        message: SearchMessage,
+        text: String,
     },
     Saved {
         pane: usize,

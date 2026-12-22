@@ -149,13 +149,11 @@ fn search_bar_hit_test_detects_prev_next_and_close_buttons() {
     let config = EditorConfig::default();
     let mut pane = pane_with_tabs(&config, &[("a", false)]);
     pane.search_bar.show(SearchBarMode::Search);
-    pane.search_bar.search_text = "hello".to_string();
-    pane.search_bar.cursor_pos = pane.search_bar.search_text.len();
+    pane.search_bar.query.pattern = "hello".to_string();
+    pane.search_bar.cursor_pos = pane.search_bar.query.pattern.len();
     pane.search_bar.current_match_index = Some(0);
-    pane.search_bar.matches = vec![
-        crate::kernel::services::ports::Match::new(0, 5, 0, 0),
-        crate::kernel::services::ports::Match::new(12, 17, 0, 12),
-    ];
+    let matcher = pane.search_bar.query.compile().unwrap();
+    pane.search_bar.matches = matcher.find("hello world hello").collect();
 
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 80, 12), &pane, &config);
     let (nav_x, nav_y) = nav_buttons_origin(&pane, &layout, &config);

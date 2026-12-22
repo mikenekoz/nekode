@@ -1,297 +1,109 @@
-//! 全局搜索服务
-//!
-//! - Literal 模式：流式搜索，8KB 栈 buffer
-//! - Regex 模式：逐行流式搜索
-//! - 使用 ignore crate 的并行遍历，自动利用多核
+//! 在工作区的所有文件里搜索。
 
-use super::searcher::{SearchConfig, StreamSearcher};
-use super::task::SearchTask;
-use super::walk::walk_workspace;
-use crate::core::Service;
-use crate::kernel::services::ports::search::{FileMatches, GlobalSearchMessage, Match};
-use ignore::WalkState;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
+use super::walk::list_files;
+use crate::kernel::services::adapters::runtime::Reporter;
+use crate::kernel::services::ports::{FileMatches, FoundLine, GlobalSearchMessage};
+use crate::models::{Match, Matcher};
+use std::path::Path;
+use std::thread;
 
-pub struct GlobalSearchService {
-    runtime: tokio::runtime::Handle,
-}
+/// 找到这么多处就停：再多也看不过来，只会拖慢界面。
+const MAX_MATCHES: usize = 5_000;
+/// 每个文件最多列这么多处，不让一个大文件占满整个列表。
+const MAX_FILE_MATCHES: usize = 500;
+/// 比这更大的多半是数据或日志，不读。
+const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// 每搜完这么多文件送一次结果。
+const BATCH_FILES: usize = 256;
+/// 匹配之前最多留多少字节，以及一行总共留多少。列表很窄，留多了就看不到匹配本身。
+const LEAD_BYTES: usize = 24;
+const LINE_BYTES: usize = 256;
 
-impl GlobalSearchService {
-    pub fn new(runtime: tokio::runtime::Handle) -> Self {
-        Self { runtime }
-    }
-
-    pub fn search_in_dir(
-        &self,
-        root: PathBuf,
-        pattern: String,
-        case_sensitive: bool,
-        is_regex: bool,
-        tx: SyncSender<GlobalSearchMessage>,
-    ) -> SearchTask {
-        let task = SearchTask::new();
-        let search_id = task.id();
-        let cancelled = task.cancelled_flag();
-
-        self.runtime.spawn(async move {
-            if pattern.is_empty() {
-                let _ = tx.send(GlobalSearchMessage::Complete {
-                    search_id,
-                    total_files: 0,
-                    total_matches: 0,
-                });
-                return;
-            }
-
-            // 编译搜索配置（只编译一次）
-            let config = if is_regex {
-                match SearchConfig::regex(&pattern, case_sensitive) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = tx.send(GlobalSearchMessage::Error {
-                            search_id,
-                            message: format!("Invalid regex: {}", e),
-                        });
-                        return;
-                    }
-                }
-            } else {
-                SearchConfig::literal(&pattern, case_sensitive)
-            };
-
-            let cancelled_for_blocking = cancelled.clone();
-            let tx_for_blocking = tx.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                search_dir_parallel(
-                    &root,
-                    &config,
-                    search_id,
-                    &cancelled_for_blocking,
-                    &tx_for_blocking,
-                )
-            })
-            .await;
-
-            if let Err(e) = result {
-                if cancelled.load(Ordering::Relaxed) {
-                    let _ = tx.send(GlobalSearchMessage::Cancelled { search_id });
-                } else {
-                    let _ = tx.send(GlobalSearchMessage::Error {
-                        search_id,
-                        message: format!("Global search task failed: {}", e),
-                    });
-                }
-            }
+pub fn search_workspace(root: &Path, matcher: &Matcher, report: &Reporter<GlobalSearchMessage>) {
+    let mut remaining = MAX_MATCHES;
+    let mut is_truncated = false;
+    let mut files_searched = 0;
+    for batch in list_files(root).chunks(BATCH_FILES) {
+        if report.is_cancelled() {
+            return;
+        }
+        let results = parallel_map(batch, |file| search_file(&root.join(file), matcher));
+        let mut files: Vec<FileMatches> = results.into_iter().flatten().collect();
+        files.retain_mut(|file| {
+            let limit = remaining.min(MAX_FILE_MATCHES);
+            is_truncated |= file.matches.len() > limit;
+            file.matches.truncate(limit);
+            remaining -= file.matches.len();
+            !file.matches.is_empty()
         });
-
-        task
-    }
-}
-
-impl Service for GlobalSearchService {
-    fn name(&self) -> &'static str {
-        "GlobalSearchService"
-    }
-}
-
-fn is_likely_binary(content: &[u8]) -> bool {
-    content.iter().take(8192).any(|&b| b == 0)
-}
-
-/// 并行搜索目录
-fn search_dir_parallel(
-    root: &Path,
-    config: &SearchConfig,
-    search_id: u64,
-    cancelled: &AtomicBool,
-    tx: &SyncSender<GlobalSearchMessage>,
-) {
-    let files_searched = Arc::new(AtomicUsize::new(0));
-    let files_with_matches = Arc::new(AtomicUsize::new(0));
-    let total_matches = Arc::new(AtomicUsize::new(0));
-
-    let walker = walk_workspace(root).build_parallel();
-
-    walker.run(|| {
-        // 每个线程的局部状态
-        let config = config.clone();
-        let tx = tx.clone();
-        let files_searched = files_searched.clone();
-        let files_with_matches = files_with_matches.clone();
-        let total_matches = total_matches.clone();
-
-        Box::new(move |entry| {
-            // 检查取消
-            if cancelled.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => return WalkState::Continue,
-            };
-
-            let path = entry.path();
-            if !path.is_file() {
-                return WalkState::Continue;
-            }
-
-            let matches = match search_file(path, &config, cancelled) {
-                Ok(m) => m,
-                Err(_) => return WalkState::Continue,
-            };
-
-            if cancelled.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-
-            let searched = files_searched.fetch_add(1, Ordering::Relaxed) + 1;
-
-            if !matches.is_empty() {
-                files_with_matches.fetch_add(1, Ordering::Relaxed);
-                total_matches.fetch_add(matches.len(), Ordering::Relaxed);
-
-                let _ = tx.send(GlobalSearchMessage::FileMatches {
-                    search_id,
-                    file_matches: FileMatches {
-                        path: path.to_path_buf(),
-                        matches,
-                    },
-                });
-            }
-
-            // 每 100 个文件发送进度
-            if searched.is_multiple_of(100) {
-                let _ = tx.send(GlobalSearchMessage::Progress {
-                    search_id,
-                    files_searched: searched,
-                    files_with_matches: files_with_matches.load(Ordering::Relaxed),
-                });
-            }
-
-            WalkState::Continue
-        })
-    });
-
-    // 发送完成或取消消息
-    if cancelled.load(Ordering::Relaxed) {
-        let _ = tx.send(GlobalSearchMessage::Cancelled { search_id });
-    } else {
-        let _ = tx.send(GlobalSearchMessage::Complete {
-            search_id,
-            total_files: files_searched.load(Ordering::Relaxed),
-            total_matches: total_matches.load(Ordering::Relaxed),
+        files_searched += batch.len();
+        report.send(GlobalSearchMessage::Found {
+            files,
+            files_searched,
         });
-    }
-}
-
-fn search_file(
-    path: &Path,
-    config: &SearchConfig,
-    cancelled: &AtomicBool,
-) -> std::io::Result<Vec<Match>> {
-    if cancelled.load(Ordering::Relaxed) {
-        return Ok(Vec::new());
-    }
-
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
-    let file_size = metadata.len() as usize;
-
-    if file_size == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut preview = [0u8; 8192];
-    let preview_len = std::io::Read::read(&mut &file, &mut preview)?;
-    if is_likely_binary(&preview[..preview_len]) {
-        return Ok(Vec::new());
-    }
-
-    match config {
-        SearchConfig::Literal { .. } => {
-            // Literal 模式：流式搜索
-            let file = File::open(path)?;
-            let mut matches = Vec::new();
-            let _ = StreamSearcher::new(file, config).search_with(
-                |m| {
-                    matches.push(m);
-                    Ok(())
-                },
-                || cancelled.load(Ordering::Relaxed),
-            )?;
-            if cancelled.load(Ordering::Relaxed) {
-                return Ok(Vec::new());
-            }
-            Ok(matches)
-        }
-        SearchConfig::Regex { .. } => {
-            // Regex 模式：逐行搜索，避免 mmap 在文件被截断时触发 SIGBUS
-            let file = File::open(path)?;
-            search_regex_by_line(file, config, cancelled)
-        }
-    }
-}
-
-fn search_regex_by_line(
-    file: File,
-    config: &SearchConfig,
-    cancelled: &AtomicBool,
-) -> std::io::Result<Vec<Match>> {
-    let regex = match config {
-        SearchConfig::Regex { regex } => regex,
-        SearchConfig::Literal { .. } => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "search_regex_by_line only supports Regex mode",
-            ));
-        }
-    };
-
-    let mut reader = BufReader::new(file);
-    let mut buf = Vec::new();
-    let mut matches = Vec::new();
-    let mut line_no = 0usize;
-    let mut offset = 0usize;
-
-    loop {
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(Vec::new());
-        }
-
-        buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
-        if n == 0 {
+        if remaining == 0 {
+            is_truncated = true;
             break;
         }
-
-        let trimmed = buf
-            .strip_suffix(b"\n")
-            .unwrap_or(&buf)
-            .strip_suffix(b"\r")
-            .unwrap_or(buf.as_slice());
-
-        let line = match std::str::from_utf8(trimmed) {
-            Ok(s) => s,
-            Err(_) => return Ok(Vec::new()),
-        };
-
-        for mat in regex.find_iter(line) {
-            let start = offset + mat.start();
-            let end = offset + mat.end();
-            matches.push(Match::new(start, end, line_no, mat.start()));
-        }
-
-        offset = offset.saturating_add(n);
-        line_no = line_no.saturating_add(1);
     }
+    report.send(GlobalSearchMessage::Finished { is_truncated });
+}
 
-    Ok(matches)
+/// 结果的顺序和 `items` 一致。
+fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(8);
+    let share = items.len().div_ceil(workers).max(1);
+    thread::scope(|scope| {
+        let work = &work;
+        let shares = items.chunks(share);
+        let running: Vec<_> = shares
+            .map(|share| scope.spawn(move || share.iter().map(work).collect::<Vec<R>>()))
+            .collect();
+        let done = running.into_iter().flat_map(|worker| worker.join());
+        done.flatten().collect()
+    })
+}
+
+/// 二进制文件和不是 UTF-8 的文件编辑器也打不开，跳过。最多比要列出的多找一处，好知道后面还有没有。
+fn search_file(path: &Path, matcher: &Matcher) -> Option<FileMatches> {
+    if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let content = std::fs::read(path).ok()?;
+    if content.iter().take(8192).any(|byte| *byte == 0) {
+        return None;
+    }
+    let text = String::from_utf8(content).ok()?;
+    let matches = matcher.find(&text).take(MAX_FILE_MATCHES + 1);
+    let matches: Vec<FoundLine> = matches.map(|at| found_line(&text, at)).collect();
+    (!matches.is_empty()).then(|| FileMatches {
+        path: path.to_path_buf(),
+        matches,
+    })
+}
+
+fn found_line(text: &str, at: Match) -> FoundLine {
+    let before = &text[at.start - at.col..at.start];
+    let text_start = at.start - before.trim_start().len();
+    let line_end = text[at.start..].find('\n');
+    let line_end = line_end.map_or(text.len(), |length| at.start + length);
+
+    let first_shown = text.ceil_char_boundary(at.start.saturating_sub(LEAD_BYTES));
+    let (cut_mark, start) = match first_shown > text_start {
+        true => ("…", first_shown),
+        false => ("", text_start),
+    };
+    let end = text.floor_char_boundary(line_end.min(start + LINE_BYTES));
+    let shown = text[start..end].trim_end_matches('\r');
+    let highlight_end = (at.end - start).min(shown.len());
+    let highlight_start = (at.start - start).min(highlight_end);
+    FoundLine {
+        at,
+        highlight: cut_mark.len() + highlight_start..cut_mark.len() + highlight_end,
+        text: format!("{cut_mark}{shown}"),
+    }
 }
 
 #[cfg(test)]

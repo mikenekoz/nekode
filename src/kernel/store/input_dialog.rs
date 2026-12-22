@@ -28,7 +28,11 @@ impl super::Store {
         match action {
             Action::InputDialogAppend(ch) => {
                 dialog.error = None;
-                text_input::insert(&mut dialog.value, &mut dialog.cursor, ch);
+                text_input::insert(
+                    &mut dialog.value,
+                    &mut dialog.cursor,
+                    ch.encode_utf8(&mut [0; 4]),
+                );
                 DispatchResult::changed(true)
             }
             Action::InputDialogBackspace => {

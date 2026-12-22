@@ -94,7 +94,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + ,` | Open `setting.json` |
 | `Ctrl + b` | Toggle sidebar |
 | `Ctrl + Shift + e` | Focus Explorer |
-| `Ctrl + Shift + f` | Open the global search overlay |
+| `Ctrl + Shift + f` | Open the global search overlay, searching for the selected text if there is any |
 | `Ctrl + j` | Open the diagnostics (Problems) overlay |
 | `F8` / `Shift + F8` | Go to the next / previous problem |
 | `Ctrl + o` / `Alt + ←` | Go back to where you were before a jump |
@@ -160,7 +160,7 @@ While the search bar is open:
 | `Enter` / `Shift + Enter` | Next / previous match |
 | `Tab` | Switch between the find and replace fields |
 | `Ctrl + Enter` | Replace current match |
-| `Ctrl + Shift + Enter` | Replace all |
+| `Ctrl + Shift + Enter` | Replace all (one undo step) |
 | `Alt + c` | Toggle case sensitivity |
 | `Alt + x` | Toggle regex |
 | `Alt + r` | Toggle replace mode |
@@ -254,7 +254,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * Monorepo-friendly: LSP root is detected per language by searching the nearest marker file (then spawns per-(language,root)).
   * Server discovery: prefers project-local `node_modules/.bin` and Python virtualenvs when available.
   * Completion ranking learns the items you pick most often, stored in `completion_rank.json`.
-* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, anything in `.gitignore`, `node_modules`, and build caches, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. In-file find supports regex, case sensitivity, and replace.
+* **Search**: Global search walks the workspace in parallel using the same `ignore` / `regex` crates as ripgrep, skips hidden files, anything in `.gitignore`, `node_modules`, and build caches, and shows results grouped by file in a centered overlay, with a code preview of the selected match when the screen is wide enough. It stops at the first 5,000 matches (500 per file) and says so. In-file find starts from the selected text, jumps to the first match after the cursor as you type, and supports regex, case sensitivity, and replace (`$1` refers to a capture group in regex mode).
 * **Multiple cursors**: Add cursors by match, on the line above / below, or by clicking.
 * **Consistent hard-tab indentation**: The Tab key, auto-indent on newline, and bracket expansion all insert `\t`, so tabs and spaces never mix. One indent level is two tabs for C/C++/CUDA and one tab for every other language. `tab_size` only controls how wide a tab is displayed.
 * **File watching**: When a file changes on disk, tabs without unsaved changes reload automatically; tabs with unsaved changes are marked as conflicting, and saving them asks whether to overwrite the version on disk or reload it. Deleted files are marked too. You can also reload from disk manually from the command line.

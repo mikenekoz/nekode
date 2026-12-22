@@ -169,9 +169,8 @@ impl Workbench {
         match context {
             KeybindingContext::EditorSearchBar => {
                 let pane = self.active_editor_pane();
-                for ch in text.chars() {
-                    self.dispatch_editor(EditorAction::SearchBarAppend { pane, ch });
-                }
+                let text = text.to_string();
+                self.dispatch_editor(EditorAction::SearchBarInput { pane, text });
             }
             KeybindingContext::CommandLine => {
                 for ch in text.chars() {

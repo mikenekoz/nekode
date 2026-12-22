@@ -16,5 +16,5 @@ pub use lsp::{
     LspSignatureHelpPayload, LspSignatureInfo, LspSignatureParameter, LspSignatureParameterLabel,
     LspTextChange, LspTextEdit, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
-pub use search::{FileMatches, GlobalSearchMessage, Match, SearchMessage};
+pub use search::{FileMatches, FoundLine, GlobalSearchMessage};
 pub use settings::Settings;

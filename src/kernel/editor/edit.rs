@@ -2,13 +2,13 @@ use crate::core::Command;
 use crate::kernel::language::adapter_for;
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::EditorConfig;
-use crate::kernel::services::ports::Match;
 use crate::models::cursor_set;
 use crate::models::edit_op::BatchEdit;
 use crate::models::{
     slice_to_cow, EditOp, Granularity, OpId, OpKind, SecondaryCursor, Selection, TextBuffer,
 };
 use compact_str::CompactString;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::state::EditorTabState;
@@ -160,22 +160,6 @@ fn batch_edit_from_op(op: &EditOp) -> BatchEdit {
     }
 }
 
-fn adjust_offset_after_edit(offset: usize, start: usize, end: usize, inserted_len: usize) -> usize {
-    if offset < start {
-        return offset;
-    }
-    if offset < end {
-        return start.saturating_add(inserted_len);
-    }
-
-    let deleted_len = end.saturating_sub(start);
-    if inserted_len >= deleted_len {
-        offset.saturating_add(inserted_len.saturating_sub(deleted_len))
-    } else {
-        offset.saturating_sub(deleted_len.saturating_sub(inserted_len))
-    }
-}
-
 fn apply_edit_to_records(records: &mut [CursorEditRecord], current: usize, op: &EditOp) {
     let (start, end, inserted_len) = match &op.kind {
         OpKind::Insert { char_offset, text } => (*char_offset, *char_offset, text.chars().count()),
@@ -194,10 +178,21 @@ fn apply_edit_to_records(records: &mut [CursorEditRecord], current: usize, op: &
             continue;
         }
 
-        record.cursor_char = adjust_offset_after_edit(record.cursor_char, start, end, inserted_len);
+        record.cursor_char =
+            cursor_set::adjust_char_offset_after_edit(record.cursor_char, start, end, inserted_len);
         if let Some(sel) = record.selection.as_mut() {
-            sel.anchor_char = adjust_offset_after_edit(sel.anchor_char, start, end, inserted_len);
-            sel.cursor_char = adjust_offset_after_edit(sel.cursor_char, start, end, inserted_len);
+            sel.anchor_char = cursor_set::adjust_char_offset_after_edit(
+                sel.anchor_char,
+                start,
+                end,
+                inserted_len,
+            );
+            sel.cursor_char = cursor_set::adjust_char_offset_after_edit(
+                sel.cursor_char,
+                start,
+                end,
+                inserted_len,
+            );
             if sel.anchor_char == sel.cursor_char {
                 record.selection = None;
             }
@@ -1997,24 +1992,71 @@ impl EditorTabState {
         (changed, eff)
     }
 
-    pub fn replace_current_match(&mut self, m: &Match, replace: &str, tab_size: u8) -> bool {
-        let rope = self.buffer.rope();
-        if m.start >= m.end || m.start >= rope.len_bytes() {
+    /// 把这些字符范围换成新的文字，算一次编辑。范围从前到后排列，互不重叠。
+    pub(super) fn replace_ranges(
+        &mut self,
+        ranges: Vec<(Range<usize>, String)>,
+        tab_size: u8,
+    ) -> bool {
+        if ranges.is_empty() {
             return false;
         }
+        self.cancel_snippet_session();
+        let cursor_before = self.buffer.cursor();
+        let extra_before = cursor_set::secondary_cursor_positions(&self.secondary_cursors);
+        self.secondary_cursors.clear();
 
-        let start_char = rope.byte_to_char(m.start);
-        let end_char = rope.byte_to_char(m.end.min(rope.len_bytes()));
-        if start_char >= end_char {
-            return false;
+        let mut cursor = self.buffer.pos_to_char(cursor_before);
+        let mut rope = self.buffer.rope().clone();
+        let mut edits = Vec::with_capacity(ranges.len());
+        // 从后往前，前面的改动不影响后面的位置。
+        for (Range { start, end }, inserted) in ranges.into_iter().rev() {
+            let inserted_len = inserted.chars().count();
+            cursor = if cursor == start {
+                start + inserted_len
+            } else {
+                cursor_set::adjust_char_offset_after_edit(cursor, start, end, inserted_len)
+            };
+            edits.push(BatchEdit {
+                start,
+                end,
+                deleted: CompactString::from(slice_to_cow(rope.slice(start..end))),
+                inserted: CompactString::from(inserted),
+            });
         }
+        let kind = OpKind::Batch { edits };
+        kind.apply(&mut rope);
+        self.buffer.set_rope(rope);
+        let (row, col) = self.buffer.cursor_pos_from_char_offset(cursor);
+        self.buffer.set_cursor(row, col);
 
-        let parent = self.history.head();
-        let op = self
-            .buffer
-            .replace_range_op_auto_cursor(start_char, end_char, replace, parent);
+        let op = EditOp {
+            id: OpId::new(),
+            parent: self.history.head(),
+            kind,
+            cursor_before,
+            cursor_after: (row, col),
+            extra_cursors_before: Some(extra_before),
+            extra_cursors_after: None,
+        };
         self.commit_op(op, tab_size);
         true
+    }
+
+    /// 把光标移到 `byte_offset`。目标不在屏幕上时把它放到中间，前后都看得见。
+    pub(super) fn goto_byte_offset(&mut self, byte_offset: usize, tab_size: u8) {
+        let rope = self.buffer.rope();
+        let char_offset = rope.byte_to_char(byte_offset.min(rope.len_bytes()));
+        let (row, col) = self.buffer.cursor_pos_from_char_offset(char_offset);
+        self.buffer.set_cursor(row, col);
+        self.reset_cursor_goal_col();
+        self.buffer.clear_selection();
+
+        let view = &mut self.viewport;
+        if !(view.line_offset..view.line_offset + view.height).contains(&row) {
+            view.line_offset = row.saturating_sub(view.height / 2);
+        }
+        viewport::clamp_and_follow(&mut self.viewport, &self.buffer, tab_size);
     }
 
     /// 保存成功回调：`written_head` 是发起写盘那一刻的 HEAD，标识已落盘的内容。

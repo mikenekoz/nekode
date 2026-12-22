@@ -1,4 +1,3 @@
-use super::goto_byte_offset;
 use crate::core::Command;
 use crate::kernel::editor::action::EditorAction;
 use crate::kernel::editor::EditorState;
@@ -7,17 +6,13 @@ use crate::kernel::editor::TabId;
 use crate::kernel::editor::{DiskState, ReloadCause, ReloadRequest};
 use crate::kernel::services::ports::EditorConfig;
 use crate::kernel::Effect;
-use ropey::Rope;
 use std::path::PathBuf;
 
 #[test]
 fn test_goto_byte_offset_eof_multibyte() {
     let config = EditorConfig::default();
-    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "", &config);
-    tab.buffer.set_rope(Rope::from_str("é"));
-
-    let byte_offset = tab.buffer.rope().len_bytes();
-    goto_byte_offset(&mut tab, byte_offset, config.tab_size);
+    let mut tab = EditorTabState::from_file(TabId::new(1), "Untitled".into(), "é", &config);
+    tab.goto_byte_offset("é".len(), config.tab_size);
 
     assert_eq!(tab.buffer.cursor(), (0, 1));
 }

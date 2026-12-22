@@ -20,10 +20,7 @@ pub(in crate::kernel::store) fn should_close_completion_on_editor_action(
 ) -> bool {
     !matches!(
         action,
-        EditorAction::SetViewportSize { .. }
-            | EditorAction::SearchStarted { .. }
-            | EditorAction::SearchMessage { .. }
-            | EditorAction::SyntaxParsed { .. }
+        EditorAction::SetViewportSize { .. } | EditorAction::SyntaxParsed { .. }
     )
 }
 

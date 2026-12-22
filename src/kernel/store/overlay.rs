@@ -21,6 +21,19 @@ impl super::Store {
         }
     }
 
+    /// 打开全局搜索。选中了文字就直接找它，否则接着看上次的结果。
+    pub(super) fn search_workspace(&mut self) -> DispatchResult {
+        let selected = self.state.active_tab().and_then(|tab| tab.selected_words());
+        let opened = self.open_overlay(OverlayKind::Search);
+        match selected {
+            Some(selected) if selected != self.state.search.query => {
+                self.state.search.query = selected;
+                self.start_global_search()
+            }
+            _ => DispatchResult::changed(opened),
+        }
+    }
+
     /// 改动浮层的输入框，列表随之更新。只有搜索和快速打开有输入框。
     pub(super) fn edit_overlay_query(&mut self, edit: impl FnOnce(&mut String)) -> DispatchResult {
         match self.state.ui.overlay.active {
@@ -64,17 +77,15 @@ impl super::Store {
     }
 
     fn start_global_search(&mut self) -> DispatchResult {
-        if !self.state.search.begin_search() {
-            return DispatchResult::changed(true);
-        }
-        DispatchResult {
-            effects: vec![Effect::StartGlobalSearch {
+        let effect = match self.state.search.begin_search() {
+            Some(matcher) => Effect::StartGlobalSearch {
                 root: self.state.workspace_root.clone(),
-                pattern: self.state.search.query.clone(),
-                // 界面上没有这两个开关：固定按字面量搜索，不分大小写。
-                case_sensitive: false,
-                use_regex: false,
-            }],
+                matcher,
+            },
+            None => Effect::CancelGlobalSearch,
+        };
+        DispatchResult {
+            effects: vec![effect],
             state_changed: true,
         }
     }
@@ -128,8 +139,8 @@ impl super::Store {
             } => (file_index, match_index),
         };
         let file = search.files.get(file_index)?;
-        let mat = file.matches.get(match_index)?;
-        Some((file.path.clone(), EditorTarget::ByteOffset(mat.start)))
+        let found = file.matches.get(match_index)?;
+        Some((file.path.clone(), EditorTarget::ByteOffset(found.at.start)))
     }
 
     fn apply_selected_code_action(&mut self) -> DispatchResult {

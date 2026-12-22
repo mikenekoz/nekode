@@ -1,12 +1,11 @@
 use crate::core::Command;
-use crate::kernel::services::ports::SearchMessage;
 use crate::kernel::Effect;
 use crate::models::{cursor_set, Granularity, SecondaryCursor, Selection};
 
 use super::action::EditorAction;
 use super::state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, ReloadCause, ReloadRequest,
-    SearchBarMode, TabId,
+    SearchBarMode, SearchBarState, TabId,
 };
 use super::viewport;
 use super::ParsedSyntax;
@@ -144,25 +143,7 @@ impl EditorState {
                 pane,
                 delta_columns,
             } => self.scroll_horizontal(pane, delta_columns),
-            EditorAction::SearchBarAppend { pane, ch } => self.search_bar_append(pane, ch),
-            EditorAction::SearchBarBackspace { pane } => self.search_bar_backspace(pane),
-            EditorAction::SearchBarDeleteForward { pane } => self.search_bar_delete_forward(pane),
-            EditorAction::SearchBarCursorLeft { pane } => self.search_bar_cursor_left(pane),
-            EditorAction::SearchBarCursorRight { pane } => self.search_bar_cursor_right(pane),
-            EditorAction::SearchBarCursorHome { pane } => self.search_bar_cursor_home(pane),
-            EditorAction::SearchBarCursorEnd { pane } => self.search_bar_cursor_end(pane),
-            EditorAction::SearchBarSwitchField { pane } => self.search_bar_switch_field(pane),
-            EditorAction::SearchBarToggleCaseSensitive { pane } => {
-                self.search_bar_toggle_case_sensitive(pane)
-            }
-            EditorAction::SearchBarToggleRegex { pane } => self.search_bar_toggle_regex(pane),
-            EditorAction::SearchBarToggleReplaceMode { pane } => {
-                self.search_bar_toggle_replace_mode(pane)
-            }
-            EditorAction::ReplaceCurrent { pane } => self.replace_current(pane),
-            EditorAction::ReplaceAll { pane } => self.replace_all(pane),
-            EditorAction::SearchStarted { pane, search_id } => self.search_started(pane, search_id),
-            EditorAction::SearchMessage { pane, message } => self.search_message(pane, message),
+            EditorAction::SearchBarInput { pane, text } => self.search_bar_input(pane, &text),
             EditorAction::Saved {
                 pane,
                 path,
@@ -182,7 +163,7 @@ impl EditorState {
         };
 
         effects.extend(self.next_parse_jobs());
-        (changed, effects)
+        (changed | self.refresh_searches(), effects)
     }
 
     pub fn apply_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
@@ -190,63 +171,104 @@ impl EditorState {
             Command::NextTab => self.next_tab(pane),
             Command::PrevTab => self.prev_tab(pane),
             Command::Find => self.toggle_search_bar(pane),
-            Command::Replace => self.show_replace(pane),
-            Command::FindNext => self.find_next(pane),
-            Command::FindPrev => self.find_prev(pane),
+            Command::Replace => self.show_search_bar(pane, SearchBarMode::Replace),
+            Command::FindNext => self.step_match(pane, true),
+            Command::FindPrev => self.step_match(pane, false),
             Command::EditorSearchBarClose => self.close_search_bar(pane),
-            Command::EditorSearchBarSwitchField => {
-                self.dispatch_action(EditorAction::SearchBarSwitchField { pane })
-            }
-            Command::EditorSearchBarToggleCaseSensitive => {
-                self.dispatch_action(EditorAction::SearchBarToggleCaseSensitive { pane })
-            }
-            Command::EditorSearchBarToggleRegex => {
-                self.dispatch_action(EditorAction::SearchBarToggleRegex { pane })
-            }
-            Command::EditorSearchBarToggleReplaceMode => {
-                self.dispatch_action(EditorAction::SearchBarToggleReplaceMode { pane })
-            }
-            Command::EditorSearchBarCursorLeft => {
-                self.dispatch_action(EditorAction::SearchBarCursorLeft { pane })
-            }
-            Command::EditorSearchBarCursorRight => {
-                self.dispatch_action(EditorAction::SearchBarCursorRight { pane })
-            }
-            Command::EditorSearchBarCursorHome => {
-                self.dispatch_action(EditorAction::SearchBarCursorHome { pane })
-            }
-            Command::EditorSearchBarCursorEnd => {
-                self.dispatch_action(EditorAction::SearchBarCursorEnd { pane })
-            }
-            Command::EditorSearchBarBackspace => {
-                self.dispatch_action(EditorAction::SearchBarBackspace { pane })
-            }
-            Command::EditorSearchBarDeleteForward => {
-                self.dispatch_action(EditorAction::SearchBarDeleteForward { pane })
-            }
-            Command::EditorSearchBarReplaceCurrent => {
-                self.dispatch_action(EditorAction::ReplaceCurrent { pane })
-            }
-            Command::EditorSearchBarReplaceAll => {
-                self.dispatch_action(EditorAction::ReplaceAll { pane })
-            }
+            Command::EditorSearchBarReplaceCurrent => self.replace_current(pane),
+            Command::EditorSearchBarReplaceAll => self.replace_all(pane),
+            Command::EditorSearchBarSwitchField
+            | Command::EditorSearchBarToggleCaseSensitive
+            | Command::EditorSearchBarToggleRegex
+            | Command::EditorSearchBarToggleReplaceMode
+            | Command::EditorSearchBarCursorLeft
+            | Command::EditorSearchBarCursorRight
+            | Command::EditorSearchBarCursorHome
+            | Command::EditorSearchBarCursorEnd
+            | Command::EditorSearchBarBackspace
+            | Command::EditorSearchBarDeleteForward => self.search_bar_command(pane, command),
             cmd => self.forward_to_active_tab(pane, cmd),
         };
 
         effects.extend(self.next_parse_jobs());
-        (changed, effects)
+        (changed | self.refresh_searches(), effects)
+    }
+
+    /// 搜索栏开着时才处理。
+    fn with_search(
+        &mut self,
+        pane: usize,
+        run: impl FnOnce(&mut EditorPaneState, u8) -> bool,
+    ) -> (bool, Vec<Effect>) {
+        let tab_size = self.config.tab_size;
+        let pane = self.panes.get_mut(pane);
+        let pane = pane.filter(|pane| pane.search_bar.visible);
+        (pane.is_some_and(|pane| run(pane, tab_size)), Vec::new())
     }
 
     fn close_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
+        self.with_search(pane, |pane, _| {
+            pane.search_bar.hide();
+            true
+        })
+    }
+
+    fn show_search_bar(&mut self, pane: usize, mode: SearchBarMode) -> (bool, Vec<Effect>) {
+        let Some(pane) = self.panes.get_mut(pane) else {
             return (false, Vec::new());
         };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
+        pane.show_search_bar(mode);
+        (true, Vec::new())
+    }
 
-        let changed = pane_state.search_bar.hide();
-        (changed, vec![Effect::CancelEditorSearch])
+    fn toggle_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
+        match self.pane(pane) {
+            Some(state) if state.search_bar.visible => self.close_search_bar(pane),
+            _ => self.show_search_bar(pane, SearchBarMode::Search),
+        }
+    }
+
+    fn step_match(&mut self, pane: usize, forward: bool) -> (bool, Vec<Effect>) {
+        self.with_search(pane, |pane, tab_size| pane.step_match(forward, tab_size))
+    }
+
+    fn search_bar_input(&mut self, pane: usize, text: &str) -> (bool, Vec<Effect>) {
+        self.edit_search_bar(pane, |bar| {
+            bar.insert(text);
+            true
+        })
+    }
+
+    fn search_bar_command(&mut self, pane: usize, command: Command) -> (bool, Vec<Effect>) {
+        self.edit_search_bar(pane, |bar| bar.apply_command(command))
+    }
+
+    /// 搜索条件变了就跳到光标之后的第一处，边输入边看得到结果。
+    fn edit_search_bar(
+        &mut self,
+        pane: usize,
+        edit: impl FnOnce(&mut SearchBarState) -> bool,
+    ) -> (bool, Vec<Effect>) {
+        self.with_search(pane, |pane, tab_size| {
+            let changed = edit(&mut pane.search_bar);
+            if pane.refresh_search() {
+                pane.goto_current_match(tab_size);
+            }
+            changed
+        })
+    }
+
+    fn replace_current(&mut self, pane: usize) -> (bool, Vec<Effect>) {
+        self.with_search(pane, EditorPaneState::replace_current)
+    }
+
+    fn replace_all(&mut self, pane: usize) -> (bool, Vec<Effect>) {
+        self.with_search(pane, EditorPaneState::replace_all)
+    }
+
+    fn refresh_searches(&mut self) -> bool {
+        let refresh = |changed, pane: &mut EditorPaneState| pane.refresh_search() | changed;
+        self.panes.iter_mut().fold(false, refresh)
     }
 
     fn open_file(
@@ -285,17 +307,7 @@ impl EditorState {
             viewport::clamp_and_follow(&mut active.viewport, &active.buffer, tab_size);
         }
 
-        let mut effects = Vec::new();
-        if changed && pane_state.search_bar.visible {
-            let before = pane_state.search_bar.begin_search();
-            if before {
-                if let Some(effect) = pane_state.trigger_search(pane) {
-                    effects.push(effect);
-                }
-            }
-        }
-
-        (changed, effects)
+        (changed, Vec::new())
     }
 
     fn goto_byte_offset(&mut self, pane: usize, byte_offset: usize) -> (bool, Vec<Effect>) {
@@ -307,7 +319,7 @@ impl EditorState {
             return (false, Vec::new());
         };
 
-        goto_byte_offset(tab, byte_offset, tab_size);
+        tab.goto_byte_offset(byte_offset, tab_size);
         (true, Vec::new())
     }
 
@@ -316,22 +328,7 @@ impl EditorState {
             return (false, Vec::new());
         };
 
-        let changed = pane_state.set_active(index);
-        if !changed {
-            return (false, Vec::new());
-        }
-
-        let mut effects = Vec::new();
-        if pane_state.search_bar.visible {
-            let before = pane_state.search_bar.begin_search();
-            if before {
-                if let Some(effect) = pane_state.trigger_search(pane) {
-                    effects.push(effect);
-                }
-            }
-        }
-
-        (true, effects)
+        (pane_state.set_active(index), Vec::new())
     }
 
     fn set_viewport_size(
@@ -361,34 +358,14 @@ impl EditorState {
         let Some(pane_state) = self.panes.get_mut(pane) else {
             return (false, Vec::new());
         };
-        let changed = pane_state.next_tab();
-        if !changed {
-            return (false, Vec::new());
-        }
-        let mut effects = Vec::new();
-        if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
+        (pane_state.next_tab(), Vec::new())
     }
 
     fn prev_tab(&mut self, pane: usize) -> (bool, Vec<Effect>) {
         let Some(pane_state) = self.panes.get_mut(pane) else {
             return (false, Vec::new());
         };
-        let changed = pane_state.prev_tab();
-        if !changed {
-            return (false, Vec::new());
-        }
-        let mut effects = Vec::new();
-        if pane_state.search_bar.visible && pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
+        (pane_state.prev_tab(), Vec::new())
     }
 
     fn close_tabs(&mut self, pane: usize, tab_ids: &[TabId]) -> (bool, Vec<Effect>) {
@@ -399,11 +376,7 @@ impl EditorState {
             return (false, Vec::new());
         }
         self.open_paths_version = self.open_paths_version.saturating_add(1);
-
-        // 搜索栏开着时，换到前面来的标签页要重新搜一遍。
-        let search = pane_state.search_bar.visible && pane_state.search_bar.begin_search();
-        let effect = search.then(|| pane_state.trigger_search(pane)).flatten();
-        (true, Vec::from_iter(effect))
+        (true, Vec::new())
     }
 
     fn move_tab(&mut self, pane: usize, tab_id: TabId, to_index: usize) -> (bool, Vec<Effect>) {
@@ -430,112 +403,6 @@ impl EditorState {
             .iter()
             .position(|tab| tab.id == active_id)
             .unwrap_or(0);
-        (true, Vec::new())
-    }
-
-    fn toggle_search_bar(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-
-        if pane_state.search_bar.visible {
-            let changed = pane_state.search_bar.hide();
-            let effects = vec![Effect::CancelEditorSearch];
-            return (changed, effects);
-        }
-
-        let changed = pane_state.search_bar.show(SearchBarMode::Search);
-        let mut effects = Vec::new();
-        if pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (changed, effects)
-    }
-
-    fn show_replace(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-
-        let changed = pane_state.search_bar.show(SearchBarMode::Replace);
-        let mut effects = Vec::new();
-        if pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (changed, effects)
-    }
-
-    fn find_next(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-
-        let Some(len) = (!pane_state.search_bar.matches.is_empty())
-            .then_some(pane_state.search_bar.matches.len())
-        else {
-            return (false, Vec::new());
-        };
-
-        let next = match pane_state.search_bar.current_match_index {
-            Some(i) => (i + 1) % len,
-            None => 0,
-        };
-        pane_state.search_bar.current_match_index = Some(next);
-
-        let Some(m) = pane_state.search_bar.matches.get(next).copied() else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-
-        goto_match(tab, &m, tab_size);
-        (true, Vec::new())
-    }
-
-    fn find_prev(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-
-        let Some(len) = (!pane_state.search_bar.matches.is_empty())
-            .then_some(pane_state.search_bar.matches.len())
-        else {
-            return (false, Vec::new());
-        };
-
-        let prev = match pane_state.search_bar.current_match_index {
-            Some(i) => {
-                if i == 0 {
-                    len - 1
-                } else {
-                    i - 1
-                }
-            }
-            None => len - 1,
-        };
-        pane_state.search_bar.current_match_index = Some(prev);
-
-        let Some(m) = pane_state.search_bar.matches.get(prev).copied() else {
-            return (false, Vec::new());
-        };
-        let Some(tab) = pane_state.active_tab_mut() else {
-            return (false, Vec::new());
-        };
-
-        goto_match(tab, &m, tab_size);
         (true, Vec::new())
     }
 
@@ -813,32 +680,6 @@ impl EditorState {
         (tab.viewport.horiz_offset != prev, Vec::new())
     }
 
-    fn search_started(&mut self, pane: usize, search_id: u64) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        if pane_state.search_bar.active_search_id == Some(search_id) {
-            return (false, Vec::new());
-        }
-        pane_state.search_bar.active_search_id = Some(search_id);
-        pane_state.search_bar.searching = true;
-        (true, Vec::new())
-    }
-
-    fn search_message(&mut self, pane: usize, message: SearchMessage) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        let changed = pane_state.search_bar.apply_message(message);
-        (changed, Vec::new())
-    }
-
     fn saved(
         &mut self,
         pane: usize,
@@ -864,252 +705,6 @@ impl EditorState {
         // 仍为脏。这样 undo/redo 来回（只 bump 计数器、内容不变）不会再卡住脏标记。
         tab.on_saved_at(head);
         (true, Vec::new())
-    }
-
-    fn search_bar_append(&mut self, pane: usize, ch: char) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-
-        let old_search = pane_state.search_bar.search_text.clone();
-        let old_case = pane_state.search_bar.case_sensitive;
-        let old_regex = pane_state.search_bar.use_regex;
-
-        let changed = pane_state.search_bar.insert_char(ch);
-        if !changed {
-            return (false, Vec::new());
-        }
-
-        Self::restart_search_if_needed(pane, pane_state, old_search, old_case, old_regex)
-    }
-
-    fn search_bar_backspace(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        let old_search = pane_state.search_bar.search_text.clone();
-        let old_case = pane_state.search_bar.case_sensitive;
-        let old_regex = pane_state.search_bar.use_regex;
-
-        let changed = pane_state.search_bar.delete_backward();
-        if !changed {
-            return (false, Vec::new());
-        }
-
-        Self::restart_search_if_needed(pane, pane_state, old_search, old_case, old_regex)
-    }
-
-    fn search_bar_delete_forward(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        let old_search = pane_state.search_bar.search_text.clone();
-        let old_case = pane_state.search_bar.case_sensitive;
-        let old_regex = pane_state.search_bar.use_regex;
-
-        let changed = pane_state.search_bar.delete_forward();
-        if !changed {
-            return (false, Vec::new());
-        }
-
-        Self::restart_search_if_needed(pane, pane_state, old_search, old_case, old_regex)
-    }
-
-    fn search_bar_cursor_left(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.cursor_left(), Vec::new())
-    }
-
-    fn search_bar_cursor_right(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.cursor_right(), Vec::new())
-    }
-
-    fn search_bar_cursor_home(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.cursor_home(), Vec::new())
-    }
-
-    fn search_bar_cursor_end(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.cursor_end(), Vec::new())
-    }
-
-    fn search_bar_switch_field(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.switch_field(), Vec::new())
-    }
-
-    fn search_bar_toggle_case_sensitive(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-
-        let old_search = pane_state.search_bar.search_text.clone();
-        let old_case = pane_state.search_bar.case_sensitive;
-        let old_regex = pane_state.search_bar.use_regex;
-
-        pane_state.search_bar.case_sensitive = !pane_state.search_bar.case_sensitive;
-        Self::restart_search_if_needed(pane, pane_state, old_search, old_case, old_regex)
-    }
-
-    fn search_bar_toggle_regex(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-
-        let old_search = pane_state.search_bar.search_text.clone();
-        let old_case = pane_state.search_bar.case_sensitive;
-        let old_regex = pane_state.search_bar.use_regex;
-
-        pane_state.search_bar.use_regex = !pane_state.search_bar.use_regex;
-        Self::restart_search_if_needed(pane, pane_state, old_search, old_case, old_regex)
-    }
-
-    fn search_bar_toggle_replace_mode(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        (pane_state.search_bar.toggle_replace_mode(), Vec::new())
-    }
-
-    fn restart_search_if_needed(
-        pane: usize,
-        pane_state: &mut EditorPaneState,
-        old_search: String,
-        old_case: bool,
-        old_regex: bool,
-    ) -> (bool, Vec<Effect>) {
-        let search_changed = pane_state.search_bar.search_text != old_search
-            || pane_state.search_bar.case_sensitive != old_case
-            || pane_state.search_bar.use_regex != old_regex;
-
-        if !search_changed {
-            return (true, Vec::new());
-        }
-
-        let mut effects = Vec::new();
-        if pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
-    }
-
-    fn replace_current(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        let Some(index) = pane_state.search_bar.current_match_index else {
-            return (false, Vec::new());
-        };
-        let Some(m) = pane_state.search_bar.matches.get(index).copied() else {
-            return (false, Vec::new());
-        };
-        let replace_text = pane_state.search_bar.replace_text.clone();
-
-        let changed = if let Some(tab) = pane_state.active_tab_mut() {
-            tab.replace_current_match(&m, &replace_text, tab_size)
-        } else {
-            false
-        };
-        if !changed {
-            return (false, Vec::new());
-        }
-        let mut effects = Vec::new();
-        if pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
-    }
-
-    fn replace_all(&mut self, pane: usize) -> (bool, Vec<Effect>) {
-        let tab_size = self.config.tab_size;
-        let Some(pane_state) = self.panes.get_mut(pane) else {
-            return (false, Vec::new());
-        };
-        if !pane_state.search_bar.visible {
-            return (false, Vec::new());
-        }
-        if pane_state.search_bar.search_text.is_empty() {
-            return (false, Vec::new());
-        }
-        let matches = pane_state.search_bar.matches.clone();
-        let replace_text = pane_state.search_bar.replace_text.clone();
-        if matches.is_empty() {
-            return (false, Vec::new());
-        }
-
-        let multi = matches.len() > 1;
-        {
-            let Some(tab) = pane_state.active_tab_mut() else {
-                return (false, Vec::new());
-            };
-            for m in matches.iter().rev() {
-                let _ = tab.replace_current_match(m, &replace_text, tab_size);
-            }
-            if multi {
-                tab.last_edit_op_id = None;
-            }
-        }
-
-        let mut effects = Vec::new();
-        if pane_state.search_bar.begin_search() {
-            if let Some(effect) = pane_state.trigger_search(pane) {
-                effects.push(effect);
-            }
-        }
-        (true, effects)
     }
     fn file_reloaded(&mut self, request: ReloadRequest, content: String) -> (bool, Vec<Effect>) {
         let config = self.config.clone();
@@ -1206,53 +801,6 @@ fn paths_equivalent(left: &std::path::Path, right: &std::path::Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
-}
-
-fn goto_match(
-    tab: &mut super::state::EditorTabState,
-    m: &crate::kernel::services::ports::Match,
-    tab_size: u8,
-) {
-    let rope = tab.buffer.rope();
-    let char_offset = rope.byte_to_char(m.start);
-    let row = rope.char_to_line(char_offset);
-    let line_char_start = rope.line_to_char(row);
-    let col_chars = char_offset.saturating_sub(line_char_start);
-
-    let slice = rope.line(row);
-    let line = crate::models::slice_to_cow(slice);
-
-    let mut taken_chars = 0usize;
-    let mut col_graphemes = 0usize;
-    for g in unicode_segmentation::UnicodeSegmentation::graphemes(line.as_ref(), true) {
-        let g_chars = g.chars().count();
-        if taken_chars + g_chars > col_chars {
-            break;
-        }
-        taken_chars += g_chars;
-        col_graphemes += 1;
-    }
-
-    tab.buffer.set_cursor(row, col_graphemes);
-    tab.reset_cursor_goal_col();
-    tab.buffer.clear_selection();
-    viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
-}
-
-/// 把光标移到 `byte_offset`。目标不在屏幕上时把它放到中间，前后都看得见。
-fn goto_byte_offset(tab: &mut super::state::EditorTabState, byte_offset: usize, tab_size: u8) {
-    let rope = tab.buffer.rope();
-    let char_offset = rope.byte_to_char(byte_offset.min(rope.len_bytes()));
-    let (row, col) = tab.buffer.cursor_pos_from_char_offset(char_offset);
-    tab.buffer.set_cursor(row, col);
-    tab.reset_cursor_goal_col();
-    tab.buffer.clear_selection();
-
-    let view = &mut tab.viewport;
-    if !(view.line_offset..view.line_offset + view.height).contains(&row) {
-        view.line_offset = row.saturating_sub(view.height / 2);
-    }
-    viewport::clamp_and_follow(&mut tab.viewport, &tab.buffer, tab_size);
 }
 
 #[cfg(test)]

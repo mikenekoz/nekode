@@ -6,14 +6,11 @@ use crate::core::{env, perf};
 use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::lsp::LspServerCommandOverride;
-use crate::kernel::services::adapters::{AppMessage, AsyncRuntime, FileOp, RecentFiles};
 use crate::kernel::services::adapters::{
-    ClipboardService, FileWatcherService, GlobalSearchService, KeybindingService, LspService,
-    SearchService, SearchTask,
+    AppMessage, AsyncRuntime, ClipboardService, FileOp, FileWatcherService, KeybindingService,
+    LspService, RecentFiles, Task,
 };
-use crate::kernel::services::ports::{
-    EditorConfig, GlobalSearchMessage, LspServerKind, SearchMessage,
-};
+use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage, LspServerKind};
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
@@ -25,7 +22,6 @@ use crate::views::markdown::MarkdownDocument;
 use crate::views::{ExplorerView, TabRow};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 mod bridge;
@@ -52,11 +48,7 @@ use state::{
 const STATUS_HEIGHT: u16 = 1;
 const SIDEBAR_WIDTH_PERCENT: u16 = 20;
 const SIDEBAR_MIN_WIDTH: u16 = 20;
-const MAX_EDITOR_SEARCH_DRAIN_PER_TICK: usize = 256;
-const MAX_GLOBAL_SEARCH_DRAIN_PER_TICK: usize = 256;
 const MAX_KERNEL_BUS_DRAIN_PER_TICK: usize = 256;
-const EDITOR_SEARCH_CHANNEL_CAP: usize = 64;
-const GLOBAL_SEARCH_CHANNEL_CAP: usize = 64;
 const SETTINGS_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const OUTLINE_IDLE_DELAY: Duration = Duration::from_millis(200);
 const HOVER_IDLE_DELAY: Duration = Duration::from_millis(500);
@@ -124,49 +116,9 @@ fn lsp_command_override() -> Option<(String, Vec<String>)> {
     Some((command, args))
 }
 
-/// 正在后台跑的一次搜索。
-struct SearchJob<Message> {
-    /// 丢弃时取消搜索。
-    _task: SearchTask,
-    messages: Receiver<Message>,
-}
-
-impl<Message> SearchJob<Message> {
-    /// 取出已经到了的消息，最多 `limit` 条；搜索结束后把 `job` 清空。
-    fn drain(
-        job: &mut Option<Self>,
-        limit: usize,
-        ends_search: impl Fn(&Message) -> bool,
-    ) -> Vec<Message> {
-        let mut drained = Vec::new();
-        let Some(running) = job else {
-            return drained;
-        };
-        while drained.len() < limit {
-            match running.messages.try_recv() {
-                Ok(message) => {
-                    let ended = ends_search(&message);
-                    drained.push(message);
-                    if ended {
-                        *job = None;
-                        break;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    *job = None;
-                    break;
-                }
-            }
-        }
-        drained
-    }
-}
-
 pub struct Workbench {
     store: Store,
     explorer: ExplorerView,
-    editor_search: Option<SearchJob<SearchMessage>>,
     clipboard_unavailable_warned: bool,
     settings_path: Option<PathBuf>,
     last_settings_check: Instant,
@@ -177,9 +129,10 @@ pub struct Workbench {
     theme: ThemeState,
     ui_runtime: crate::ui::core::runtime::UiRuntime,
     ui_tree: crate::ui::core::tree::UiTree,
+    /// 放在 `runtime` 前面：退出时先叫停搜索，`runtime` 才不会等它搜完。
+    global_search: Option<Task<GlobalSearchMessage>>,
     runtime: AsyncRuntime,
     kernel_services: KernelServiceHost,
-    global_search: Option<SearchJob<GlobalSearchMessage>>,
     frame_layout: FrameLayout,
     render_cache: RenderCache,
     interaction: InteractionState,
@@ -243,13 +196,8 @@ impl Workbench {
 
         let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
-        let mut kernel_services = KernelServiceHost::new();
-        if let Some(wakeup) = runtime.wakeup() {
-            kernel_services.set_wakeup(wakeup);
-        }
+        let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
         let _ = kernel_services.register(ClipboardService::new());
-        let _ = kernel_services.register(SearchService::new(runtime.tokio_handle()));
-        let _ = kernel_services.register(GlobalSearchService::new(runtime.tokio_handle()));
         let _ = kernel_services.register(keybindings);
         if lsp_enabled() {
             let ctx = kernel_services.context();
@@ -287,7 +235,6 @@ impl Workbench {
         let mut workbench = Self {
             store,
             explorer: ExplorerView::new(),
-            editor_search: None,
             clipboard_unavailable_warned: false,
             settings_path,
             last_settings_check: Instant::now(),
@@ -302,9 +249,9 @@ impl Workbench {
             theme: ThemeState::new(terminal_colors),
             ui_runtime: crate::ui::core::runtime::UiRuntime::new(),
             ui_tree: crate::ui::core::tree::UiTree::new(),
+            global_search: None,
             runtime,
             kernel_services,
-            global_search: None,
             frame_layout: FrameLayout::default(),
             render_cache: RenderCache::default(),
             interaction: InteractionState::default(),

@@ -1,12 +1,13 @@
 use super::fs_ops;
 use super::message::{AppMessage, FileOp};
-use crate::core::wakeup::WakeupSender;
+use super::task::Task;
+use crate::core::wakeup::{WakeupSender, WakingSender};
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
-use crate::kernel::services::adapters::search::list_files;
+use crate::kernel::services::adapters::search::{list_files, search_workspace};
 use crate::kernel::services::ports::{
-    DirEntryInfo, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
+    DirEntryInfo, GlobalSearchMessage, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
 };
-use crate::models::{should_ignore, OpId};
+use crate::models::{should_ignore, Matcher, OpId};
 use ropey::Rope;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,25 +22,10 @@ pub struct AsyncRuntime {
     outbox: Outbox,
 }
 
-#[derive(Clone)]
-struct Outbox {
-    messages: Sender<AppMessage>,
-    wakeup: Option<WakeupSender>,
-}
+type Outbox = WakingSender<AppMessage>;
 
-impl Outbox {
-    fn send(&self, message: AppMessage) {
-        // 发不出去说明程序正在退出，结果没人要了。
-        if self.messages.send(message).is_ok() {
-            if let Some(wakeup) = &self.wakeup {
-                wakeup.wake();
-            }
-        }
-    }
-
-    fn send_failure(&self, op: FileOp, path: PathBuf, error: io::Error) {
-        self.send(AppMessage::FileOpFailed { op, path, error });
-    }
+fn send_failure(outbox: &Outbox, op: FileOp, path: PathBuf, error: io::Error) {
+    outbox.send(AppMessage::FileOpFailed { op, path, error });
 }
 
 impl AsyncRuntime {
@@ -49,7 +35,7 @@ impl AsyncRuntime {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let outbox = Outbox { messages, wakeup };
+        let outbox = Outbox::new(messages, wakeup);
         Ok(Self { runtime, outbox })
     }
 
@@ -58,7 +44,7 @@ impl AsyncRuntime {
     }
 
     pub fn wakeup(&self) -> Option<WakeupSender> {
-        self.outbox.wakeup.clone()
+        self.outbox.wakeup()
     }
 
     fn spawn(&self, job: impl FnOnce(&Outbox) + Send + 'static) {
@@ -75,7 +61,7 @@ impl AsyncRuntime {
     ) {
         self.spawn(move |outbox| match change(&path) {
             Ok(done) => outbox.send(done),
-            Err(error) => outbox.send_failure(op, path, error),
+            Err(error) => send_failure(outbox, op, path, error),
         });
     }
 
@@ -85,6 +71,13 @@ impl AsyncRuntime {
                 outbox.send(AppMessage::SyntaxParsed { tab_id, parsed });
             }
         });
+    }
+
+    pub fn search_workspace(&self, root: PathBuf, matcher: Matcher) -> Task<GlobalSearchMessage> {
+        let (task, reporter) = Task::new(self.wakeup());
+        self.runtime
+            .spawn_blocking(move || search_workspace(&root, &matcher, &reporter));
+        task
     }
 
     pub fn list_files(&self, root: PathBuf) {
@@ -125,7 +118,7 @@ impl AsyncRuntime {
             let result = fs_ops::write_rope(&path, &rope);
             let success = result.is_ok();
             if let Err(error) = result {
-                outbox.send_failure(FileOp::Save, path.clone(), error);
+                send_failure(outbox, FileOp::Save, path.clone(), error);
             }
             outbox.send(AppMessage::FileSaved {
                 pane,
@@ -196,13 +189,13 @@ impl AsyncRuntime {
                     LspResourceOp::DeleteFile { path, .. } => (FileOp::Delete, path, deleted(path)),
                 };
                 if let Err(error) = fs_ops::apply_resource_op(&op) {
-                    return outbox.send_failure(kind, path.clone(), error);
+                    return send_failure(outbox, kind, path.clone(), error);
                 }
                 outbox.send(done);
             }
             for LspWorkspaceFileEdit { path, edits } in edits {
                 if let Err(error) = fs_ops::apply_text_edits(&path, &edits, encoding) {
-                    return outbox.send_failure(FileOp::Edit, path, error);
+                    return send_failure(outbox, FileOp::Edit, path, error);
                 }
             }
         });

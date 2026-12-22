@@ -3,7 +3,8 @@ use crate::kernel::editor::{
     cursor_display_x_abs, EditorPaneState, EditorTabState, HighlightKind, HighlightSpan,
     SearchBarField, SearchBarMode, SearchBarState,
 };
-use crate::kernel::services::ports::{EditorConfig, Match};
+use crate::kernel::services::ports::EditorConfig;
+use crate::models::Match;
 use crate::models::{cursor_set, slice_to_cow};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
@@ -139,8 +140,12 @@ fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, t
     painter.fill_rect(area, base);
 
     let match_info = search_bar_match_info(state);
-    let case_indicator = if state.case_sensitive { "[Aa]" } else { "[aa]" };
-    let regex_indicator = if state.use_regex { "[.*]" } else { "[  ]" };
+    let case_indicator = if state.query.case_sensitive {
+        "[Aa]"
+    } else {
+        "[aa]"
+    };
+    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
 
     // Find 行：Search 整条、Replace 顶行共用；Replace 仅多画一行替换框。
     let find_row = Rect::new(area.x, area.y, area.w, 1);
@@ -202,7 +207,7 @@ fn paint_find_row(
     let muted_style = Style::default().fg(theme.palette_muted_fg);
 
     let (visible_text, _start) = windowed_search_text(
-        state.search_text.as_str(),
+        state.query.pattern.as_str(),
         state.cursor_pos,
         state.focused_field == SearchBarField::Search,
         row.w,
@@ -1126,15 +1131,19 @@ fn cursor_position_search_bar(area: Rect, state: &SearchBarState) -> Option<(u16
     }
 
     let match_info = search_bar_match_info(state);
-    let case_indicator = if state.case_sensitive { "[Aa]" } else { "[aa]" };
-    let regex_indicator = if state.use_regex { "[.*]" } else { "[  ]" };
+    let case_indicator = if state.query.case_sensitive {
+        "[Aa]"
+    } else {
+        "[aa]"
+    };
+    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
 
     match state.focused_field {
         SearchBarField::Search => {
             let y = area.y;
-            let cursor = state.cursor_pos.min(state.search_text.len());
+            let cursor = state.cursor_pos.min(state.query.pattern.len());
             let (_visible, start) = windowed_search_text(
-                state.search_text.as_str(),
+                state.query.pattern.as_str(),
                 cursor,
                 true,
                 area.w,
@@ -1142,7 +1151,7 @@ fn cursor_position_search_bar(area: Rect, state: &SearchBarState) -> Option<(u16
                 regex_indicator,
                 &match_info,
             );
-            let before = state.search_text.get(start..cursor).unwrap_or_default();
+            let before = state.query.pattern.get(start..cursor).unwrap_or_default();
 
             let prefix_w = "Find: ".width() as u16;
             let suffix_w = 1u16

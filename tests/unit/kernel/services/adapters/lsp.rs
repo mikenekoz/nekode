@@ -54,7 +54,7 @@ impl LaunchFixture {
         &self,
         configure: impl FnOnce(LspService) -> LspService,
     ) -> (String, Vec<String>, Option<serde_json::Value>) {
-        let host = KernelServiceHost::new();
+        let host = KernelServiceHost::new(None);
         let service = LspService::new(self.dir.path().to_path_buf(), host.context());
         let service = configure(service);
         let (language, key) = service.client_key_for_path(&self.path("main.go")).unwrap();
@@ -66,7 +66,7 @@ impl LaunchFixture {
 fn ready_lsp_client_for_request_tests(
     server: LspServerKind,
 ) -> (LspClient, std::sync::mpsc::Receiver<Message>) {
-    let host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let mut client = LspClient::new(PathBuf::from("."), server, host.context());
 
     let (tx, rx) = std::sync::mpsc::channel::<Message>();
@@ -93,7 +93,7 @@ fn ready_lsp_client_for_request_tests(
 
 #[test]
 fn lsp_restart_backoff_blocks_ensure_started() {
-    let host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let mut client = LspClient::new(
         PathBuf::from("."),
         LspServerKind::RustAnalyzer,
@@ -109,7 +109,7 @@ fn lsp_restart_backoff_blocks_ensure_started() {
 
 #[test]
 fn lsp_restart_backoff_is_capped() {
-    let host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let mut client = LspClient::new(
         PathBuf::from("."),
         LspServerKind::RustAnalyzer,
@@ -316,7 +316,7 @@ fn definition_preview_target_uses_location_link_target_range() {
 
 #[test]
 fn hover_definition_preview_for_trait_method_stops_before_next_top_level_item() {
-    let mut host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let ctx = host.context();
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -364,11 +364,8 @@ struct PressedState {
         &ctx,
     );
 
-    let msg = host.try_recv().expect("hover definition action");
-    match msg.payload {
-        crate::kernel::services::KernelMessagePayload::Action(
-            crate::kernel::Action::LspHoverDefinitionPreview { session, payload },
-        ) => {
+    match host.next_action().expect("hover definition action") {
+        crate::kernel::Action::LspHoverDefinitionPreview { session, payload } => {
             assert_eq!(session, 42);
             assert!(payload
                 .title
@@ -390,13 +387,13 @@ struct PressedState {
         other => panic!("expected hover definition preview action, got {other:?}"),
     }
 
-    assert!(matches!(host.try_recv(), Err(TryRecvError::Empty)));
+    assert!(host.next_action().is_none());
 }
 
 #[test]
 fn hover_definition_preview_for_python_function_keeps_decorator_and_stops_before_next_top_level_item(
 ) {
-    let mut host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let ctx = host.context();
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -442,11 +439,8 @@ class NextItem:
         &ctx,
     );
 
-    let msg = host.try_recv().expect("hover definition action");
-    match msg.payload {
-        crate::kernel::services::KernelMessagePayload::Action(
-            crate::kernel::Action::LspHoverDefinitionPreview { session, payload },
-        ) => {
+    match host.next_action().expect("hover definition action") {
+        crate::kernel::Action::LspHoverDefinitionPreview { session, payload } => {
             assert_eq!(session, 7);
             let code = match &payload.blocks[0] {
                 crate::kernel::services::ports::LspHoverBlock::Code { code, .. } => code,
@@ -476,7 +470,7 @@ class NextItem:
         other => panic!("expected hover definition preview action, got {other:?}"),
     }
 
-    assert!(matches!(host.try_recv(), Err(TryRecvError::Empty)));
+    assert!(host.next_action().is_none());
 }
 
 #[test]
@@ -611,15 +605,15 @@ fn settings_override_the_default_server_command() {
 fn missing_server_is_looked_up_once_until_settings_are_reloaded() {
     let fixture = LaunchFixture::new();
     let file = fixture.path("main.go");
-    let mut host = KernelServiceHost::new();
+    let host = KernelServiceHost::new(None);
     let mut service = LspService::new(fixture.dir.path().to_path_buf(), host.context());
     assert!(service.client_for_path_mut(&file).is_none());
-    assert!(host.try_recv().is_ok());
+    assert!(host.next_action().is_some());
 
     // 之后才装上：不会每次按键都去找，重新加载设置后才生效。
     fixture.install("home/go/bin/gopls");
     assert!(service.client_for_path_mut(&file).is_none());
-    assert!(host.try_recv().is_err());
+    assert!(host.next_action().is_none());
 
     service.reconfigure(None, Default::default());
     assert!(service.client_for_path_mut(&file).is_some());

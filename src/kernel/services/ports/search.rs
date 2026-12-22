@@ -1,85 +1,32 @@
+use crate::models::Match;
+use std::ops::Range;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Match {
-    pub start: usize,
-    pub end: usize,
-    pub line: usize,
-    pub col: usize,
-}
-
-impl Match {
-    pub fn new(start: usize, end: usize, line: usize, col: usize) -> Self {
-        Self {
-            start,
-            end,
-            line,
-            col,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum SearchMessage {
-    Matches {
-        search_id: u64,
-        matches: Vec<Match>,
-        is_final: bool,
-    },
-    Complete {
-        search_id: u64,
-        total: usize,
-    },
-    Cancelled {
-        search_id: u64,
-    },
-    Error {
-        search_id: u64,
-        message: String,
-    },
-}
-
-impl SearchMessage {
-    /// 这次搜索到此为止，不会再有消息。
-    pub fn ends_search(&self) -> bool {
-        !matches!(self, Self::Matches { .. })
-    }
+/// 一处匹配，连同它所在的那一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundLine {
+    pub at: Match,
+    /// 去掉了缩进，太长的只留匹配附近的一段。
+    pub text: String,
+    /// 匹配的部分在 `text` 里的位置。
+    pub highlight: Range<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub struct FileMatches {
     pub path: PathBuf,
-    pub matches: Vec<Match>,
+    pub matches: Vec<FoundLine>,
 }
 
 #[derive(Debug, Clone)]
 pub enum GlobalSearchMessage {
-    FileMatches {
-        search_id: u64,
-        file_matches: FileMatches,
-    },
-    Progress {
-        search_id: u64,
+    /// 又搜完了一批文件，结果按路径排列。
+    Found {
+        files: Vec<FileMatches>,
         files_searched: usize,
-        files_with_matches: usize,
     },
-    Complete {
-        search_id: u64,
-        total_files: usize,
-        total_matches: usize,
+    Finished {
+        /// 匹配太多，没有搜完。
+        is_truncated: bool,
     },
-    Cancelled {
-        search_id: u64,
-    },
-    Error {
-        search_id: u64,
-        message: String,
-    },
-}
-
-impl GlobalSearchMessage {
-    /// 这次搜索到此为止，不会再有消息。
-    pub fn ends_search(&self) -> bool {
-        !matches!(self, Self::FileMatches { .. } | Self::Progress { .. })
-    }
 }

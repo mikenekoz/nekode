@@ -106,36 +106,6 @@ fn test_tab_key_inserts_indent_unit() {
 }
 
 #[test]
-fn test_replace_is_undoable() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(1), PathBuf::from("test.txt"), "foo foo", &config);
-
-    let m = Match::new(0, 3, 0, 0);
-    assert!(tab.replace_current_match(&m, "bar", config.tab_size));
-    assert_eq!(tab.buffer.text(), "bar foo");
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "foo foo");
-}
-
-#[test]
-fn test_replace_with_empty_string_deletes_and_undo() {
-    let config = EditorConfig::default();
-    let mut tab =
-        EditorTabState::from_file(TabId::new(1), PathBuf::from("test.txt"), "foo foo", &config);
-
-    let m = Match::new(4, 7, 0, 4);
-    assert!(tab.replace_current_match(&m, "", config.tab_size));
-    assert_eq!(tab.buffer.text(), "foo ");
-
-    let (changed, _) = tab.apply_command(Command::Undo, 0, &config);
-    assert!(changed);
-    assert_eq!(tab.buffer.text(), "foo foo");
-}
-
-#[test]
 fn test_paste_over_selection_single_undo() {
     let config = EditorConfig::default();
     let mut tab =

@@ -12,12 +12,10 @@ use unicode_width::UnicodeWidthStr;
 pub(super) const SEARCH_NAV_BUTTONS_WIDTH: u16 = 8;
 
 pub(super) fn search_bar_match_info(state: &SearchBarState) -> String {
-    if state.searching {
-        "Searching...".to_string()
-    } else if let Some(err) = state.last_error.as_deref() {
-        format!("Error: {}", err)
+    if let Some(err) = state.last_error.as_deref() {
+        err.to_string()
     } else if state.matches.is_empty() {
-        if state.search_text.is_empty() {
+        if state.query.pattern.is_empty() {
             String::new()
         } else {
             "No results".to_string()
@@ -59,10 +57,14 @@ pub(super) fn search_bar_nav_origin(
     state: &SearchBarState,
 ) -> (u16, u16) {
     let match_info = search_bar_match_info(state);
-    let case_indicator = if state.case_sensitive { "[Aa]" } else { "[aa]" };
-    let regex_indicator = if state.use_regex { "[.*]" } else { "[  ]" };
+    let case_indicator = if state.query.case_sensitive {
+        "[Aa]"
+    } else {
+        "[aa]"
+    };
+    let regex_indicator = if state.query.is_regex { "[.*]" } else { "[  ]" };
     let (visible_text, _start) = windowed_search_text(
-        state.search_text.as_str(),
+        state.query.pattern.as_str(),
         state.cursor_pos,
         state.focused_field == SearchBarField::Search,
         area_w,

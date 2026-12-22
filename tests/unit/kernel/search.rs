@@ -1,22 +1,28 @@
 use super::*;
+use crate::models::Match;
 
 /// 搜到 `files` 个文件，每个 `matches_per_file` 处匹配。
 fn searched(files: usize, matches_per_file: usize) -> SearchState {
     let mut state = SearchState::default();
     state.list.set_view_height(20);
-    state.set_active_search_id(1);
-    for file_index in 0..files {
-        let matches = (0..matches_per_file)
-            .map(|line| Match::new(line * 8, line * 8 + 3, line, 0))
-            .collect();
-        state.apply_message(GlobalSearchMessage::FileMatches {
-            search_id: 1,
-            file_matches: FileMatches {
-                path: PathBuf::from(format!("file_{file_index}.rs")),
-                matches,
-            },
-        });
-    }
+    let found = |line| FoundLine {
+        at: Match {
+            start: line * 8,
+            end: line * 8 + 3,
+            line,
+            col: 0,
+        },
+        text: "abc".to_string(),
+        highlight: 0..3,
+    };
+    let files = (0..files).map(|index| FileMatches {
+        path: PathBuf::from(format!("file_{index}.rs")),
+        matches: (0..matches_per_file).map(found).collect(),
+    });
+    state.apply_message(GlobalSearchMessage::Found {
+        files: files.collect(),
+        files_searched: 10,
+    });
     state
 }
 
@@ -63,14 +69,18 @@ fn toggling_on_a_match_row_does_nothing() {
 }
 
 #[test]
-fn messages_from_a_previous_search_are_ignored() {
-    let mut state = searched(1, 1);
-    let rows = state.list.row_count();
-    let changed = state.apply_message(GlobalSearchMessage::Error {
-        search_id: 0,
-        message: "stale".to_string(),
-    });
-    assert!(!changed);
-    assert_eq!(state.last_error, None);
-    assert_eq!(state.list.row_count(), rows);
+fn a_new_search_starts_from_nothing() {
+    let mut state = searched(2, 3);
+    state.apply_message(GlobalSearchMessage::Finished { is_truncated: true });
+    assert_eq!(state.total_matches(), 6);
+    assert!(state.is_truncated && !state.searching);
+
+    state.query = "abc".to_string();
+    assert!(state.begin_search().is_some());
+    assert!(state.searching && !state.is_truncated);
+    assert_eq!((state.total_matches(), state.list.row_count()), (0, 0));
+
+    state.query.clear();
+    assert!(state.begin_search().is_none());
+    assert!(!state.searching);
 }

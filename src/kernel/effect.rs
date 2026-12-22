@@ -1,4 +1,3 @@
-use ropey::Rope;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -7,7 +6,7 @@ use crate::kernel::services::ports::{
     LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspPositionEncoding, LspRange,
     LspResourceOp, LspWorkspaceFileEdit,
 };
-use crate::models::OpId;
+use crate::models::{Matcher, OpId};
 
 #[derive(Debug, Clone)]
 pub enum Effect {
@@ -34,20 +33,12 @@ pub enum Effect {
     ListFiles {
         root: PathBuf,
     },
+    /// 开始新的全局搜索；上一次的随之停下。
     StartGlobalSearch {
         root: PathBuf,
-        pattern: String,
-        case_sensitive: bool,
-        use_regex: bool,
+        matcher: Matcher,
     },
-    StartEditorSearch {
-        pane: usize,
-        rope: Rope,
-        pattern: String,
-        case_sensitive: bool,
-        use_regex: bool,
-    },
-    CancelEditorSearch,
+    CancelGlobalSearch,
     ParseSyntax {
         tab_id: TabId,
         job: ParseJob,

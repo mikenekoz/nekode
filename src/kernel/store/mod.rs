@@ -97,7 +97,6 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspServerPhase { .. } => "kernel.action.lsp_server_phase",
         Action::LspProgress { .. } => "kernel.action.lsp_progress",
         Action::SearchMessage(_) => "kernel.action.search_message",
-        Action::SearchStarted { .. } => "kernel.action.search_started",
         Action::DirLoaded { .. } => "kernel.action.dir_loaded",
         Action::DirLoadError { .. } => "kernel.action.dir_load_error",
         _ => "kernel.action.other",
@@ -446,11 +445,9 @@ impl Store {
                 DispatchResult::changed(true)
             }
             Action::JumpToLine(line) => self.jump_to_line(line, None),
-            Action::SearchStarted { search_id } => {
-                DispatchResult::changed(self.state.search.set_active_search_id(search_id))
-            }
             Action::SearchMessage(msg) => {
-                DispatchResult::changed(self.state.search.apply_message(msg))
+                self.state.search.apply_message(msg);
+                DispatchResult::changed(true)
             }
             Action::ListClickRow { kind, row } => {
                 DispatchResult::changed(self.state.overlay_list_mut(kind).click_row(row))
@@ -599,7 +596,7 @@ impl Store {
                 self.state.ui.sidebar_visible = true;
                 DispatchResult::changed(true)
             }
-            Command::FocusSearch => DispatchResult::changed(self.open_overlay(OverlayKind::Search)),
+            Command::FocusSearch => self.search_workspace(),
             Command::FocusEditor => {
                 let mut changed = self.state.ui.focus != FocusTarget::Editor;
                 self.state.ui.focus = FocusTarget::Editor;

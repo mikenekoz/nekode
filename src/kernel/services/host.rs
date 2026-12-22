@@ -1,36 +1,37 @@
 use crate::core::service::Result as ServiceResult;
+use crate::core::wakeup::{WakeupSender, WakingSender};
 use crate::core::{Service, ServiceRegistry};
+use crate::kernel::Action;
+use std::sync::mpsc::{channel, Receiver};
 
-use super::bus::{kernel_bus, KernelBusReceiver, KernelBusSender, KernelMessage};
-use std::sync::mpsc::TryRecvError;
-
-use crate::core::wakeup::WakeupSender;
-
+/// 各个服务的家，以及它们发来的动作。
 pub struct KernelServiceHost {
     registry: ServiceRegistry,
-    bus: KernelBusSender,
-    rx: KernelBusReceiver,
+    context: KernelServiceContext,
+    actions: Receiver<Action>,
 }
 
+/// 交给服务的一头：从任何线程都能派发动作。
 #[derive(Clone)]
 pub struct KernelServiceContext {
-    bus: KernelBusSender,
+    actions: WakingSender<Action>,
 }
 
 impl KernelServiceHost {
-    pub fn new() -> Self {
-        let (bus, rx) = kernel_bus();
+    pub fn new(wakeup: Option<WakeupSender>) -> Self {
+        let (sender, actions) = channel();
+        let context = KernelServiceContext {
+            actions: WakingSender::new(sender, wakeup),
+        };
         Self {
             registry: ServiceRegistry::new(),
-            bus,
-            rx,
+            context,
+            actions,
         }
     }
 
     pub fn context(&self) -> KernelServiceContext {
-        KernelServiceContext {
-            bus: self.bus.clone(),
-        }
+        self.context.clone()
     }
 
     pub fn register<S: Service + 'static>(&mut self, service: S) -> ServiceResult<()> {
@@ -45,23 +46,14 @@ impl KernelServiceHost {
         self.registry.get_mut::<S>()
     }
 
-    pub fn try_recv(&mut self) -> Result<KernelMessage, TryRecvError> {
-        self.rx.try_recv()
-    }
-
-    pub fn set_wakeup(&mut self, sender: WakeupSender) {
-        self.bus.set_wakeup(sender);
-    }
-}
-
-impl Default for KernelServiceHost {
-    fn default() -> Self {
-        Self::new()
+    /// 服务发来的下一个动作。
+    pub fn next_action(&self) -> Option<Action> {
+        self.actions.try_recv().ok()
     }
 }
 
 impl KernelServiceContext {
-    pub fn dispatch(&self, action: crate::kernel::Action) {
-        let _ = self.bus.send_action(action);
+    pub fn dispatch(&self, action: Action) {
+        self.actions.send(action);
     }
 }

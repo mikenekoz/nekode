@@ -3,7 +3,7 @@ use crate::kernel::editor::{
     EditorPaneState, EditorTabState, HighlightKind, HighlightSpan, SearchBarMode, SnippetTabstop,
     TabId,
 };
-use crate::kernel::services::ports::{EditorConfig, Match};
+use crate::kernel::services::ports::EditorConfig;
 use crate::models::{Granularity, Selection};
 use crate::ui::backend::test::TestBackend;
 use crate::ui::backend::Backend;
@@ -86,8 +86,8 @@ fn paint_editor_pane_search_bar_draws_find_label() {
     let config = EditorConfig::default();
     let mut pane = EditorPaneState::new();
     pane.search_bar.show(SearchBarMode::Search);
-    pane.search_bar.search_text = "abc".to_string();
-    pane.search_bar.cursor_pos = pane.search_bar.search_text.len();
+    pane.search_bar.query.pattern = "abc".to_string();
+    pane.search_bar.cursor_pos = pane.search_bar.query.pattern.len();
 
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 40, 10), &pane, &config);
 
@@ -160,8 +160,9 @@ fn paint_editor_pane_search_matches_use_match_and_current_match_backgrounds() {
     pane.active = 0;
 
     pane.search_bar.show(SearchBarMode::Search);
-    pane.search_bar.search_text = "hello".to_string();
-    pane.search_bar.matches = vec![Match::new(0, 5, 0, 0), Match::new(12, 17, 0, 12)];
+    pane.search_bar.query.pattern = "hello".to_string();
+    let matcher = pane.search_bar.query.compile().unwrap();
+    pane.search_bar.matches = matcher.find("hello world hello").collect();
     pane.search_bar.current_match_index = Some(1);
 
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 40, 6), &pane, &config);
@@ -250,8 +251,9 @@ fn paint_editor_pane_selection_background_overrides_search_match_background() {
     pane.active = 0;
 
     pane.search_bar.show(SearchBarMode::Search);
-    pane.search_bar.search_text = "hello".to_string();
-    pane.search_bar.matches = vec![Match::new(0, 5, 0, 0), Match::new(12, 17, 0, 12)];
+    pane.search_bar.query.pattern = "hello".to_string();
+    let matcher = pane.search_bar.query.compile().unwrap();
+    pane.search_bar.matches = matcher.find("hello world hello").collect();
     pane.search_bar.current_match_index = Some(1);
 
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 40, 6), &pane, &config);

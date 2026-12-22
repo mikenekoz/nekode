@@ -1,6 +1,6 @@
 use crate::core::Command;
 use crate::kernel::services::ports::EditorConfig;
-use crate::kernel::{Action, AppState, Effect, FocusTarget, Store};
+use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, Store};
 use crate::models::FileTree;
 use std::path::PathBuf;
 
@@ -43,14 +43,44 @@ fn deleting_the_whole_query_clears_the_search() {
     let mut store = store();
     run(&mut store, Command::FocusSearch);
     let effects = input(&mut store, "ab");
-    let searched = |effects: &[Effect]| match effects {
-        [Effect::StartGlobalSearch { pattern, .. }] => Some(pattern.clone()),
-        _ => None,
-    };
-    assert_eq!(searched(&effects).as_deref(), Some("ab"));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::StartGlobalSearch { .. }]
+    ));
     let effects = run(&mut store, Command::OverlayBackspace);
-    assert_eq!(searched(&effects).as_deref(), Some("a"));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::StartGlobalSearch { .. }]
+    ));
+    assert_eq!(store.state().search.query, "a");
     let effects = run(&mut store, Command::OverlayBackspace);
-    assert!(effects.is_empty());
+    assert!(matches!(effects.as_slice(), [Effect::CancelGlobalSearch]));
     assert!(!store.state().search.searching);
+}
+
+#[test]
+fn searching_with_a_selection_looks_for_it() {
+    let mut store = store();
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: PathBuf::from("/ws/a.txt"),
+        content: "one two\nthree".to_string(),
+    }));
+    run(&mut store, Command::ExtendSelectionWordRight);
+    let effects = run(&mut store, Command::FocusSearch);
+    assert_eq!(store.state().search.query.trim(), "one");
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::StartGlobalSearch { .. }]
+    ));
+
+    // 选了多行就不拿来搜索。
+    store = self::store();
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: PathBuf::from("/ws/a.txt"),
+        content: "one two\nthree".to_string(),
+    }));
+    run(&mut store, Command::SelectAll);
+    assert!(run(&mut store, Command::FocusSearch).is_empty());
 }

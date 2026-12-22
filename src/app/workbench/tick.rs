@@ -1,9 +1,7 @@
 use super::settings_parse::{parse_settings, ParsedSettings};
-use super::{SearchJob, Workbench};
+use super::Workbench;
 use crate::kernel::lsp_status::LspProgressUpdate;
 use crate::kernel::services::adapters::{FileWatchEvent, KeybindingService, LspService};
-use crate::kernel::services::ports::{GlobalSearchMessage, SearchMessage};
-use crate::kernel::services::KernelMessagePayload;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use std::time::Instant;
 
@@ -12,17 +10,13 @@ impl Workbench {
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
         changed |= self.poll_file_watcher();
-        changed |= self.poll_editor_search();
-        changed |= self.poll_global_search();
-        changed |= self.poll_kernel_bus();
+        changed |= self.poll_background();
         changed |= self.poll_settings();
         changed |= self.store.tick();
         self.poll_lsp_refresh();
         changed |= self.poll_idle_hover();
         changed |= self.poll_definition_jump_highlight();
         changed |= self.poll_outline();
-        changed |= self.minimap.poll();
-        changed |= self.pictures.poll();
         self.track_recent_file();
         self.poll_completion_rank_save();
 
@@ -64,53 +58,30 @@ impl Workbench {
         changed
     }
 
-    fn poll_editor_search(&mut self) -> bool {
-        let pane = self.active_editor_pane();
-        let messages = SearchJob::drain(
-            &mut self.editor_search,
-            super::MAX_EDITOR_SEARCH_DRAIN_PER_TICK,
-            SearchMessage::ends_search,
-        );
-        let mut changed = false;
-        for message in messages {
-            changed |= self.dispatch_editor(EditorAction::SearchMessage { pane, message });
-        }
-        changed
-    }
-
     fn poll_global_search(&mut self) -> bool {
-        let messages = SearchJob::drain(
-            &mut self.global_search,
-            super::MAX_GLOBAL_SEARCH_DRAIN_PER_TICK,
-            GlobalSearchMessage::ends_search,
-        );
-        let mut changed = false;
+        let messages = self.global_search.iter().flat_map(|task| task.results());
+        let messages: Vec<_> = messages.collect();
+        let changed = !messages.is_empty();
         for message in messages {
-            changed |= self.dispatch_kernel(KernelAction::SearchMessage(message));
+            self.dispatch_kernel(KernelAction::SearchMessage(message));
         }
         changed
     }
 
     /// 后台有结果送到，主循环被叫醒时调用。
     pub fn poll_background(&mut self) -> bool {
-        self.poll_kernel_bus() | self.minimap.poll() | self.pictures.poll()
+        self.poll_kernel_bus()
+            | self.poll_global_search()
+            | self.minimap.poll()
+            | self.pictures.poll()
     }
 
     fn poll_kernel_bus(&mut self) -> bool {
         let mut changed = false;
         for _ in 0..super::MAX_KERNEL_BUS_DRAIN_PER_TICK {
-            let Ok(message) = self.kernel_services.try_recv() else {
+            let Some(action) = self.kernel_services.next_action() else {
                 break;
             };
-            let queue_wait = message.enqueued_at.elapsed();
-            if queue_wait.as_millis() > 1 {
-                tracing::debug!(
-                    queue_wait_ms = queue_wait.as_millis() as u64,
-                    target = "lsp.pipeline",
-                    "kernel bus queue wait"
-                );
-            }
-            let KernelMessagePayload::Action(action) = message.payload;
             let is_progress_end = matches!(
                 &action,
                 KernelAction::LspProgress {

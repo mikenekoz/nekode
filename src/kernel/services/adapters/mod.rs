@@ -14,6 +14,5 @@ pub use file_watcher::{FileWatchEvent, FileWatcherService};
 pub use keybinding::{KeybindingContext, KeybindingService};
 pub use lsp::LspService;
 pub use recent_files::RecentFiles;
-pub use runtime::{is_same_entry, AppMessage, AsyncRuntime, FileOp};
-pub use search::{GlobalSearchService, SearchService, SearchTask};
+pub use runtime::{is_same_entry, AppMessage, AsyncRuntime, FileOp, Task};
 pub use settings::{ensure_settings_file, get_settings_path};

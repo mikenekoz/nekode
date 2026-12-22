@@ -871,12 +871,6 @@ fn test_editor_search_bar_nav_buttons_click_dispatches_commands() {
         let _ = workbench.handle_input(&InputEvent::Key(ev));
     }
 
-    drive_until(&mut workbench, &rx, Duration::from_secs(2), |w| {
-        w.store.state().editor.pane(0).is_some_and(|p| {
-            p.search_bar.visible && !p.search_bar.searching && p.search_bar.matches.len() >= 2
-        })
-    });
-
     render_once(&mut workbench, 120, 40);
 
     let (prev_x, row) = search_bar_button_pos(&workbench, SearchBarHitResult::PrevMatch)
@@ -976,11 +970,11 @@ fn test_global_search_runs_async_task_and_populates_results() {
 
     drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
         let s = &w.store.state().search;
-        !s.searching && s.total_matches > 0 && s.list.row_count() > 0
+        !s.searching && s.total_matches() > 0 && s.list.row_count() > 0
     });
 
     let s = &workbench.store.state().search;
-    assert!(s.total_matches >= 2);
+    assert!(s.total_matches() >= 2);
     assert!(s.list.row_count() > 0);
 }
 

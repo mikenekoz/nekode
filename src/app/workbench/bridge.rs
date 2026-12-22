@@ -1,13 +1,10 @@
-use super::{SearchJob, Workbench};
+use super::Workbench;
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
-use crate::kernel::services::adapters::{
-    is_same_entry, ClipboardService, GlobalSearchService, SearchService,
-};
+use crate::kernel::services::adapters::{is_same_entry, ClipboardService};
 use crate::kernel::state::{ConfirmDialog, DialogChoice, PendingAction};
 use crate::kernel::{Action as KernelAction, EditorAction, Effect as KernelEffect};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Instant;
 
 impl Workbench {
@@ -179,47 +176,10 @@ impl Workbench {
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
             KernelEffect::ListFiles { root } => self.runtime.list_files(root),
-            KernelEffect::StartGlobalSearch {
-                root,
-                pattern,
-                case_sensitive,
-                use_regex,
-            } => {
-                // 先丢掉旧任务再开新的，旧搜索随之取消。
-                self.global_search = None;
-                let Some(service) = self.kernel_services.get::<GlobalSearchService>() else {
-                    return;
-                };
-                let (tx, messages) = mpsc::sync_channel(super::GLOBAL_SEARCH_CHANNEL_CAP);
-                let task = service.search_in_dir(root, pattern, case_sensitive, use_regex, tx);
-                let search_id = task.id();
-                self.global_search = Some(SearchJob {
-                    _task: task,
-                    messages,
-                });
-                self.dispatch_kernel(KernelAction::SearchStarted { search_id });
+            KernelEffect::StartGlobalSearch { root, matcher } => {
+                self.global_search = Some(self.runtime.search_workspace(root, matcher));
             }
-            KernelEffect::StartEditorSearch {
-                pane,
-                rope,
-                pattern,
-                case_sensitive,
-                use_regex,
-            } => {
-                self.editor_search = None;
-                let Some(service) = self.kernel_services.get::<SearchService>() else {
-                    return;
-                };
-                let (tx, messages) = mpsc::sync_channel(super::EDITOR_SEARCH_CHANNEL_CAP);
-                let task = service.search_in_rope(rope, pattern, case_sensitive, use_regex, tx);
-                let search_id = task.id();
-                self.editor_search = Some(SearchJob {
-                    _task: task,
-                    messages,
-                });
-                self.dispatch_editor(EditorAction::SearchStarted { pane, search_id });
-            }
-            KernelEffect::CancelEditorSearch => self.editor_search = None,
+            KernelEffect::CancelGlobalSearch => self.global_search = None,
 
             KernelEffect::SetClipboardText(text) => self.set_clipboard_text(&text),
             KernelEffect::RequestClipboardText { pane } => {
