@@ -8,3 +8,5 @@ AGENTS.md
 .gitignore
 .worktrees/
 profile.json.gz
+reports/
+research_notes/
