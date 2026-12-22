@@ -1,4 +1,3 @@
-use super::state::is_picture;
 use super::Workbench;
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
@@ -128,11 +127,7 @@ impl Workbench {
     fn run_effect(&mut self, effect: KernelEffect) {
         match effect {
             KernelEffect::LoadFile(path) => self.open_file(path),
-            KernelEffect::EditFile(path) if is_picture(&path) => self.open_file(path),
-            KernelEffect::EditFile(path) => {
-                self.mascot.hold(true);
-                self.runtime.edit_file(path);
-            }
+            KernelEffect::EditFile(path) => self.edit_file(path),
             KernelEffect::SaveCopy {
                 path,
                 rope,

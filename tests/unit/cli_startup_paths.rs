@@ -46,8 +46,33 @@ fn a_file_elsewhere_opens_in_its_own_directory() {
 }
 
 #[test]
-fn a_missing_path_is_an_error() {
+fn a_file_that_does_not_exist_yet_can_be_opened() {
     let (_dir, cwd) = workspace();
-    let err = resolve_startup_paths(&cwd, Some("nope")).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    let (_other, elsewhere) = workspace();
+    let outside = elsewhere.join("workspace/new.txt");
+    for (arg, root, file) in [
+        ("new.txt", &cwd, cwd.join("new.txt")),
+        ("workspace/new.txt", &cwd, cwd.join("workspace/new.txt")),
+        (
+            outside.to_str().unwrap(),
+            &elsewhere.join("workspace"),
+            outside.clone(),
+        ),
+    ] {
+        let startup = resolve_startup_paths(&cwd, Some(arg)).unwrap();
+        assert_eq!(
+            (&startup.root, startup.open_file),
+            (root, Some(file)),
+            "{arg}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_folder_is_an_error() {
+    let (_dir, cwd) = workspace();
+    for arg in ["nope/new.txt", "nope/"] {
+        let err = resolve_startup_paths(&cwd, Some(arg)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{arg}");
+    }
 }

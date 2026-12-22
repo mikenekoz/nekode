@@ -24,6 +24,8 @@ use nekode::tui::{self, terminal_guard::TerminationSignal};
 use nekode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
 use nekode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
 
+const USAGE: &str = "Usage: nekode [path]";
+
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
@@ -49,7 +51,7 @@ fn main() -> io::Result<()> {
     }
 
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("Usage: nekode [path]\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file.");
+        println!("{USAGE}\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file. A file that does not exist yet is\ncreated when you save it.");
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
@@ -57,7 +59,12 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     if args.len() > 1 {
-        eprintln!("error: too many arguments\n\nUsage: nekode [path]");
+        eprintln!("error: too many arguments\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    let path = args.first().map(String::as_str);
+    if let Some(option) = path.filter(|path| path.starts_with('-') && !Path::new(path).exists()) {
+        eprintln!("error: unknown option {option}\n\n{USAGE}");
         std::process::exit(2);
     }
 
@@ -68,15 +75,14 @@ fn main() -> io::Result<()> {
 
     if !flag("NEKODE_DISABLE_SETTINGS") {
         if let Err(error) = adopt_old_files() {
-            tracing::warn!(%error, "could not copy the settings from before the rename");
+            tracing::warn!(%error, "could not bring over the files of an older version");
         }
     }
 
-    let startup =
-        resolve_startup_paths(&cwd, args.first().map(String::as_str)).unwrap_or_else(|e| {
-            eprintln!("error: invalid path: {e}");
-            std::process::exit(1);
-        });
+    let startup = resolve_startup_paths(&cwd, path).unwrap_or_else(|e| {
+        eprintln!("error: cannot open {}: {e}", path.unwrap_or("."));
+        std::process::exit(1);
+    });
 
     tracing::info!(
         root = %startup.root.display(),
@@ -272,7 +278,7 @@ fn run_app(
     };
     let mut session = Session::open(&startup.root, colors, wakeup_tx)?;
     match startup.open_file {
-        Some(path) => session.workbench.open_file(path),
+        Some(path) => session.workbench.edit_file(path),
         None => session.workbench.restore_session(),
     }
     let result = run_session(&mut session, terminal, host, window, term_rx, &wakeup_rx);
@@ -358,8 +364,13 @@ fn run_session(
 fn resolve_startup_paths(cwd: &Path, arg: Option<&str>) -> io::Result<StartupPaths> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let path = arg.map_or_else(|| cwd.clone(), |arg| cwd.join(arg));
-    let is_dir = std::fs::metadata(&path)?.is_dir();
-    let path = path.canonicalize().unwrap_or(path);
+    let (path, is_dir) = match std::fs::metadata(&path) {
+        Ok(found) => (path.canonicalize().unwrap_or(path), found.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            (new_file_path(&path).ok_or(error)?, false)
+        }
+        Err(error) => return Err(error),
+    };
     if is_dir {
         return Ok(StartupPaths {
             root: path,
@@ -375,6 +386,13 @@ fn resolve_startup_paths(cwd: &Path, arg: Option<&str>) -> io::Result<StartupPat
         root,
         open_file: Some(path),
     })
+}
+
+/// 还没有的文件，存盘时才建。放它的文件夹得已经在了。
+fn new_file_path(path: &Path) -> Option<PathBuf> {
+    let is_folder = path.to_string_lossy().ends_with(std::path::is_separator);
+    let name = path.file_name().filter(|_| !is_folder)?;
+    Some(path.parent()?.canonicalize().ok()?.join(name))
 }
 
 #[cfg(test)]

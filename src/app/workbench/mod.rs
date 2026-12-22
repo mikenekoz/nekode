@@ -286,6 +286,16 @@ impl Workbench {
         }
     }
 
+    /// 打开文件；还没有这个文件就先开一个空的，存盘时才建。
+    pub fn edit_file(&mut self, path: PathBuf) {
+        if is_picture(&path) {
+            self.pictures.view(path);
+        } else {
+            self.mascot.hold(true);
+            self.runtime.edit_file(path);
+        }
+    }
+
     pub fn handle_message(&mut self, msg: AppMessage) {
         match msg {
             AppMessage::DirLoaded { path, entries } => {
