@@ -2106,3 +2106,70 @@ fn the_server_hears_about_files_changed_on_disk() {
         told.any(|line| line.contains("/b.rs"))
     });
 }
+
+/// 打开内容是 `text` 的 a.rs，等服务器准备好。返回第一个词在屏幕上的位置。
+fn ready_on_screen(dir: &Path, text: &str) -> (Workbench, mpsc::Receiver<AppMessage>, (u16, u16)) {
+    let a_path = dir.join("a.rs");
+    std::fs::write(&a_path, text).unwrap();
+    let (mut workbench, rx) = start(dir);
+    open(&mut workbench, &a_path);
+    render_once(&mut workbench, 120, 40);
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
+        !w.state().lsp.server_capabilities.is_empty()
+    });
+    let word = text.split_whitespace().next().unwrap();
+    let at = find_text_position(&mut workbench, 120, 40, word).expect("the text is shown");
+    (workbench, rx, at)
+}
+
+fn point(workbench: &mut Workbench, kind: MouseEventKind, (column, row): (u16, u16)) {
+    let _ = workbench.handle_input(&InputEvent::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }));
+}
+
+#[test]
+fn an_idle_hover_needs_a_new_mouse_movement() {
+    let dir = tempdir().unwrap();
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    let (mut workbench, rx, word) = ready_on_screen(dir.path(), &"name\n".repeat(100));
+    let asked = || trace_count(&trace_path, "request textDocument/hover");
+    let mut expected = 0;
+    for dismiss in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+        point(&mut workbench, MouseEventKind::Moved, word);
+        expected += 1;
+        drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
+            asked() == expected
+        });
+        // 按键收起说明，或者滚走了，都不该自己再弹出来。
+        press(&mut workbench, KeyCode::Esc);
+        point(&mut workbench, dismiss, word);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(800) {
+            drain_runtime_messages(&mut workbench, &rx);
+            workbench.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(asked(), expected);
+    }
+}
+
+#[test]
+fn moving_the_mouse_after_typing_does_not_lose_the_refresh() {
+    let dir = tempdir().unwrap();
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    let (mut workbench, rx, word) = ready_on_screen(dir.path(), "name\n");
+    let asked = || trace_count(&trace_path, "request textDocument/inlayHint");
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| asked() > 0);
+    let before = asked();
+    press(&mut workbench, KeyCode::Char('x'));
+    point(&mut workbench, MouseEventKind::Moved, word);
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |_| {
+        asked() > before
+    });
+}

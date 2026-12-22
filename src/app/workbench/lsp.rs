@@ -193,14 +193,15 @@ impl Workbench {
     }
 
     pub(super) fn poll_lsp_refresh(&mut self) {
+        // 去别处了就先欠着，回来再刷新。
+        if !self.editor_in_front() {
+            return;
+        }
         let now = Instant::now();
         let debounce = &mut self.lsp_sync.debounce;
         let is_due = |deadline: &mut Instant| *deadline <= now;
         let inlay_hints = debounce.inlay_hints.take_if(is_due);
         let folding_range = debounce.folding_range.take_if(is_due);
-        if !self.editor_in_front() {
-            return;
-        }
         if inlay_hints.is_some() {
             self.run_command(Command::LspInlayHints);
         }
@@ -244,7 +245,8 @@ impl Workbench {
         let occupied =
             ui.completion.is_active() || ui.signature_help.text.is_some() || ui.hover.is_active();
         if occupied
-            || !self.editor_in_front()
+            || ui.focus != FocusTarget::Editor
+            || !self.shows_cursor_popups()
             || self.last_input_at.elapsed() < super::HOVER_IDLE_DELAY
         {
             return false;

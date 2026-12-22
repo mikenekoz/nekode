@@ -2867,3 +2867,38 @@ fn tabs_can_be_reordered_while_the_sidebar_is_hidden() {
     assert_eq!(titles, ["b.txt", "a.txt"]);
 }
 
+#[test]
+fn a_covered_hover_popup_neither_opens_nor_takes_the_wheel() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "fn main() {}\n")]);
+    workbench.dispatch_kernel(KernelAction::LspHover {
+        session: 1,
+        section: crate::kernel::state::HoverSection::Description,
+        blocks: vec![crate::kernel::services::ports::LspHoverBlock::Markdown(
+            "docs".to_string(),
+        )],
+    });
+    workbench.ui.hover_popup.last_anchor = Some((40, 5));
+    render_once(&mut workbench, 120, 40);
+    let shows_popup = |workbench: &Workbench| {
+        let viewport = &workbench.ui.hover_popup.viewport;
+        (0..40).any(|y| (0..120).any(|x| viewport.contains(x, y)))
+    };
+    assert!(shows_popup(&workbench));
+    workbench.review.is_open = true;
+    render_once(&mut workbench, 120, 40);
+    assert!(!shows_popup(&workbench));
+}
+
+#[test]
+fn a_refresh_that_falls_due_elsewhere_waits_for_the_editor() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "fn main() {}\n")]);
+    workbench.lsp_sync.debounce.inlay_hints = Some(Instant::now());
+    workbench.run_command(Command::FocusExplorer);
+    workbench.tick();
+    assert!(workbench.lsp_sync.debounce.inlay_hints.is_some());
+    workbench.run_command(Command::FocusEditor);
+    workbench.tick();
+    assert!(workbench.lsp_sync.debounce.inlay_hints.is_none());
+}

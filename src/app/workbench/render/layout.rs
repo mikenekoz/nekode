@@ -76,6 +76,10 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
             workbench.paint_hover_popup(&mut painter, area);
             backend.draw(area, painter.cmds());
         }
+    } else {
+        // 没画出来的小窗不能再接着滚轮。
+        workbench.ui.hover_popup.viewport.hide();
+        workbench.ui.completion_doc.viewport.hide();
     }
 
     if workbench.store.state().ui.context_menu.visible {
@@ -145,7 +149,7 @@ fn render_main(workbench: &mut Workbench, backend: &mut dyn Backend, main_area: 
 
 impl Workbench {
     /// 补全、悬停这类跟着光标的小窗，在别的东西盖住编辑区时不显示。
-    fn shows_cursor_popups(&self) -> bool {
+    pub(in super::super) fn shows_cursor_popups(&self) -> bool {
         let ui = &self.store.state().ui;
         let is_covered = ui.command_line.active
             || ui.overlay.is_visible()

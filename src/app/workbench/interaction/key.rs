@@ -70,12 +70,12 @@ fn completed_step(tab: &EditorTabState, caret: usize) -> Option<Step> {
 }
 
 impl Workbench {
-    /// 用户有了新动作：停下等着触发的刷新，收起悬停说明。返回界面是否变了。
+    /// 用户有了新动作：收起悬停说明，鼠标再动才会重新显示。返回界面是否变了。
     pub(in super::super) fn record_user_input(&mut self) -> bool {
         self.last_input_at = Instant::now();
         self.ui.hover_popup.last_request = None;
         self.ui.hover_popup.last_anchor = None;
-        self.lsp_sync.debounce = Default::default();
+        self.ui.hover_popup.target = None;
         self.with_lsp(|service| service.cancel_hover());
         self.store.state().ui.hover.is_active() && self.dispatch_kernel(KernelAction::LspHoverClear)
     }
