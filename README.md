@@ -20,6 +20,7 @@
 - [Usage Guide](#usage-guide)
   - [Keybindings](#keybindings)
   - [Command Line](#command-line)
+  - [Reviewing Changes](#reviewing-changes)
   - [Mouse Support](#mouse-support)
 - [Core Features](#core-features)
 - [Configuration](#configuration)
@@ -97,6 +98,9 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `Ctrl + Shift + f` | Open the global search overlay, searching for the selected text if there is any |
 | `Ctrl + j` | Open the diagnostics (Problems) overlay |
 | `F8` / `Shift + F8` | Go to the next / previous problem |
+| `F7` / `Shift + F7` | Go to the next / previous uncommitted change |
+| `F6` | Show / hide the old code of the change at the cursor |
+| `Ctrl + Shift + d` | Review all uncommitted changes (see [Reviewing Changes](#reviewing-changes)) |
 | `Ctrl + o` / `Alt + ←` | Go back to where you were before a jump |
 | `Ctrl + i` / `Alt + →` | Go forward (`Ctrl + i` needs a terminal with the enhanced keyboard protocol) |
 | `Esc` | Close the current overlay / search bar / completion, etc. |
@@ -211,7 +215,24 @@ Signature help and Format Document / Selection have no default key; run them fro
 * **Abbreviations**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:e` is quick open, `:bd` closes the tab, and `:bn` / `:bp` switch tabs.
 * **Line numbers**: `:42` goes to line 42, `:42:7` to column 7 of that line.
 
-Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
+Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
+
+### Reviewing Changes
+
+In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one long page you can read from top to bottom. Old and new code are side by side when the window is wide enough and stacked otherwise. The list on the right shows each file with its added and removed line counts; click one to go there. Unchanged code is folded and opens on click; clicking a file header folds the whole file.
+
+| Key | Action |
+| --- | --- |
+| `n` / `p` (or `F7` / `Shift + F7`) | Next / previous change |
+| `Tab` / `Shift + Tab` | Next / previous file |
+| `Enter` | Open this line in the editor |
+| `r` | Revert this change; a deleted file is restored |
+| `u` | Undo the last revert |
+| `j` / `k`, `PageUp` / `PageDown`, `g` / `G` | Scroll |
+| `h` / `l` | Scroll sideways |
+| `Esc` / `q` | Close |
+
+zcode only reads from git: it never stages, commits, or switches branches.
 
 ### Mouse Support
 
@@ -232,6 +253,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * `Alt + Click` adds a cursor.
   * Scroll with the wheel (horizontal scrolling is supported); steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
+  * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
   * Resting the mouse on a symbol shows the LSP hover.
   * Right-click menu: Cut, Copy, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
@@ -247,12 +269,14 @@ Available commands include: open, save, close, and reload from disk; back, forwa
   * **Breadcrumbs**: The row below the tabs shows the file path and the type and function around the cursor, or around the code on screen once the cursor has scrolled out of view. It hides itself in very short windows.
   * **Sticky function header**: Scroll into a long function and its first line stays at the top (up to three levels, such as `impl` and `fn`). Click it to jump back there.
   * **Inline diagnostics**: Problems get a wavy underline, a message at the end of the line, and a colored line number, and the file list marks files and folders that have them. Hover or press `F2` for the full text. Terminals without wavy underlines get a plain one.
+  * **Change marks**: Lines that differ from the last commit are marked next to the line numbers: green for added, blue for modified, red for deleted, and the same along the left edge of the minimap. Expanding one shows the old code, with the changed words emphasized.
   * **Status bar**: Language, language server state and indexing progress, error and warning counts, indentation, and cursor position. It warns when a file is indented with spaces, because zcode inserts tabs.
   * **Error messages**: When a save fails, a file cannot be opened, the settings file is malformed, or a command does not exist, the status bar says why.
   * **Window title**: Shows the current file and workspace. In Ghostty 1.2 or later, background work such as indexing also gets a native progress bar.
 * **Colors follow your terminal**: At startup zcode reads the terminal's foreground, background, and 16-color palette and derives every UI and syntax color from them, for dark and light themes alike. Colors with too little contrast are adjusted. If you switch terminal themes while zcode is running, run `Settings: Reload` to pick up the new one.
 * **Multi-language syntax highlighting**: Mostly tree-sitter based, for Rust, Go, Python, JavaScript, TypeScript (incl. JSX/TSX), Java, C, C++ (incl. CUDA `.cu`/`.cuh`), JSON, YAML, TOML, HTML (with embedded CSS/JS), XML, CSS, SQL, and Bash. Also bracket-pair highlighting and indent guides.
 * **WYSIWYG Markdown**: Lines without the cursor are shown rendered (markers hidden, formatting applied); the cursor line shows the source. The file itself always stays plain Markdown. Fenced code is highlighted in its own language, and tables are aligned. A picture on its own line (`![caption](path)` or `<img src="path">`) is shown right below it; online pictures are not downloaded.
+* **Math formulas**: In Markdown, `$…$`, `$$…$$`, and `math` code blocks are shown as typeset LaTeX. Ghostty and kitty get real pictures; other terminals get formulas built from characters, and so do inline formulas that would be too small to read on one row. Moving the cursor into a formula shows its source, with a preview below that updates as you type; a formula with a mistake turns red and says what is wrong. The usual KaTeX commands are supported, typeset by [RaTeX](https://crates.io/crates/ratex-parser).
 * **Multi-language LSP support** (optional): Diagnostics, hover, completion (with snippets), signature help, go-to-definition, references, rename, code actions, formatting, document / workspace symbols, inlay hints, and code folding for Rust, Go, Python, JS/TS, Java, C, and C++.
   * Monorepo-friendly: LSP root is detected per language by searching the nearest marker file (then spawns per-(language,root)).
   * Server discovery: prefers project-local `node_modules/.bin` and Python virtualenvs when available.
@@ -327,7 +351,7 @@ Add rules to the `keybindings` array to override the defaults:
 {
   "keybindings": [
     { "key": "ctrl+p", "command": "openCommandLine" },
-    { "key": "ctrl+shift+d", "command": "deleteLine", "context": "editor" },
+    { "key": "alt+d", "command": "deleteLine", "context": "editor" },
     { "key": "ctrl+j", "command": "" }
   ]
 }
@@ -403,7 +427,7 @@ Install one of the following:
   set -as terminal-features 'xterm*:extkeys:clipboard'
   ```
 
-  To have the minimap drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart zcode:
+  To have the minimap, pictures, and formulas drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart zcode:
 
   ```tmux
   set -g allow-passthrough on
@@ -473,7 +497,7 @@ src/
 │   ├── language/  Per-language adapters (completion policy, editing behavior, LSP launch)
 │   └── services/  ports (interfaces) and adapters (LSP, search, file watching, clipboard, settings, keybindings)
 ├── ui/            UI foundation (layout, painting, theme) with ratatui and test backends
-├── views/         Editor rendering, hit testing, Markdown rendering, Explorer
+├── views/         Editor rendering, hit testing, Markdown and formulas, change review, Explorer
 ├── app/workbench/ Glue between kernel and UI: input / mouse routing, rendering, ticks
 └── bin/           ui_bench (performance bench), zcode_lsp_stub (fake LSP for integration tests)
 ```
@@ -481,3 +505,5 @@ src/
 ## License
 
 MIT. See `LICENSE`.
+
+The KaTeX fonts used for formulas are compiled into the program under the SIL Open Font License 1.1; see [`licenses/KaTeX-fonts-OFL.txt`](licenses/KaTeX-fonts-OFL.txt).
