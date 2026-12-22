@@ -152,8 +152,15 @@ mod macos {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
+    /// 这两个命令按环境变量决定编码，没有设置时中文会变成乱码。
+    pub(super) fn command(name: &str) -> Command {
+        let mut command = Command::new(name);
+        command.env("LC_ALL", "en_US.UTF-8");
+        command
+    }
+
     pub(super) fn pbpaste_text() -> Result<String, ClipboardError> {
-        let mut child = Command::new("pbpaste")
+        let mut child = command("pbpaste")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -196,7 +203,7 @@ mod macos {
     }
 
     pub(super) fn pbcopy_text(text: &str) -> Result<(), ClipboardError> {
-        let mut child = Command::new("pbcopy")
+        let mut child = command("pbcopy")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -357,6 +364,6 @@ impl Service for ClipboardService {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[path = "../../../../tests/unit/kernel/services/adapters/clipboard.rs"]
 mod tests;
