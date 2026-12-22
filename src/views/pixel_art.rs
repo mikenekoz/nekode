@@ -4,14 +4,14 @@
 //! 1. 四周是纯色背景就抠掉，再裁到有内容的地方
 //! 2. 从整张图里选出几十种颜色
 //! 3. 每一块投票选色，和周围反差大的颜色票更重，细线和高光才留得下来
-//! 4. 抹掉零星的杂点
+//! 4. 抹掉零星的杂点，去掉飘在外面的碎块
 
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 use rustc_hash::FxHashMap;
 
-/// 每个大像素的每条边取这么多个样。
-const SAMPLES: u32 = 6;
+/// 每个大像素的每条边取这么多个样。原图没那么细时取少一点，快一倍，看不出差别。
+const SAMPLES: std::ops::RangeInclusive<u32> = 4..=6;
 /// 和背景色差不到这么多就算背景。浅肤色和浅色背景只差 0.05 左右，不能再大。
 const BACKGROUND_TOLERANCE: f32 = 0.03;
 /// 背景里的渐变和条纹，和最多的那种颜色最多差这么多。
@@ -24,6 +24,8 @@ const MIN_BACKGROUND_SHARE: f32 = 0.35;
 const CONTRAST_BOOST: f32 = 9.0;
 /// 杂点和周围的色差超过这么多就是细节（比如眼睛的高光），留着。
 const DETAIL: f32 = 0.16;
+/// 和主体不相连、又不到整个图案这么多分之一的，是没抠干净的碎块。
+const SCRAP_SHARE: usize = 5000;
 
 /// Oklab 颜色。在这里算出来的色差和人眼看到的差不多。
 type Lab = [f32; 3];
@@ -284,10 +286,12 @@ pub fn cut_out(source: RgbaImage) -> RgbaImage {
 
 /// 画成 `width` × `height` 个大像素，最多用 `colors` 种颜色。
 pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) -> RgbaImage {
+    let detail = source.width().div_ceil(width);
+    let per_dot = detail.clamp(*SAMPLES.start(), *SAMPLES.end());
     let fine = imageops::resize(
         source,
-        width * SAMPLES,
-        height * SAMPLES,
+        width * per_dot,
+        height * per_dot,
         FilterType::Triangle,
     );
     let labs: Vec<Option<Lab>> = fine
@@ -301,10 +305,10 @@ pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) 
         .collect();
 
     let samples = |x: u32, y: u32| {
-        let rows = y * SAMPLES..(y + 1) * SAMPLES;
+        let rows = y * per_dot..(y + 1) * per_dot;
         rows.flat_map(move |sy| {
-            let row = sy * width * SAMPLES;
-            (x * SAMPLES..(x + 1) * SAMPLES).map(move |sx| (row + sx) as usize)
+            let row = sy * width * per_dot;
+            (x * per_dot..(x + 1) * per_dot).map(move |sx| (row + sx) as usize)
         })
     };
     // 每一块的平均亮度，用来判断一种颜色和周围反差大不大。
@@ -342,11 +346,12 @@ pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) 
                 votes[color as usize] += 1.0 + CONTRAST_BOOST * contrast;
             }
             let winner = (0..votes.len()).max_by(|&a, &b| votes[a].total_cmp(&votes[b]));
-            let is_visible = opaque * 2 >= SAMPLES * SAMPLES;
+            let is_visible = opaque * 2 >= per_dot * per_dot;
             chosen.push(winner.filter(|_| is_visible).map(|w| w as u8));
         }
     }
     remove_specks(&mut chosen, width as usize, &palette);
+    drop_scraps(&mut chosen, width as usize);
 
     let mut out = RgbaImage::new(width, height);
     for (pixel, color) in out.pixels_mut().zip(chosen) {
@@ -357,7 +362,17 @@ pub fn pixelate(source: &RgbaImage, (width, height): (u32, u32), colors: usize) 
     out
 }
 
+/// `(x, y)` 和它周围一圈，不出边界。
+fn block_around(
+    (x, y): (usize, usize),
+    (width, height): (usize, usize),
+) -> impl Iterator<Item = (usize, usize)> {
+    let rows = y.saturating_sub(1)..(y + 2).min(height);
+    rows.flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(width)).map(move |nx| (nx, ny)))
+}
+
 /// 周围没有同色的像素，如果颜色也不突出，就换成周围最多的那种；孤零零飘在外面的去掉。
+/// 轮廓上的零星颜色是和背景混出来的，不算细节，一律换掉。
 fn remove_specks(chosen: &mut [Option<u8>], width: usize, palette: &[Lab]) {
     let before = chosen.to_vec();
     let height = before.len() / width;
@@ -368,16 +383,17 @@ fn remove_specks(chosen: &mut [Option<u8>], width: usize, palette: &[Lab]) {
             };
             let mut counts: Vec<(u8, u32)> = Vec::new();
             let mut same = 0;
-            for ny in y.saturating_sub(1)..(y + 2).min(height) {
-                for nx in x.saturating_sub(1)..(x + 2).min(width) {
-                    let Some(color) = before[ny * width + nx].filter(|_| (nx, ny) != (x, y)) else {
-                        continue;
-                    };
-                    same += u32::from(color == own);
-                    match counts.iter_mut().find(|(known, _)| *known == color) {
-                        Some((_, count)) => *count += 1,
-                        None => counts.push((color, 1)),
-                    }
+            let mut is_outline = false;
+            let around = block_around((x, y), (width, height));
+            for (nx, ny) in around.filter(|&near| near != (x, y)) {
+                let Some(color) = before[ny * width + nx] else {
+                    is_outline |= nx == x || ny == y;
+                    continue;
+                };
+                same += u32::from(color == own);
+                match counts.iter_mut().find(|(known, _)| *known == color) {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((color, 1)),
                 }
             }
             if counts.iter().map(|(_, count)| count).sum::<u32>() <= 1 {
@@ -388,9 +404,41 @@ fn remove_specks(chosen: &mut [Option<u8>], width: usize, palette: &[Lab]) {
                 continue;
             };
             let is_detail = distance(palette[own as usize], palette[common as usize]) > DETAIL;
-            if same == 0 && count >= 3 && !is_detail {
+            let is_speck = match is_outline {
+                true => same <= 1 && count >= 2,
+                false => same == 0 && count >= 3 && !is_detail,
+            };
+            if is_speck {
                 chosen[y * width + x] = Some(common);
             }
+        }
+    }
+}
+
+/// 去掉和主体不相连的小碎块。
+fn drop_scraps(chosen: &mut [Option<u8>], width: usize) {
+    let size = (width, chosen.len() / width);
+    let smallest = chosen.iter().flatten().count() / SCRAP_SHARE;
+    let mut seen: Vec<bool> = chosen.iter().map(Option::is_none).collect();
+    for start in 0..chosen.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut piece = vec![start];
+        let mut next = 0;
+        while let Some(&index) = piece.get(next) {
+            next += 1;
+            for (x, y) in block_around((index % width, index / width), size) {
+                let near = y * width + x;
+                if !seen[near] {
+                    seen[near] = true;
+                    piece.push(near);
+                }
+            }
+        }
+        if piece.len() < smallest {
+            piece.into_iter().for_each(|index| chosen[index] = None);
         }
     }
 }

@@ -1,4 +1,4 @@
-//! 没有打开任何文件时的启动页：左边是最近文件与常用操作，右边是一张像素画。
+//! 没有打开任何文件时的启动页：最近文件与常用操作；设置了图片时，右边是它的像素画。
 
 use super::super::state::{StartAction, MAX_RECENT};
 use super::super::Workbench;
@@ -9,7 +9,6 @@ use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::{Mod, Style};
-use crate::ui::core::theme_adapter::color_to_rgb;
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
@@ -64,10 +63,9 @@ impl Workbench {
 
     /// 图片贴着右下角。返回它占的地方；还没画好时是给它留的地方，画好后菜单才不会跳。
     fn render_mascot(&mut self, backend: &mut dyn Backend, area: Rect) -> Option<Rect> {
-        let space = picture_space(area).filter(|_| !self.mascot.is_hidden())?;
-        let accent = color_to_rgb(self.theme.core.header_fg, &self.theme.palette);
+        let space = picture_space(area).filter(|_| self.mascot.is_set())?;
         let size = (space.w, space.h);
-        match self.mascot.get(size, backend.cell_pixels(), accent) {
+        match self.mascot.get(size, backend.cell_pixels()) {
             Some(Ok(picture)) => {
                 let place = Rect::new(
                     space.right() - picture.cols,

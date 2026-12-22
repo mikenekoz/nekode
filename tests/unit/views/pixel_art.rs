@@ -99,3 +99,34 @@ fn stray_pixels_disappear() {
     assert_eq!(art.get_pixel(1, 1)[3], 0);
     assert!(is_near(*art.get_pixel(7, 7), RED));
 }
+
+#[test]
+fn leftover_scraps_disappear_but_separate_parts_stay() {
+    // 每个字符一格：主体、一颗单独的星星，和一小块没抠干净的背景。
+    let mut chosen = vec![None; 200 * 100];
+    let mut paint = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+        for y in ys {
+            chosen[y * 200 + xs.start..y * 200 + xs.end].fill(Some(0));
+        }
+    };
+    paint(50..200, 0..100);
+    paint(5..10, 5..10);
+    paint(20..22, 50..51);
+    drop_scraps(&mut chosen, 200);
+    assert_eq!(chosen[7 * 200 + 7], Some(0));
+    assert_eq!(chosen[50 * 200 + 20], None);
+    assert_eq!(chosen.iter().flatten().count(), 150 * 100 + 25);
+}
+
+#[test]
+fn lone_colors_on_the_outline_take_the_color_beside_them() {
+    let palette = [to_lab(&BLACK), to_lab(&WHITE)];
+    // 左边一列是空的；轮廓上和里面各有一个白点，里面那个是高光。
+    let mut chosen = vec![Some(0); 8 * 8];
+    (0..8).for_each(|y| chosen[y * 8] = None);
+    chosen[3 * 8 + 1] = Some(1);
+    chosen[4 * 8 + 5] = Some(1);
+    remove_specks(&mut chosen, 8, &palette);
+    assert_eq!(chosen[3 * 8 + 1], Some(0));
+    assert_eq!(chosen[4 * 8 + 5], Some(1));
+}

@@ -1,81 +1,28 @@
-//! 启动页上的图片：自带的角色，或者设置里指定的图。在后台画成像素画，好了再显示。
+//! 启动页上的看板娘：设置里指定的图片，在后台画成像素画，好了再显示。没指定就没有。
 //! 画好的存到磁盘上，图片和窗口大小没变就直接用。
 
 use super::picture::{decode, LoadedPicture};
 use super::Background;
-use crate::core::color::Rgb;
 use crate::core::wakeup::WakeupSender;
 use crate::kernel::services::adapters::DiskCache;
 use crate::views::{pixel_art, Picture, ART_VERSION};
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{ImageFormat, RgbaImage};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::PathBuf;
 use tokio::runtime::Handle;
 
-/// 自带角色的底图，跟随主题色的部分是黑的。
-const BASE: &[u8] = include_bytes!("../../../../assets/mascot.png");
-/// 每个像素里主题色占多少。
-const ACCENT: &[u8] = include_bytes!("../../../../assets/mascot-accent.png");
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(in crate::app::workbench) enum MascotSource {
-    #[default]
-    BuiltIn,
-    File(PathBuf),
-    Hidden,
-}
-
-impl MascotSource {
-    /// 设置里的写法：留空是自带的，`none` 是不显示，其余是图片路径。
-    pub(in crate::app::workbench) fn parse(setting: &str) -> Self {
-        match setting.trim() {
-            "" => Self::BuiltIn,
-            "none" => Self::Hidden,
-            path => {
-                let home = std::env::var_os("HOME").map(PathBuf::from);
-                let in_home = path.strip_prefix("~/").zip(home);
-                Self::File(in_home.map_or_else(|| path.into(), |(rest, home)| home.join(rest)))
-            }
-        }
-    }
-
-    fn load(&self, accent: Rgb) -> Result<DynamicImage, String> {
-        match self {
-            Self::BuiltIn => tinted(accent).map_err(|error| error.to_string()),
-            Self::File(path) => decode(path),
-            Self::Hidden => Err("hidden".to_string()),
-        }
-    }
-
-    /// [`Self::load`] 的结果取决于哪些内容，就把哪些算进去。
-    fn hash_content(&self, accent: Rgb, hasher: &mut DefaultHasher) -> std::io::Result<()> {
-        match self {
-            Self::BuiltIn => (BASE, ACCENT, accent).hash(hasher),
-            Self::File(path) => std::fs::read(path)?.hash(hasher),
-            Self::Hidden => {}
-        }
-        Ok(())
-    }
-}
-
-/// 自带的角色，发梢、眼睛和发夹染成 `accent`。
-fn tinted((red, green, blue): Rgb) -> image::ImageResult<DynamicImage> {
-    let mut picture = image::load_from_memory(BASE)?.to_rgba8();
-    let share = image::load_from_memory(ACCENT)?.to_luma8();
-    for (pixel, share) in picture.pixels_mut().zip(share.pixels()) {
-        for (channel, accent) in pixel.0.iter_mut().zip([red, green, blue]) {
-            let added = u16::from(share[0]) * u16::from(accent) / 255;
-            *channel = channel.saturating_add(added as u8);
-        }
-    }
-    Ok(picture.into())
+/// 设置里的写法是图片路径；留空或者写 `none` 就不显示。
+pub(in crate::app::workbench) fn picture_path(setting: &str) -> Option<PathBuf> {
+    let path = Some(setting.trim()).filter(|path| !matches!(*path, "" | "none"))?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let in_home = path.strip_prefix("~/").zip(home);
+    Some(in_home.map_or_else(|| path.into(), |(rest, home)| home.join(rest)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MascotKey {
-    source: MascotSource,
-    accent: Rgb,
+    path: PathBuf,
     space: (u16, u16),
     cell_pixels: Option<(u16, u16)>,
 }
@@ -87,18 +34,16 @@ impl MascotKey {
     }
 
     fn art(&self, cache: Option<&DiskCache>) -> Result<RgbaImage, String> {
+        let content = std::fs::read(&self.path).map_err(|error| error.to_string())?;
         let mut hasher = DefaultHasher::new();
-        (ART_VERSION, self.space, self.cell_pixels).hash(&mut hasher);
-        let hashed = self.source.hash_content(self.accent, &mut hasher);
-        hashed.map_err(|error| error.to_string())?;
+        (ART_VERSION, self.space, self.cell_pixels, content).hash(&mut hasher);
         let hash = hasher.finish();
         // 存的文件坏了就当没有，重画。
         let saved = cache.and_then(|cache| cache.get(hash));
         if let Some(art) = saved.and_then(|png| image::load_from_memory(&png).ok()) {
             return Ok(art.into_rgba8());
         }
-        let source = self.source.load(self.accent)?;
-        let art = pixel_art(source, self.space, self.cell_pixels);
+        let art = pixel_art(decode(&self.path)?, self.space, self.cell_pixels);
         let mut png = Cursor::new(Vec::new());
         if let Some(cache) = cache.filter(|_| art.write_to(&mut png, ImageFormat::Png).is_ok()) {
             cache.put(hash, png.get_ref());
@@ -108,7 +53,7 @@ impl MascotKey {
 }
 
 pub(in crate::app::workbench) struct MascotState {
-    source: MascotSource,
+    path: Option<PathBuf>,
     /// 没有就每次都重画。
     cache: Option<DiskCache>,
     /// 正在打开文件，启动页马上就看不到了，先不画：画一张要占几十 MB 内存。
@@ -125,7 +70,7 @@ impl MascotState {
         wakeup: Option<WakeupSender>,
     ) -> Self {
         Self {
-            source: MascotSource::default(),
+            path: None,
             cache,
             is_on_hold: false,
             current: None,
@@ -133,8 +78,8 @@ impl MascotState {
         }
     }
 
-    pub(in crate::app::workbench) fn set_source(&mut self, source: MascotSource) {
-        self.source = source;
+    pub(in crate::app::workbench) fn set_path(&mut self, path: Option<PathBuf>) {
+        self.path = path;
         // 同一个路径下的图可能换过，重新读。
         self.current = None;
     }
@@ -143,8 +88,8 @@ impl MascotState {
         self.is_on_hold = is_on_hold;
     }
 
-    pub(in crate::app::workbench) fn is_hidden(&self) -> bool {
-        self.source == MascotSource::Hidden
+    pub(in crate::app::workbench) fn is_set(&self) -> bool {
+        self.path.is_some()
     }
 
     #[cfg(test)]
@@ -157,11 +102,9 @@ impl MascotState {
         &mut self,
         space: (u16, u16),
         cell_pixels: Option<(u16, u16)>,
-        accent: Rgb,
     ) -> Option<&LoadedPicture> {
         let key = MascotKey {
-            source: self.source.clone(),
-            accent,
+            path: self.path.clone()?,
             space,
             cell_pixels,
         };

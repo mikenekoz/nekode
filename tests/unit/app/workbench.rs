@@ -2128,12 +2128,15 @@ fn start_page_picture_needs_room_and_never_covers_the_menu() {
         });
         edges.min()
     };
+    // 没设置图片，窗口再大也不显示。
+    assert_eq!(left_edge(&mut workbench, 160, 40), None);
+    let path = dir.path().join("mine.png");
+    image::RgbaImage::from_pixel(40, 40, image::Rgba([200, 30, 30, 255]))
+        .save(&path)
+        .unwrap();
+    workbench.mascot.set_path(Some(path));
     assert_eq!(left_edge(&mut workbench, 80, 24), None);
     assert!(left_edge(&mut workbench, 160, 40).is_some_and(|gap| gap > 0));
-    workbench
-        .mascot
-        .set_source(super::state::MascotSource::Hidden);
-    assert_eq!(left_edge(&mut workbench, 160, 40), None);
 }
 
 fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {

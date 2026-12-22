@@ -48,7 +48,7 @@ pub struct LspServerConfig {
 pub struct UiSettings {
     /// 启动时是否在侧栏下方显示当前文件的大纲。
     pub outline: bool,
-    /// 启动页上的图片：留空是自带的角色，`none` 是不显示，其余是图片路径。
+    /// 启动页上的图片路径，留空就不显示。
     pub start_picture: String,
     /// 打开文件夹时，接着打开上次关掉时的标签页。
     pub restore_session: bool,
