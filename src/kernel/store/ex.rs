@@ -113,7 +113,7 @@ impl super::Store {
                 path: Some(path), ..
             } => {
                 let path = self.resolve_path(&path);
-                match super::util::find_open_tab(&self.state.editor, self.pane(), &path) {
+                match self.state.editor.find_tab(&path) {
                     Some(_) => self.jump_to(path, None),
                     None => {
                         self.leave_mark_here();

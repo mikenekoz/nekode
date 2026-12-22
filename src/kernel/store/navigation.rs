@@ -1,6 +1,5 @@
 //! 跳转到文件里的某个位置，以及在跳转过的位置之间来回。
 
-use super::util::find_open_tab;
 use super::DispatchResult;
 use crate::kernel::jumps::Place;
 use crate::kernel::services::ports::lsp::char_at_position;
@@ -79,7 +78,7 @@ impl super::Store {
         let focus_changed = self.state.ui.focus != FocusTarget::Editor;
         self.state.ui.focus = FocusTarget::Editor;
 
-        let Some((pane, index)) = find_open_tab(&self.state.editor, pane, &path) else {
+        let Some((pane, index)) = self.state.editor.find_tab(&path) else {
             self.state.ui.pending_editor_nav = target.map(|target| PendingEditorNavigation {
                 pane,
                 path: path.clone(),

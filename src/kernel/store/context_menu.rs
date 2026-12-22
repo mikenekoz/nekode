@@ -354,28 +354,27 @@ impl super::Store {
         }
     }
 
+    /// 菜单关上了，所以总要重画。
+    fn run_from_menu(&mut self, command: Command) -> DispatchResult {
+        let mut result = self.dispatch(Action::RunCommand(command));
+        result.state_changed = true;
+        result
+    }
+
+    /// 点到了编辑区。返回是否有变化。
+    fn focus_pane(&mut self, pane: usize) -> bool {
+        let ui = &mut self.state.ui;
+        let was = std::mem::replace(&mut ui.focus, FocusTarget::Editor);
+        let was_active = std::mem::replace(&mut ui.editor_layout.active_pane, pane);
+        was != FocusTarget::Editor || was_active != pane
+    }
+
     fn dispatch_explorer_menu_action(&mut self, action: ExplorerMenuAction) -> DispatchResult {
         match action {
-            ExplorerMenuAction::NewFile => {
-                let mut result = self.dispatch(Action::RunCommand(Command::ExplorerNewFile));
-                result.state_changed = true;
-                result
-            }
-            ExplorerMenuAction::NewFolder => {
-                let mut result = self.dispatch(Action::RunCommand(Command::ExplorerNewFolder));
-                result.state_changed = true;
-                result
-            }
-            ExplorerMenuAction::Rename => {
-                let mut result = self.dispatch(Action::RunCommand(Command::ExplorerRename));
-                result.state_changed = true;
-                result
-            }
-            ExplorerMenuAction::Delete => {
-                let mut result = self.dispatch(Action::RunCommand(Command::ExplorerDelete));
-                result.state_changed = true;
-                result
-            }
+            ExplorerMenuAction::NewFile => self.run_from_menu(Command::ExplorerNewFile),
+            ExplorerMenuAction::NewFolder => self.run_from_menu(Command::ExplorerNewFolder),
+            ExplorerMenuAction::Rename => self.run_from_menu(Command::ExplorerRename),
+            ExplorerMenuAction::Delete => self.run_from_menu(Command::ExplorerDelete),
             ExplorerMenuAction::CopyPath => {
                 let Some(text) = self.explorer_selected_path_text(false) else {
                     return DispatchResult::changed(true);
@@ -421,9 +420,8 @@ impl super::Store {
                     return DispatchResult::changed(false);
                 }
 
-                let request_for_menu = request.clone();
                 let mut state_changed = false;
-                match request {
+                let items = match request {
                     ContextMenuRequest::Explorer { tree_row } => {
                         if !self.state.ui.sidebar_visible {
                             self.state.ui.sidebar_visible = true;
@@ -433,63 +431,26 @@ impl super::Store {
                             self.state.ui.focus = FocusTarget::Explorer;
                             state_changed = true;
                         }
-
                         if let Some(row) = tree_row {
                             state_changed |= self.state.explorer.select_row(row);
                         }
-
-                        let items = self.build_explorer_context_menu_items();
-                        state_changed |= self.open_context_menu(request_for_menu, x, y, items);
-
-                        DispatchResult::changed(state_changed)
+                        self.build_explorer_context_menu_items()
                     }
                     ContextMenuRequest::Tab { pane, index } => {
-                        if self.state.ui.focus != FocusTarget::Editor {
-                            self.state.ui.focus = FocusTarget::Editor;
-                            state_changed = true;
-                        }
-                        if self.state.ui.editor_layout.active_pane != pane {
-                            self.state.ui.editor_layout.active_pane = pane;
-                            state_changed = true;
-                        }
-
-                        let items = self.build_tab_context_menu_items(pane, Some(index));
-                        state_changed |= self.open_context_menu(request_for_menu, x, y, items);
-
-                        DispatchResult::changed(state_changed)
+                        state_changed |= self.focus_pane(pane);
+                        self.build_tab_context_menu_items(pane, Some(index))
                     }
                     ContextMenuRequest::TabBar { pane } => {
-                        if self.state.ui.focus != FocusTarget::Editor {
-                            self.state.ui.focus = FocusTarget::Editor;
-                            state_changed = true;
-                        }
-                        if self.state.ui.editor_layout.active_pane != pane {
-                            self.state.ui.editor_layout.active_pane = pane;
-                            state_changed = true;
-                        }
-
-                        let items = self.build_tab_context_menu_items(pane, None);
-                        state_changed |= self.open_context_menu(request_for_menu, x, y, items);
-
-                        DispatchResult::changed(state_changed)
+                        state_changed |= self.focus_pane(pane);
+                        self.build_tab_context_menu_items(pane, None)
                     }
                     ContextMenuRequest::EditorArea { pane } => {
-                        if self.state.ui.focus != FocusTarget::Editor {
-                            self.state.ui.focus = FocusTarget::Editor;
-                            state_changed = true;
-                        }
-
-                        if self.state.ui.editor_layout.active_pane != pane {
-                            self.state.ui.editor_layout.active_pane = pane;
-                            state_changed = true;
-                        }
-
-                        let items = self.build_editor_area_context_menu_items(pane);
-                        state_changed |= self.open_context_menu(request_for_menu, x, y, items);
-
-                        DispatchResult::changed(state_changed)
+                        state_changed |= self.focus_pane(pane);
+                        self.build_editor_area_context_menu_items(pane)
                     }
-                }
+                };
+                state_changed |= self.open_context_menu(request, x, y, items);
+                DispatchResult::changed(state_changed)
             }
             Action::ContextMenuClose => {
                 if !self.state.ui.context_menu.visible {

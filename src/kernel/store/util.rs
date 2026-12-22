@@ -1,6 +1,6 @@
 use crate::kernel::EditorState;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub(super) fn resolve_renamed_path(
     mut path: PathBuf,
@@ -18,20 +18,6 @@ pub(super) fn resolve_renamed_path(
         }
     }
     path
-}
-
-pub(super) fn find_open_tab(
-    editor: &EditorState,
-    pane: usize,
-    path: &Path,
-) -> Option<(usize, usize)> {
-    let index = editor
-        .panes
-        .get(pane)?
-        .tabs
-        .iter()
-        .position(|tab| tab.path.as_deref() == Some(path))?;
-    Some((pane, index))
 }
 
 pub(super) fn open_tabs_for_path(editor: &EditorState, path: &PathBuf) -> Vec<(usize, usize)> {

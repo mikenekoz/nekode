@@ -12,8 +12,6 @@ impl super::Store {
     pub(super) fn reduce_editor_command(&mut self, command: Command) -> DispatchResult {
         let pane = self.state.ui.editor_layout.active_pane;
         match command {
-            // 界面层把它翻译成具体路径，再派发 `Action::OpenPath`。
-            Command::OpenFile => DispatchResult::changed(false),
             Command::InsertChar(ch) => self.insert_char(pane, ch),
             cmd @ (Command::DELETE_BACKWARD
             | Command::DELETE_FORWARD
