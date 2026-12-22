@@ -6,6 +6,7 @@
 pub mod crossterm;
 pub mod host;
 pub mod input;
+pub mod input_source;
 pub mod osc52;
 mod probe;
 mod stderr;

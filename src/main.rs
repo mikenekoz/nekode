@@ -10,12 +10,14 @@ mod logging;
 use nekode::app::{EventResult, Workbench};
 use nekode::core::env::flag;
 use nekode::core::escape::ImageTransport;
+use nekode::core::event::InputEvent;
 use nekode::core::isolate::is_isolated;
 use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
 use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
 use nekode::tui::host::HostTerminal;
 use nekode::tui::input::{read_pending_input, wait_for_input};
+use nekode::tui::input_source::{self, InputSource, Letters};
 use nekode::tui::osc52::Osc52Env;
 use nekode::tui::window::WindowStatus;
 use nekode::tui::{self, terminal_guard::TerminationSignal};
@@ -31,6 +33,14 @@ struct StartupPaths {
 }
 
 fn main() -> io::Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let [flag, source] = &args[..] {
+        if flag == input_source::FLAG {
+            input_source::run_switch(source);
+            return Ok(());
+        }
+    }
+
     let logging_guard = logging::init();
     if cfg!(debug_assertions) {
         if let Some(guard) = &logging_guard {
@@ -38,7 +48,6 @@ fn main() -> io::Result<()> {
         }
     }
 
-    let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("Usage: nekode [path]\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file.");
         return Ok(());
@@ -147,6 +156,9 @@ struct Session {
     messages: mpsc::Receiver<AppMessage>,
     colors: TerminalColors,
     wakeup: WakeupSender,
+    input_source: InputSource,
+    /// 终端窗口在不在最前面。
+    is_in_front: bool,
 }
 
 impl Session {
@@ -159,6 +171,8 @@ impl Session {
             messages,
             colors,
             wakeup,
+            input_source: InputSource::new(Osc52Env::detect().is_ssh),
+            is_in_front: true,
         })
     }
 
@@ -166,7 +180,10 @@ impl Session {
         self.refresh_colors(host);
         self.workbench.save_for_next_time();
         let restores_session = self.workbench.remembers_session();
-        *self = Self::open(root, self.colors, self.wakeup.clone())?;
+        let next = Self::open(root, self.colors, self.wakeup.clone())?;
+        // 换工作区时正按着命令，打字用的输入法还等着换回去。
+        let input_source = std::mem::replace(self, next).input_source;
+        self.input_source = input_source;
         if restores_session {
             self.workbench.restore_session();
         }
@@ -181,6 +198,19 @@ impl Session {
         }
     }
 
+    /// 按命令时用英文输入法，打字时、离开这个窗口时换回原来的。
+    fn follow_letters(&mut self) {
+        let takes_text = match self.is_in_front {
+            true => self.workbench.takes_text(),
+            false => Some(true),
+        };
+        self.input_source
+            .update(takes_text.map(|takes_text| match takes_text {
+                true => Letters::Text,
+                false => Letters::Commands,
+            }));
+    }
+
     /// 处理积压的输入和后台消息。要求退出或重启时立刻返回，剩下的不再处理。
     fn process(&mut self, woken: bool, host: &mut HostTerminal) -> io::Result<EventResult> {
         let mut changed = false;
@@ -191,6 +221,11 @@ impl Session {
             }
             host.on_input();
             for event in &events {
+                match event {
+                    InputEvent::FocusGained => self.is_in_front = true,
+                    InputEvent::FocusLost => self.is_in_front = false,
+                    _ => {}
+                }
                 match self.workbench.handle_input(event) {
                     EventResult::Ignored => {}
                     EventResult::Consumed => changed = true,
@@ -277,6 +312,8 @@ fn run_session(
             )?;
             dirty = workbench.flush_post_render_sync();
         }
+
+        session.follow_letters();
 
         let mut timeout = TICK_INTERVAL.saturating_sub(last_tick.elapsed());
         if let Some(at) = session.workbench.next_scroll_at() {
