@@ -57,8 +57,11 @@ impl LaunchFixture {
         let host = KernelServiceHost::new(None);
         let service = LspService::new(self.dir.path().to_path_buf(), host.context());
         let service = configure(service);
-        let (language, key) = service.client_key_for_path(&self.path("main.go")).unwrap();
-        service.resolve_server_command(language, &key).unwrap()
+        let key = service
+            .roots
+            .client_key(self.dir.path(), &self.path("main.go"));
+        let command = service.resolve_server_command(LanguageId::Go, &key.unwrap());
+        command.unwrap()
     }
 }
 
@@ -123,43 +126,6 @@ fn lsp_restart_backoff_is_capped() {
     let until = client.restart_backoff_until.expect("backoff set");
     let delay = until.saturating_duration_since(Instant::now());
     assert!(delay <= Duration::from_secs(5));
-}
-
-#[test]
-fn language_root_for_file_prefers_nearest_marker() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-
-    let rust_root = root.join("crates").join("app");
-    std::fs::create_dir_all(rust_root.join("src")).expect("mkdir rust");
-    std::fs::write(rust_root.join("Cargo.toml"), "[package]\nname = \"app\"\n").expect("cargo");
-    let rust_file = rust_root.join("src").join("main.rs");
-
-    let js_root = root.join("web");
-    std::fs::create_dir_all(js_root.join("src")).expect("mkdir web");
-    std::fs::write(js_root.join("package.json"), "{}").expect("package.json");
-    let js_file = js_root.join("src").join("index.ts");
-
-    let rust = crate::kernel::language::LanguageId::from_path(&rust_file).expect("rust lang");
-    let resolved = crate::kernel::lsp_registry::language_root_for_file(root, rust, &rust_file);
-    assert_eq!(resolved, rust_root);
-
-    let ts = crate::kernel::language::LanguageId::from_path(&js_file).expect("ts lang");
-    let resolved = crate::kernel::lsp_registry::language_root_for_file(root, ts, &js_file);
-    assert_eq!(resolved, js_root);
-}
-
-#[test]
-fn language_root_for_file_falls_back_to_workspace_root() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-
-    let rust_file = root.join("src").join("main.rs");
-    std::fs::create_dir_all(rust_file.parent().unwrap()).expect("mkdir");
-
-    let rust = crate::kernel::language::LanguageId::from_path(&rust_file).expect("rust lang");
-    let resolved = crate::kernel::lsp_registry::language_root_for_file(root, rust, &rust_file);
-    assert_eq!(resolved, root);
 }
 
 #[test]

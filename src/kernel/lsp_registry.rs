@@ -1,13 +1,15 @@
+//! 一个文件归哪个语言服务器管。
+
+use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::kernel::language::LanguageId;
 use crate::kernel::services::ports::LspClientKey;
 
-// 每次查找都要沿目录逐层看标记文件；测试靠它确认一次按键没有重复查找。
-#[cfg(test)]
-thread_local! {
-    pub(crate) static KEY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+/// 找到的工程根目录多久之后重新确认一次，好发现中途新建的 `Cargo.toml` 之类。
+const RECHECK_AFTER: Duration = Duration::from_secs(2);
 
 pub fn is_lsp_source_path(path: &Path) -> bool {
     LanguageId::from_path(path)
@@ -15,59 +17,74 @@ pub fn is_lsp_source_path(path: &Path) -> bool {
         .is_some()
 }
 
-/// Resolves the LSP client key — `(server kind, nearest project root)` — for a file.
+/// 每个目录属于哪个工程。
 ///
-/// Capabilities and clients are keyed by `(server kind + root)` rather than by
-/// server kind alone so a monorepo with multiple roots runs one client per root
-/// instead of sharing (and misrouting) a single server.
-pub fn client_key_for_path(
-    workspace_root: &Path,
-    path: &Path,
-) -> Option<(LanguageId, LspClientKey)> {
-    #[cfg(test)]
-    KEY_LOOKUPS.with(|count| count.set(count.get() + 1));
-
-    let language = LanguageId::from_path(path)?;
-    let server = language.server_kind()?;
-    let root = language_root_for_file(workspace_root, language, path);
-    Some((language, LspClientKey { server, root }))
+/// 查找要沿目录逐层看有没有 `Cargo.toml` 这类文件，而每次按键都要问好几遍，所以记住结果。
+#[derive(Debug, Default)]
+pub struct ProjectRoots {
+    known: RefCell<FxHashMap<(PathBuf, LanguageId), FoundRoot>>,
 }
 
-pub fn language_root_for_file(
-    workspace_root: &Path,
-    language: LanguageId,
-    file_path: &Path,
-) -> PathBuf {
-    let Some(start_dir) = file_path.parent() else {
-        return workspace_root.to_path_buf();
-    };
+#[derive(Debug)]
+struct FoundRoot {
+    root: PathBuf,
+    checked_at: Instant,
+}
 
-    if !file_path.starts_with(workspace_root) {
-        return workspace_root.to_path_buf();
+impl ProjectRoots {
+    /// 管 `path` 的语言服务器。同一个工作区里有多个工程时，每个工程各用一个。
+    pub fn client_key(&self, workspace_root: &Path, path: &Path) -> Option<LspClientKey> {
+        self.client_key_at(workspace_root, path, Instant::now())
     }
 
-    find_nearest_marker_root(workspace_root, start_dir, language.markers())
+    fn client_key_at(
+        &self,
+        workspace_root: &Path,
+        path: &Path,
+        now: Instant,
+    ) -> Option<LspClientKey> {
+        let language = LanguageId::from_path(path)?;
+        let server = language.server_kind()?;
+        let dir = path
+            .parent()
+            .filter(|dir| dir.starts_with(workspace_root))
+            .unwrap_or(workspace_root);
+
+        let mut known = self.known.borrow_mut();
+        let found = known
+            .entry((dir.to_path_buf(), language))
+            .and_modify(|found| {
+                if now.duration_since(found.checked_at) >= RECHECK_AFTER {
+                    *found = FoundRoot::look_up(workspace_root, dir, language, now);
+                }
+            })
+            .or_insert_with(|| FoundRoot::look_up(workspace_root, dir, language, now));
+        Some(LspClientKey {
+            server,
+            root: found.root.clone(),
+        })
+    }
 }
 
-fn find_nearest_marker_root(workspace_root: &Path, start_dir: &Path, markers: &[&str]) -> PathBuf {
-    let mut cur = start_dir;
-    loop {
-        if cur.starts_with(workspace_root)
-            && markers
-                .iter()
-                .any(|name| cur.join(name).try_exists().unwrap_or(false))
-        {
-            return cur.to_path_buf();
-        }
-
-        if cur == workspace_root {
-            break;
-        }
-        match cur.parent() {
-            Some(parent) => cur = parent,
-            None => break,
+impl FoundRoot {
+    /// 从 `dir` 往上找最近的工程文件，找不到就用工作区根目录。
+    fn look_up(workspace_root: &Path, dir: &Path, language: LanguageId, now: Instant) -> Self {
+        let has_marker = |dir: &Path| {
+            let mut markers = language.markers().iter();
+            markers.any(|name| dir.join(name).exists())
+        };
+        let root = dir
+            .ancestors()
+            .take_while(|dir| dir.starts_with(workspace_root))
+            .find(|dir| has_marker(dir))
+            .unwrap_or(workspace_root);
+        Self {
+            root: root.to_path_buf(),
+            checked_at: now,
         }
     }
-
-    workspace_root.to_path_buf()
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/kernel/lsp_registry.rs"]
+mod tests;

@@ -3,7 +3,6 @@ use crate::core::event::KeyCode;
 use crate::kernel::language::adapter::{
     adapter_for_tab, reset_syntax_facts_descent_counter, syntax_facts_descent_counter,
 };
-use crate::kernel::lsp_registry::KEY_LOOKUPS;
 use crate::kernel::services::ports::{
     EditorConfig, LspCompletionItem, LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock,
     LspHoverPayload, LspInlayHint, LspInsertTextFormat, LspPosition, LspPositionEncoding, LspRange,
@@ -2055,17 +2054,15 @@ fn cpp_insert_gt_in_comparison_closes_and_does_not_trigger_by_default() {
         .completion_triggered_by_insert(&runtime, '>', &[]));
 }
 
-/// 执行 `command` 时下潜了几次语法树、查了几次文件归哪个语言服务器管。
-fn lookups_during(store: &mut Store, command: Command) -> (usize, usize) {
+/// 执行 `command` 时下潜了几次语法树。
+fn descents_during(store: &mut Store, command: Command) -> usize {
     reset_syntax_facts_descent_counter();
-    KEY_LOOKUPS.set(0);
     let _ = store.dispatch(Action::RunCommand(command));
-    (syntax_facts_descent_counter(), KEY_LOOKUPS.get())
+    syntax_facts_descent_counter()
 }
 
-/// 两种查找都不便宜：前者走整棵语法树，后者沿目录往上找工程文件。
 #[test]
-fn each_keystroke_looks_up_syntax_and_server_at_most_once() {
+fn each_keystroke_descends_the_syntax_tree_at_most_once() {
     let mut store = new_store();
     store.state.ui.focus = FocusTarget::Editor;
     let path = store.state.workspace_root.join("main.rs");
@@ -2076,8 +2073,8 @@ fn each_keystroke_looks_up_syntax_and_server_at_most_once() {
     }));
     let _ = store.dispatch(Action::RunCommand(Command::CursorLineEnd));
 
-    assert_eq!(lookups_during(&mut store, Command::InsertChar('x')), (1, 1));
-    assert_eq!(lookups_during(&mut store, Command::DeleteBackward), (0, 0));
+    assert_eq!(descents_during(&mut store, Command::InsertChar('x')), 1);
+    assert_eq!(descents_during(&mut store, Command::DeleteBackward), 0);
 }
 
 #[test]

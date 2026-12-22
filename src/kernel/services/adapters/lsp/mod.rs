@@ -1,7 +1,7 @@
 use crate::core::Service;
 use crate::kernel::services::ports::{
-    LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspRange, LspServerKind,
-    LspTextChange,
+    LspClientKey, LspCompletionItem, LspCompletionTriggerContext, LspPosition, LspRange,
+    LspServerKind, LspTextChange,
 };
 use crate::kernel::services::KernelServiceContext;
 use lsp_server::RequestId;
@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::kernel::language::adapter::adapter_for;
 use crate::kernel::language::{LanguageId, LspLaunchContext, LspLaunchPlan};
-use crate::kernel::lsp_registry::language_root_for_file;
+use crate::kernel::lsp_registry::ProjectRoots;
 use crate::kernel::lsp_status::LspServerPhase;
 use crate::kernel::Action;
 
@@ -53,27 +53,23 @@ use std::time::Duration;
 #[cfg(test)]
 use wire::handle_response;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ClientKey {
-    server: LspServerKind,
-    root: PathBuf,
-}
-
 /// LSP hub service: manages per-(language,root) LSP clients.
 pub struct LspService {
     workspace_root: PathBuf,
+    roots: ProjectRoots,
     ctx: KernelServiceContext,
     command_override: Option<(String, Vec<String>, Option<Value>)>,
     server_command_overrides: FxHashMap<LspServerKind, LspServerCommandOverride>,
-    clients: FxHashMap<ClientKey, LspClient>,
+    clients: FxHashMap<LspClientKey, LspClient>,
     /// 找过但没找到的服务器，不再反复查找；重新加载设置时清空。
-    missing: FxHashSet<ClientKey>,
+    missing: FxHashSet<LspClientKey>,
 }
 
 impl LspService {
     pub fn new(workspace_root: PathBuf, ctx: KernelServiceContext) -> Self {
         Self {
             workspace_root,
+            roots: ProjectRoots::default(),
             ctx,
             command_override: None,
             server_command_overrides: FxHashMap::default(),
@@ -128,14 +124,7 @@ impl LspService {
         true
     }
 
-    fn client_key_for_path(&self, path: &Path) -> Option<(LanguageId, ClientKey)> {
-        let language = LanguageId::from_path(path)?;
-        let root = language_root_for_file(&self.workspace_root, language, path);
-        let server = adapter_for(Some(language)).features().lsp_server?;
-        Some((language, ClientKey { server, root }))
-    }
-
-    fn default_launch_plan(&self, language: LanguageId, key: &ClientKey) -> LspLaunchPlan {
+    fn default_launch_plan(&self, language: LanguageId, key: &LspClientKey) -> LspLaunchPlan {
         adapter_for(Some(language))
             .lsp_launch()
             .default_launch_plan(&LspLaunchContext {
@@ -147,7 +136,7 @@ impl LspService {
     fn resolve_server_command(
         &self,
         language: LanguageId,
-        key: &ClientKey,
+        key: &LspClientKey,
     ) -> Option<(String, Vec<String>, Option<Value>)> {
         if let Some(global) = self.command_override.clone() {
             return Some(global);
@@ -167,7 +156,8 @@ impl LspService {
     }
 
     fn client_for_path_mut(&mut self, path: &Path) -> Option<&mut LspClient> {
-        let (language, key) = self.client_key_for_path(path)?;
+        let language = LanguageId::from_path(path)?;
+        let key = self.roots.client_key(&self.workspace_root, path)?;
         if !self.clients.contains_key(&key) {
             // 每次按键都会走到这里，而查找可能要启动子进程。
             if self.missing.contains(&key) {

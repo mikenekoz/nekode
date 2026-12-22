@@ -22,7 +22,7 @@ use super::editor::{EditorState, EditorTabState, TabId};
 use super::effect::Effect;
 use super::file_finder::FileFinder;
 use super::jumps::JumpHistory;
-use super::lsp_registry::{client_key_for_path, is_lsp_source_path};
+use super::lsp_registry::{is_lsp_source_path, ProjectRoots};
 use super::lsp_status::LspServerStatus;
 use super::search::SearchState;
 
@@ -586,7 +586,7 @@ impl AppState {
 
     /// `path` 归哪个语言服务器管。
     pub fn lsp_client_key(&self, path: &Path) -> Option<LspClientKey> {
-        client_key_for_path(&self.workspace_root, path).map(|(_, key)| key)
+        self.lsp.roots.client_key(&self.workspace_root, path)
     }
 
     /// 语言服务器还没就绪时没有。
@@ -640,8 +640,9 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct LspState {
+    roots: ProjectRoots,
     pub server_capabilities: FxHashMap<LspClientKey, LspServerCapabilities>,
     pub server_status: FxHashMap<LspClientKey, LspServerStatus>,
 }
