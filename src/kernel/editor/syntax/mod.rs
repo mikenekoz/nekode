@@ -1,10 +1,13 @@
 //! 语法支持：解析、高亮、光标处的语法环境。
 
+mod build_files;
 mod c;
+mod c_skip;
 mod data;
 mod go;
 mod highlight;
 mod js;
+mod lua;
 mod markup;
 mod parse;
 mod python;
@@ -270,7 +273,10 @@ impl SyntaxDocument {
     fn strings_and_comments(&self, bytes: Range<usize>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
         visit_nodes(&self.trees.main, bytes, |node| {
-            let is_match = is_comment_kind(node.kind()) || is_string_kind(node.kind());
+            // SQL 的语法把字符串和数字都叫 literal，这里不必分开。
+            let is_match = is_comment_kind(node.kind())
+                || is_string_kind(node.kind())
+                || node.kind() == "literal";
             if is_match {
                 found.push(node.byte_range());
             }

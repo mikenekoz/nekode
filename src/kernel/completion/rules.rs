@@ -49,7 +49,7 @@ pub trait CompletionRules: Sync {
 pub fn rules_for(language: Option<LanguageId>) -> &'static dyn CompletionRules {
     match language {
         Some(LanguageId::Rust) => &RustRules,
-        Some(LanguageId::C | LanguageId::Cpp) => &CFamilyRules,
+        Some(language) if language.is_c_family() => &CFamilyRules,
         _ => &DefaultRules,
     }
 }

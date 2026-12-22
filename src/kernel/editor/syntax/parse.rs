@@ -4,12 +4,17 @@ use crate::kernel::language::LanguageId;
 use crate::models::text_change::replay;
 use crate::models::TextChange;
 use ropey::Rope;
-use std::time::Duration;
-use tree_sitter::{InputEdit, Language as TsLanguage, Parser, Point, Tree};
+use std::iter;
+use std::ops::{ControlFlow, Range};
+use std::time::{Duration, Instant};
+use tree_sitter::{
+    InputEdit, Language as TsLanguage, ParseOptions, ParseState, Parser, Point, Tree,
+};
 
+use super::c_skip;
 use super::highlight::visit_nodes;
 
-/// 一个文件的语法树。HTML 里的脚本和样式另有自己的树，位置都相对整个文件。
+/// 一个文件的语法树。嵌在里面的其他语言另有自己的树，例如 HTML 里的脚本，位置都相对整个文件。
 #[derive(Debug, Clone)]
 pub struct SyntaxTrees {
     pub main: Tree,
@@ -25,11 +30,17 @@ impl SyntaxTrees {
         old: Option<&Self>,
         budget: Option<Duration>,
     ) -> Option<Self> {
-        let main = parse_ranges(language, rope, &[], old.map(|old| &old.main), budget)?;
-        let embedded = match language {
-            LanguageId::Html => parse_embedded(&main, rope, old, budget)?,
+        let ranges = match language.is_c_family() {
+            true => ranges_without(rope, &c_skip::skipped(&rope.to_string())),
+            false => Vec::new(),
+        };
+        let main = parse_ranges(language, rope, &ranges, old.map(|old| &old.main), budget)?;
+        let sources = match language {
+            LanguageId::Html => html_sources(&main, rope),
+            LanguageId::Dockerfile => vec![(LanguageId::Bash, shell_commands(&main, rope))],
             _ => Vec::new(),
         };
+        let embedded = parse_embedded(sources, rope, old, budget)?;
         Some(Self { main, embedded })
     }
 
@@ -41,12 +52,34 @@ impl SyntaxTrees {
     }
 }
 
-fn parse_embedded(
-    html: &Tree,
-    rope: &Rope,
-    old: Option<&SyntaxTrees>,
-    budget: Option<Duration>,
-) -> Option<Vec<(LanguageId, Tree)>> {
+/// 除了 `skipped` 剩下的部分。没有要跳过的就是空的，表示全文。
+fn ranges_without(rope: &Rope, skipped: &[Range<usize>]) -> Vec<tree_sitter::Range> {
+    if skipped.is_empty() {
+        return Vec::new();
+    }
+    let starts = iter::once(0).chain(skipped.iter().map(|skip| skip.end));
+    let ends = skipped.iter().map(|skip| skip.start);
+    let ends = ends.chain(iter::once(rope.len_bytes()));
+    let kept = starts.zip(ends).filter(|(start, end)| start < end);
+    kept.map(|(start, end)| range_at(rope, start..end))
+        .collect()
+}
+
+fn range_at(rope: &Rope, bytes: Range<usize>) -> tree_sitter::Range {
+    let point = |byte: usize| {
+        let row = rope.byte_to_line(byte);
+        Point::new(row, byte - rope.line_to_byte(row))
+    };
+    tree_sitter::Range {
+        start_byte: bytes.start,
+        end_byte: bytes.end,
+        start_point: point(bytes.start),
+        end_point: point(bytes.end),
+    }
+}
+
+/// HTML 里的脚本和样式。
+fn html_sources(html: &Tree, rope: &Rope) -> Vec<(LanguageId, Vec<tree_sitter::Range>)> {
     let mut scripts = Vec::new();
     let mut styles = Vec::new();
     visit_nodes(html, 0..rope.len_bytes(), |node| {
@@ -55,16 +88,35 @@ fn parse_embedded(
             "style_element" => &mut styles,
             _ => return true,
         };
-        let mut children = (0..node.child_count()).filter_map(|index| node.child(index));
-        ranges.extend(
-            children
-                .find(|child| child.kind() == "raw_text")
-                .map(|text| text.range()),
-        );
+        let mut cursor = node.walk();
+        let mut children = node.children(&mut cursor);
+        let text = children.find(|child| child.kind() == "raw_text");
+        ranges.extend(text.map(|text| text.range()));
         false
     });
+    vec![(LanguageId::JavaScript, scripts), (LanguageId::Css, styles)]
+}
 
-    let sources = [(LanguageId::JavaScript, scripts), (LanguageId::Css, styles)];
+/// Dockerfile 里 `RUN` 后面的命令，连同行尾的换行，免得和下一条连在一起。
+fn shell_commands(dockerfile: &Tree, rope: &Rope) -> Vec<tree_sitter::Range> {
+    let mut commands = Vec::new();
+    visit_nodes(dockerfile, 0..rope.len_bytes(), |node| {
+        let is_command = node.kind() == "shell_command";
+        if is_command {
+            let line_end = rope.len_bytes().min(node.end_byte() + 1);
+            commands.push(range_at(rope, node.start_byte()..line_end));
+        }
+        !is_command
+    });
+    commands
+}
+
+fn parse_embedded(
+    sources: Vec<(LanguageId, Vec<tree_sitter::Range>)>,
+    rope: &Rope,
+    old: Option<&SyntaxTrees>,
+    budget: Option<Duration>,
+) -> Option<Vec<(LanguageId, Tree)>> {
     let sources = sources.into_iter().filter(|(_, ranges)| !ranges.is_empty());
     let parse = |(language, ranges): (LanguageId, Vec<tree_sitter::Range>)| {
         let mut old = old.into_iter().flat_map(|old| &old.embedded);
@@ -84,36 +136,45 @@ fn parse_ranges(
     budget: Option<Duration>,
 ) -> Option<Tree> {
     let mut parser = Parser::new();
-    if let Some(budget) = budget {
-        parser.set_timeout_micros(budget.as_micros() as u64);
-    }
-    parser.set_language(parser_language(language)?).ok()?;
+    parser.set_language(&parser_language(language)?).ok()?;
     parser.set_included_ranges(ranges).ok()?;
+    let deadline = budget.map(|budget| Instant::now() + budget);
+    let mut stop_when_late = |_: &ParseState| match deadline {
+        Some(deadline) if Instant::now() >= deadline => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    };
+    let options = ParseOptions::new().progress_callback(&mut stop_when_late);
     let mut chunks = RopeChunkCache::new(rope);
-    parser.parse_with(&mut |byte_offset, _| chunks.bytes_from(byte_offset), old)
+    let mut read = |byte_offset, _| chunks.bytes_from(byte_offset);
+    parser.parse_with_options(&mut read, old, Some(options))
 }
 
 fn parser_language(language: LanguageId) -> Option<TsLanguage> {
-    match language {
-        LanguageId::Rust => Some(tree_sitter_rust::language()),
-        LanguageId::Go => Some(tree_sitter_go::language()),
-        LanguageId::Python => Some(tree_sitter_python::language()),
-        LanguageId::C => Some(tree_sitter_c::language()),
-        LanguageId::Cpp => Some(tree_sitter_cpp::language()),
-        LanguageId::Java => Some(tree_sitter_java::language()),
-        LanguageId::JavaScript | LanguageId::Jsx => Some(tree_sitter_javascript::language()),
-        LanguageId::TypeScript => Some(tree_sitter_typescript::language_typescript()),
-        LanguageId::Tsx => Some(tree_sitter_typescript::language_tsx()),
-        LanguageId::Json => Some(tree_sitter_json::language()),
-        LanguageId::Yaml => Some(tree_sitter_yaml::language()),
-        LanguageId::Html => Some(tree_sitter_html::language()),
-        LanguageId::Xml => Some(tree_sitter_xml::language_xml()),
-        LanguageId::Css => Some(tree_sitter_css::language()),
-        LanguageId::Toml => Some(tree_sitter_toml::language()),
-        LanguageId::Sql => Some(db3_sqlparser::language()),
-        LanguageId::Bash => Some(tree_sitter_bash::language()),
-        LanguageId::Markdown => None,
-    }
+    let function = match language {
+        LanguageId::Rust => tree_sitter_rust::LANGUAGE,
+        LanguageId::Go => tree_sitter_go::LANGUAGE,
+        LanguageId::Python => tree_sitter_python::LANGUAGE,
+        LanguageId::C => tree_sitter_c::LANGUAGE,
+        LanguageId::Cpp | LanguageId::Cuda => tree_sitter_cuda::LANGUAGE,
+        LanguageId::Java => tree_sitter_java::LANGUAGE,
+        LanguageId::JavaScript | LanguageId::Jsx => tree_sitter_javascript::LANGUAGE,
+        LanguageId::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        LanguageId::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
+        LanguageId::Json => tree_sitter_json::LANGUAGE,
+        LanguageId::Yaml => tree_sitter_yaml::LANGUAGE,
+        LanguageId::Html => tree_sitter_html::LANGUAGE,
+        LanguageId::Xml => tree_sitter_xml::LANGUAGE_XML,
+        LanguageId::Css => tree_sitter_css::LANGUAGE,
+        LanguageId::Toml => tree_sitter_toml_ng::LANGUAGE,
+        LanguageId::Sql => tree_sitter_sequel::LANGUAGE,
+        LanguageId::Bash => tree_sitter_bash::LANGUAGE,
+        LanguageId::CMake => tree_sitter_cmake::LANGUAGE,
+        LanguageId::Make => tree_sitter_make::LANGUAGE,
+        LanguageId::Dockerfile => tree_sitter_containerfile::LANGUAGE,
+        LanguageId::Lua => tree_sitter_lua::LANGUAGE,
+        LanguageId::Markdown => return None,
+    };
+    Some(function.into())
 }
 
 struct RopeChunkCache<'a> {

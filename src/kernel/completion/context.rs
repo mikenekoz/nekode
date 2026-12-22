@@ -33,7 +33,7 @@ impl<'a> CodeContext<'a> {
         let cursor = tab.buffer.pos_to_char(tab.buffer.cursor());
         let word = word_at(rope, cursor);
         let before_word = word.as_ref().map(|word| word.start);
-        let has_arrow = matches!(tab.language(), Some(LanguageId::C | LanguageId::Cpp));
+        let has_arrow = tab.language().is_some_and(LanguageId::is_c_family);
         Self {
             tab,
             cursor,

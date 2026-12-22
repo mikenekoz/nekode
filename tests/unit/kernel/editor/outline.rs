@@ -204,6 +204,31 @@ text
 }
 
 #[test]
+fn cuda_functions_are_listed_despite_macros_and_pragmas() {
+    let source = "#pragma once\nstruct __align__(8) A { __device__ int get() { return 1; } };\nDEV int add(int a) { asm(\"x\" : R(\"=r\", a)); return a; }\ntemplate <int N> __global__ void run(int* a) {\n  for (;;)\n    #pragma unroll\n    for (;;) a[0] = unsigned(a[1]);\n}\n";
+    assert_eq!(
+        shape("a.cu", source),
+        ["type A", "  fn get", "fn add", "fn run"]
+    );
+}
+
+#[test]
+fn build_files_and_lua_list_what_they_define() {
+    let cmake =
+        "if(X)\n  function(add_kernel name)\n  endfunction()\nendif()\nmacro(m)\nendmacro()\n";
+    assert_eq!(shape("CMakeLists.txt", cmake), ["fn add_kernel", "fn m"]);
+    let make = "CC := cc\n.PHONY: all\nall: a.o\n\techo\na.o b.o: a.c\n\tcc\n";
+    assert_eq!(shape("Makefile", make), ["fn all", "fn a.o b.o"]);
+    let docker = "FROM python:3.11 AS build\nRUN ls\nFROM debian:12\n";
+    assert_eq!(
+        shape("Dockerfile", docker),
+        ["group build", "group debian:12"]
+    );
+    let lua = "local function f() end\nfunction M.g() end\nlocal x = 1\n";
+    assert_eq!(shape("a.lua", lua), ["fn f", "fn M.g"]);
+}
+
+#[test]
 fn data_files_have_no_outline() {
     assert!(outline("a.json", "{\"a\": 1}").is_empty());
     assert!(outline("a.txt", "hello").is_empty());

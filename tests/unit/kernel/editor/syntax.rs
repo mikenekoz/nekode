@@ -1656,7 +1656,7 @@ fn code_inside_a_rust_macro_is_coloured_like_any_other_code() {
 }
 
 /// 每个节点的种类、位置和层级，从上到下。
-fn all_nodes(tree: &Tree) -> Vec<(&'static str, Range<usize>, usize)> {
+fn all_nodes(tree: &Tree) -> Vec<(&str, Range<usize>, usize)> {
     let mut nodes = Vec::new();
     let mut cursor = tree.walk();
     let mut depth = 0;
@@ -1745,4 +1745,176 @@ fn editing_shared_nodes_changes_only_the_edited_place() {
     insert(&mut doc, &mut rope, start, "more");
     let fresh = SyntaxDocument::for_path(path, &rope).expect("json syntax");
     assert_eq!(all_nodes(doc.tree()), all_nodes(fresh.tree()));
+}
+
+/// 每段文字是什么颜色，按它在代码里第一次出现的位置算。
+fn assert_kinds(path: &str, code: &str, expected: &[(&str, HighlightKind)]) {
+    let rope = Rope::from_str(code);
+    let doc = SyntaxDocument::for_path(Path::new(path), &rope).expect(path);
+    let lines = highlight_lines(&doc, &rope, 0, rope.len_lines());
+    for (text, kind) in expected {
+        let at = code.find(text).expect(text);
+        let line = rope.byte_to_line(at);
+        let found = kind_at(&lines[line], at - rope.line_to_byte(line));
+        assert_eq!(found, Some(*kind), "{path}: {text}");
+    }
+}
+
+#[test]
+fn cuda_code_is_understood() {
+    use HighlightKind::*;
+    let code = r#"#pragma once
+__constant__ int kN = 4;
+struct __align__(16) Tile { __device__ int sum() const { return 0; } int data; };
+DEV u32 add(u32 b) { asm volatile("add %0;" : R64("=r", b, 0) :: "memory"); return b; }
+template <int N> __global__ __launch_bounds__(128) void run(float* a) {
+  #pragma unroll
+  for (int i = 0; i < N; ++i) if (unsigned(i) < 3) a[i] = scale(a[i]);
+}
+void host() { run<4><<<grid, block>>>(p); }
+"#;
+    let expected = [
+        ("#pragma once", Macro),
+        ("__constant__", Keyword),
+        ("__align__", Keyword),
+        ("16", Number),
+        ("Tile", Type),
+        ("sum", Function),
+        ("data", Property),
+        ("DEV", Macro),
+        ("add(", Function),
+        ("R64", Macro),
+        ("\"=r\"", String),
+        ("\"memory\"", String),
+        ("return b", KeywordControl),
+        ("__global__", Keyword),
+        ("run(", Function),
+        ("unroll", Macro),
+        ("for", KeywordControl),
+        ("unsigned", Keyword),
+        ("scale", Function),
+        ("run<4>", Function),
+    ];
+    assert_kinds("a.cu", code, &expected);
+    let rope = Rope::from_str(code);
+    let doc = SyntaxDocument::for_path(Path::new("a.cu"), &rope).unwrap();
+    assert!(!doc.tree().root_node().has_error());
+}
+
+#[test]
+fn editing_around_skipped_code_matches_a_fresh_parse() {
+    let mut rope =
+        Rope::from_str("void f() {\n  for (;;) { g(1); }\n}\nint h(int x) { return x; }\n");
+    let mut doc = SyntaxDocument::for_path(Path::new("a.cu"), &rope).unwrap();
+    let edits = [
+        (13, "#pragma unroll\n  "),
+        (0, "DEV "),
+        (4, "static "),
+        (38, "if (unsigned(a) < 2) "),
+        (0, "// 中文\n#pragma once\n"),
+    ];
+    for (start, text) in edits {
+        insert(&mut doc, &mut rope, start, text);
+        let fresh = SyntaxDocument::for_path(Path::new("a.cu"), &rope).unwrap();
+        assert_eq!(all_nodes(doc.tree()), all_nodes(fresh.tree()), "{rope}");
+        let lines = rope.len_lines();
+        assert_eq!(
+            highlight_lines(&doc, &rope, 0, lines),
+            highlight_lines(&fresh, &rope, 0, lines)
+        );
+    }
+}
+
+#[test]
+fn a_header_guard_does_not_colour_the_code_inside_it() {
+    use HighlightKind::*;
+    let code = "#ifndef A_H\n#define A_H\nint value = other;\n#endif\n";
+    assert_kinds(
+        "a.h",
+        code,
+        &[("#ifndef", Macro), ("A_H", Macro), ("#endif", Macro)],
+    );
+    let rope = Rope::from_str(code);
+    let doc = SyntaxDocument::for_path(Path::new("a.h"), &rope).unwrap();
+    let lines = highlight_lines(&doc, &rope, 2, 3);
+    assert_eq!(kind_at(&lines[0], "int value = ".len()), None);
+}
+
+#[test]
+fn build_files_and_lua_are_highlighted() {
+    use HighlightKind::*;
+    let cmake =
+        "# hi\nproject(app CUDA)\nif(NOT USE_FP16)\n  set(SRC \"a ${B}\" ${C} 3.20)\nendif()\n";
+    let expected = [
+        ("# hi", Comment),
+        ("project", Function),
+        ("CUDA", Constant),
+        ("if", KeywordControl),
+        ("NOT", KeywordOperator),
+        ("USE_FP16", Constant),
+        ("\"a ", String),
+        ("${C}", Variable),
+        ("3.20", Number),
+    ];
+    assert_kinds("CMakeLists.txt", cmake, &expected);
+
+    let make = "# hi\nCC := nvcc\ninclude x.mk\nall: $(OBJ)\n\t@$(CC) -c\nifeq ($(D),1)\nendif\n";
+    let expected = [
+        ("# hi", Comment),
+        ("CC", Variable),
+        ("include", Keyword),
+        ("all", Function),
+        ("$(OBJ)", Variable),
+        ("ifeq", KeywordControl),
+    ];
+    assert_kinds("Makefile", make, &expected);
+
+    let docker = "# hi\nFROM python:3.11 AS base\nENV KEY=1\nRUN if true; then ls \"$x\"; fi\nRUN pip install torch\nCOPY --from=base /a /b\n";
+    let expected = [
+        ("# hi", Comment),
+        ("FROM", Keyword),
+        ("python", Type),
+        ("KEY", Variable),
+        ("RUN", Keyword),
+        ("if", Keyword),
+        ("\"$x\"", String),
+        ("pip", Function),
+        ("--from", Attribute),
+    ];
+    assert_kinds("Dockerfile", docker, &expected);
+
+    let lua = "-- hi\nlocal M = {}\nfunction M.setup(opts)\n  if opts.on then vim.run(nil, 1) end\n  self:go(\"x\")\nend\n";
+    let expected = [
+        ("-- hi", Comment),
+        ("local", Keyword),
+        ("M", Variable),
+        ("setup", Function),
+        ("opts", Parameter),
+        ("if", KeywordControl),
+        ("on then", Property),
+        ("run", Method),
+        ("nil", Keyword),
+        ("1", Number),
+        ("go", Method),
+        ("\"x\"", String),
+    ];
+    assert_kinds("a.lua", lua, &expected);
+}
+
+#[test]
+fn sql_comment_statements_are_not_comments() {
+    use HighlightKind::*;
+    let code = "COMMENT ON TABLE t IS 'hi';\nSELECT 1 WHERE a = 'b';\n";
+    let expected = [
+        ("COMMENT", Keyword),
+        ("'hi'", String),
+        ("SELECT", Keyword),
+        ("1", Number),
+        ("WHERE", KeywordControl),
+    ];
+    assert_kinds("a.sql", code, &expected);
+    let rope = Rope::from_str(code);
+    let doc = SyntaxDocument::for_path(Path::new("a.sql"), &rope).unwrap();
+    assert!(!doc.is_in_string_or_comment(1));
+    assert!(doc.is_in_string_or_comment(code.find("hi").unwrap()));
 }

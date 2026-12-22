@@ -13,22 +13,19 @@ pub(super) fn classify(node: NodePath<'_, '_>, language: LanguageId) -> Option<H
         "type_qualifier" => Some(HighlightKind::Keyword),
         "identifier" => classify_identifier(node),
         "field_identifier" => classify_field_identifier(node),
-        "namespace_identifier" if language == LanguageId::Cpp => Some(HighlightKind::Namespace),
+        "namespace_identifier" if language != LanguageId::C => Some(HighlightKind::Namespace),
         _ => None,
     }
 }
 
+/// 只给指令本身上色：`#ifdef` 到 `#endif` 是一个节点，中间的代码不能跟着变色。
 pub(super) fn classify_preprocessor(kind: &str) -> Option<HighlightKind> {
     match kind {
+        _ if kind.starts_with('#') => Some(HighlightKind::Macro),
         "preproc_call"
         | "preproc_def"
         | "preproc_directive"
-        | "preproc_elif"
-        | "preproc_elifdef"
-        | "preproc_else"
         | "preproc_function_def"
-        | "preproc_if"
-        | "preproc_ifdef"
         | "preproc_include"
         | "preproc_defined" => Some(HighlightKind::Macro),
         _ => None,
@@ -185,6 +182,8 @@ pub(super) fn is_c_keyword(kind: &str) -> bool {
 
 pub(super) fn is_cpp_keyword(kind: &str) -> bool {
     is_c_keyword(kind)
+        // `__global__`、`__device__` 和编译器自己加的那些。
+        || kind.starts_with("__")
         || matches!(
             kind,
             "alignas"
@@ -202,11 +201,15 @@ pub(super) fn is_cpp_keyword(kind: &str) -> bool {
                 | "constexpr"
                 | "consteval"
                 | "constinit"
+                | "co_await"
+                | "co_return"
+                | "co_yield"
                 | "delete"
                 | "dynamic_cast"
                 | "explicit"
                 | "export"
                 | "false"
+                | "final"
                 | "friend"
                 | "mutable"
                 | "namespace"
@@ -218,6 +221,7 @@ pub(super) fn is_cpp_keyword(kind: &str) -> bool {
                 | "operator"
                 | "or"
                 | "or_eq"
+                | "override"
                 | "private"
                 | "protected"
                 | "public"
@@ -305,12 +309,30 @@ pub(super) fn is_java_keyword(kind: &str) -> bool {
 }
 
 fn classify_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
-    classify_identifier_in_expression(node).or_else(|| classify_declarator_name(node))
+    classify_identifier_in_expression(node)
+        .or_else(|| classify_declarator_name(node))
+        .or_else(|| classify_condition_name(node))
+}
+
+/// `#ifdef NAME` 和 `#if NAME > 1` 里的名字。
+fn classify_condition_name(node: NodePath<'_, '_>) -> Option<HighlightKind> {
+    let mut parent = node.parent()?;
+    while matches!(
+        parent.kind(),
+        "binary_expression" | "unary_expression" | "parenthesized_expression"
+    ) {
+        parent = parent.parent()?;
+    }
+    let field = match parent.kind() {
+        "preproc_ifdef" | "preproc_elifdef" => "name",
+        "preproc_if" | "preproc_elif" => "condition",
+        _ => return None,
+    };
+    node_in_field_subtree(parent, field, node).then_some(HighlightKind::Macro)
 }
 
 fn classify_field_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
-    classify_field_identifier_in_expression(node)
-        .or_else(|| classify_field_identifier_in_declaration(node))
+    classify_field_identifier_in_expression(node).or_else(|| classify_declarator_name(node))
 }
 
 fn classify_identifier_in_expression(node: NodePath<'_, '_>) -> Option<HighlightKind> {
@@ -346,14 +368,6 @@ fn classify_field_identifier_in_expression(node: NodePath<'_, '_>) -> Option<Hig
         }
         _ => None,
     }
-}
-
-fn classify_field_identifier_in_declaration(node: NodePath<'_, '_>) -> Option<HighlightKind> {
-    let parent = node.parent()?;
-    if parent.kind() == "field_declaration" {
-        return Some(HighlightKind::Property);
-    }
-    None
 }
 
 fn classify_name_container(node: NodePath<'_, '_>) -> Option<HighlightKind> {
@@ -419,7 +433,10 @@ fn classify_declarator_name(node: NodePath<'_, '_>) -> Option<HighlightKind> {
                 return Some(HighlightKind::Parameter);
             }
             "field_declaration" if node_in_field_subtree(parent, "declarator", node) => {
-                return Some(HighlightKind::Property);
+                return Some(match saw_function_declarator {
+                    true => HighlightKind::Function,
+                    false => HighlightKind::Property,
+                });
             }
             "type_definition" if node_in_field_subtree(parent, "declarator", node) => {
                 return Some(HighlightKind::Type);
@@ -437,9 +454,9 @@ fn classify_declarator_name(node: NodePath<'_, '_>) -> Option<HighlightKind> {
 }
 
 fn is_qualified_identifier_name(parent: NodePath<'_, '_>, node: NodePath<'_, '_>) -> bool {
-    parent
-        .named_child(parent.named_child_count().saturating_sub(1))
-        .is_some_and(|name| same_node(name, *node))
+    let mut cursor = parent.walk();
+    let last = parent.named_children(&mut cursor).last();
+    last.is_some_and(|name| same_node(name, *node))
 }
 
 fn nested_declarator_contains(parent: NodePath<'_, '_>, node: NodePath<'_, '_>) -> bool {

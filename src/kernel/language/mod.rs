@@ -17,6 +17,7 @@ pub enum LanguageId {
     Tsx,
     C,
     Cpp,
+    Cuda,
     Java,
     Json,
     Yaml,
@@ -26,6 +27,10 @@ pub enum LanguageId {
     Toml,
     Sql,
     Bash,
+    CMake,
+    Make,
+    Dockerfile,
+    Lua,
     Markdown,
 }
 
@@ -46,11 +51,15 @@ impl IndentUnit {
 }
 
 impl LanguageId {
+    /// CUDA 是加了东西的 C++，高亮、补全和打字规则都一样。
+    pub fn is_c_family(self) -> bool {
+        matches!(self, Self::C | Self::Cpp | Self::Cuda)
+    }
+
     /// 文件里还没有缩进时用的缩进。
     pub fn default_indent(self) -> IndentUnit {
         match self {
-            // C/C++/CUDA（.cu/.cuh 在 from_path 已归到 Cpp）：两个 Tab 一级。
-            Self::C | Self::Cpp => IndentUnit::Tabs(2),
+            Self::C | Self::Cpp | Self::Cuda => IndentUnit::Tabs(2),
             // YAML 不允许用 Tab 缩进。
             Self::Yaml => IndentUnit::Spaces(2),
             _ => IndentUnit::Tabs(1),
@@ -68,9 +77,16 @@ impl LanguageId {
             | Self::Tsx
             | Self::C
             | Self::Cpp
+            | Self::Cuda
             | Self::Java => Some(("//", "")),
-            Self::Python | Self::Yaml | Self::Toml | Self::Bash => Some(("#", "")),
-            Self::Sql => Some(("--", "")),
+            Self::Python
+            | Self::Yaml
+            | Self::Toml
+            | Self::Bash
+            | Self::CMake
+            | Self::Make
+            | Self::Dockerfile => Some(("#", "")),
+            Self::Sql | Self::Lua => Some(("--", "")),
             Self::Html | Self::Xml | Self::Markdown => Some(("<!--", "-->")),
             Self::Css => Some(("/*", "*/")),
             Self::Json => None,
@@ -78,7 +94,30 @@ impl LanguageId {
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
-        match path.extension().and_then(|s| s.to_str())? {
+        let name = path.file_name()?.to_str()?;
+        Self::from_file_name(name).or_else(|| Self::from_extension(name.rsplit_once('.')?.1))
+    }
+
+    /// 靠整个文件名认出来的，多半没有后缀。
+    fn from_file_name(name: &str) -> Option<Self> {
+        match name {
+            "CMakeLists.txt" => Some(Self::CMake),
+            "Makefile" | "makefile" | "GNUmakefile" => Some(Self::Make),
+            "Dockerfile" | "Containerfile" => Some(Self::Dockerfile),
+            "Cargo.lock" | "uv.lock" | "poetry.lock" => Some(Self::Toml),
+            ".clangd" | ".clang-format" | ".clang-tidy" => Some(Self::Yaml),
+            ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" => {
+                Some(Self::Bash)
+            }
+            // 同一个项目里常有好几个：`Dockerfile.dev`、`Makefile.gpu`。
+            _ if name.starts_with("Dockerfile.") => Some(Self::Dockerfile),
+            _ if name.starts_with("Makefile.") => Some(Self::Make),
+            _ => None,
+        }
+    }
+
+    fn from_extension(extension: &str) -> Option<Self> {
+        match extension {
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
             "py" | "pyi" => Some(Self::Python),
@@ -87,14 +126,11 @@ impl LanguageId {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "c" => Some(Self::C),
-            // CUDA (.cu/.cuh) is a C++ superset: clangd recognizes the .cu path as CUDA
-            // and tree-sitter-cpp parses it, so route it through Cpp instead of a
-            // dedicated variant that would alias C++ behavior everywhere.
-            "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "h" | "cu" | "cuh" => {
-                Some(Self::Cpp)
-            }
+            "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "h" | "inl" | "ipp"
+            | "tpp" => Some(Self::Cpp),
+            "cu" | "cuh" => Some(Self::Cuda),
             "java" => Some(Self::Java),
-            "json" => Some(Self::Json),
+            "json" | "jsonl" | "ipynb" => Some(Self::Json),
             "yaml" | "yml" => Some(Self::Yaml),
             "html" | "htm" => Some(Self::Html),
             "xml" | "xsl" | "xslt" | "svg" => Some(Self::Xml),
@@ -102,6 +138,10 @@ impl LanguageId {
             "toml" => Some(Self::Toml),
             "sql" => Some(Self::Sql),
             "sh" | "bash" | "zsh" => Some(Self::Bash),
+            "cmake" => Some(Self::CMake),
+            "mk" | "mak" => Some(Self::Make),
+            "dockerfile" => Some(Self::Dockerfile),
+            "lua" => Some(Self::Lua),
             "md" | "markdown" | "mdx" => Some(Self::Markdown),
             _ => None,
         }
@@ -120,6 +160,7 @@ impl LanguageId {
             "tsx" | "typescriptreact" => Some(Self::Tsx),
             "c" => Some(Self::C),
             "cpp" | "c++" | "cc" | "cxx" => Some(Self::Cpp),
+            "cuda" | "cu" => Some(Self::Cuda),
             "java" => Some(Self::Java),
             "json" => Some(Self::Json),
             "yaml" | "yml" => Some(Self::Yaml),
@@ -129,6 +170,10 @@ impl LanguageId {
             "toml" => Some(Self::Toml),
             "sql" => Some(Self::Sql),
             "bash" | "sh" | "shell" | "zsh" => Some(Self::Bash),
+            "cmake" => Some(Self::CMake),
+            "makefile" | "make" => Some(Self::Make),
+            "dockerfile" | "docker" => Some(Self::Dockerfile),
+            "lua" => Some(Self::Lua),
             "markdown" | "md" => Some(Self::Markdown),
             _ => None,
         }
@@ -147,7 +192,7 @@ impl LanguageId {
             Self::JavaScript | Self::TypeScript | Self::Jsx | Self::Tsx => {
                 Some(LspServerKind::TypeScriptLanguageServer)
             }
-            Self::C | Self::Cpp => Some(LspServerKind::Clangd),
+            Self::C | Self::Cpp | Self::Cuda => Some(LspServerKind::Clangd),
             Self::Java => Some(LspServerKind::Jdtls),
             Self::Json
             | Self::Yaml
@@ -157,6 +202,10 @@ impl LanguageId {
             | Self::Toml
             | Self::Sql
             | Self::Bash
+            | Self::CMake
+            | Self::Make
+            | Self::Dockerfile
+            | Self::Lua
             | Self::Markdown => None,
         }
     }
@@ -172,6 +221,7 @@ impl LanguageId {
             Self::Tsx => "typescriptreact",
             Self::C => "c",
             Self::Cpp => "cpp",
+            Self::Cuda => "cuda",
             Self::Java => "java",
             Self::Json => "json",
             Self::Yaml => "yaml",
@@ -181,6 +231,10 @@ impl LanguageId {
             Self::Toml => "toml",
             Self::Sql => "sql",
             Self::Bash => "shellscript",
+            Self::CMake => "cmake",
+            Self::Make => "makefile",
+            Self::Dockerfile => "dockerfile",
+            Self::Lua => "lua",
             Self::Markdown => "markdown",
         }
     }
@@ -199,7 +253,7 @@ impl LanguageId {
             Self::JavaScript | Self::TypeScript | Self::Jsx | Self::Tsx => {
                 &["tsconfig.json", "jsconfig.json", "package.json"]
             }
-            Self::C | Self::Cpp => &[
+            Self::C | Self::Cpp | Self::Cuda => &[
                 "compile_commands.json",
                 "compile_flags.txt",
                 "CMakeLists.txt",
@@ -223,6 +277,10 @@ impl LanguageId {
             | Self::Toml
             | Self::Sql
             | Self::Bash
+            | Self::CMake
+            | Self::Make
+            | Self::Dockerfile
+            | Self::Lua
             | Self::Markdown => &[],
         }
     }
@@ -238,6 +296,7 @@ impl LanguageId {
             Self::Tsx => "TSX",
             Self::C => "C",
             Self::Cpp => "C++",
+            Self::Cuda => "CUDA",
             Self::Java => "Java",
             Self::Json => "JSON",
             Self::Yaml => "YAML",
@@ -247,6 +306,10 @@ impl LanguageId {
             Self::Toml => "TOML",
             Self::Sql => "SQL",
             Self::Bash => "Bash",
+            Self::CMake => "CMake",
+            Self::Make => "Makefile",
+            Self::Dockerfile => "Dockerfile",
+            Self::Lua => "Lua",
             Self::Markdown => "Markdown",
         }
     }

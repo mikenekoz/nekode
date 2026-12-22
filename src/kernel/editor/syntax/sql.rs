@@ -2,14 +2,10 @@ use ropey::Rope;
 
 use super::{AbsHighlightSpan, HighlightKind};
 
+/// 每个关键字都有自己的节点，叫 `keyword_select`、`keyword_int`。
 pub(super) fn classify(kind: &str) -> Option<HighlightKind> {
-    let word = kind.strip_prefix("keyword_").unwrap_or(kind);
-    let upper = word.to_ascii_uppercase();
-    if is_sql_control_word(upper.as_str()) {
-        Some(HighlightKind::KeywordControl)
-    } else {
-        None
-    }
+    let word = kind.strip_prefix("keyword_")?.to_ascii_uppercase();
+    Some(classify_sql_word(&word).unwrap_or(HighlightKind::Keyword))
 }
 
 pub(super) fn collect_fallback_spans(
@@ -151,10 +147,6 @@ pub(super) fn collect_fallback_spans(
     out
 }
 
-pub(super) fn is_keyword(kind: &str) -> bool {
-    is_sql_keyword(kind)
-}
-
 fn is_sql_identifier_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
@@ -175,36 +167,6 @@ fn classify_sql_word(word: &str) -> Option<HighlightKind> {
         return Some(HighlightKind::Keyword);
     }
     None
-}
-
-fn is_sql_keyword(kind: &str) -> bool {
-    if kind.starts_with("keyword_") {
-        return true;
-    }
-    if matches!(kind, "ERROR" | "MISSING") {
-        return false;
-    }
-    if is_sql_reserved_word(kind) {
-        return true;
-    }
-    if is_sql_type_name(kind) {
-        return true;
-    }
-
-    let mut has_alpha = false;
-    for b in kind.bytes() {
-        if b.is_ascii_alphabetic() {
-            has_alpha = true;
-            if !b.is_ascii_uppercase() {
-                return false;
-            }
-            continue;
-        }
-        if b != b'_' {
-            return false;
-        }
-    }
-    has_alpha
 }
 
 fn is_sql_reserved_word(upper: &str) -> bool {

@@ -84,7 +84,7 @@ pub(super) fn same_node(left: Node<'_>, right: Node<'_>) -> bool {
 }
 
 pub(crate) fn is_comment_kind(kind: &str) -> bool {
-    kind.contains("comment")
+    kind.contains("comment") && !is_sql_word(kind)
 }
 
 pub(crate) fn is_regex_kind(kind: &str) -> bool {
@@ -92,5 +92,15 @@ pub(crate) fn is_regex_kind(kind: &str) -> bool {
 }
 
 pub(crate) fn is_string_kind(kind: &str) -> bool {
-    kind.contains("string") || matches!(kind, "char_literal" | "byte_literal")
+    match kind {
+        "char_literal" | "byte_literal" | "quoted_argument" | "bracket_argument" => true,
+        // Dockerfile 里没有引号的词，和 `["python", "x.py"]` 整个数组。
+        "unquoted_string" | "json_string_array" => false,
+        _ => kind.contains("string") && !is_sql_word(kind),
+    }
+}
+
+/// SQL 的语法里每个关键字都有自己的节点，名字里会碰巧带上 comment、string。
+fn is_sql_word(kind: &str) -> bool {
+    kind.starts_with("keyword_") || kind == "comment_statement"
 }

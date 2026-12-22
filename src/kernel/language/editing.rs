@@ -26,6 +26,7 @@ impl EditingRules {
                 | LanguageId::Tsx
                 | LanguageId::C
                 | LanguageId::Cpp
+                | LanguageId::Cuda
                 | LanguageId::Java,
             ) => &[('{', '}')],
             Some(LanguageId::Python) => {

@@ -10,7 +10,10 @@ use tree_sitter::Tree;
 
 use super::parse::SyntaxTrees;
 use super::util::{is_comment_kind, is_regex_kind, is_string_kind, NodePath};
-use super::{c, data, go, js, markup, python, rust, sql, HighlightKind, HighlightSpan};
+use super::{
+    build_files, c, c_skip, data, go, js, lua, markup, python, rust, sql, HighlightKind,
+    HighlightSpan,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AbsHighlightSpan {
@@ -94,6 +97,9 @@ fn collect_highlights(
     bytes: Range<usize>,
 ) -> Vec<AbsHighlightSpan> {
     let mut spans = classify_nodes(language, &trees.main, rope, bytes.clone());
+    if language.is_c_family() {
+        spans.extend(classify_skipped(&trees.main, rope, bytes.clone()));
+    }
     // 嵌入的代码压在外层语言上面。
     for (language, tree) in &trees.embedded {
         let embedded = classify_nodes(*language, tree, rope, bytes.clone());
@@ -106,7 +112,7 @@ fn collect_highlights(
 
     // 这两种语法不认识的关键字和宏，再按文字补上。
     let fallback = match language {
-        LanguageId::C | LanguageId::Cpp => c::collect_fallback_spans,
+        _ if language.is_c_family() => c::collect_fallback_spans,
         LanguageId::Sql => sql::collect_fallback_spans,
         _ => return spans,
     };
@@ -140,6 +146,33 @@ fn classify_nodes(
         });
         !kind.is_leaf()
     });
+    spans
+}
+
+/// 解析时跳过的部分没有节点，按文字上色。
+fn classify_skipped(tree: &Tree, rope: &Rope, bytes: Range<usize>) -> Vec<AbsHighlightSpan> {
+    let mut spans = Vec::new();
+    let mut parsed_to = 0;
+    let whole_end = rope.len_bytes()..rope.len_bytes();
+    let parsed = tree.included_ranges().into_iter();
+    let parsed = parsed.map(|range| range.start_byte..range.end_byte);
+    for parsed in parsed.chain([whole_end]) {
+        let skipped = parsed_to..parsed.start;
+        parsed_to = parsed.end;
+        if skipped.is_empty() || skipped.end <= bytes.start || skipped.start >= bytes.end {
+            continue;
+        }
+        let Some(text) = rope.get_byte_slice(skipped.clone()) else {
+            continue;
+        };
+        let colors = c_skip::classify(&text.to_string());
+        spans.extend(colors.into_iter().map(|(range, kind)| AbsHighlightSpan {
+            start: skipped.start + range.start,
+            end: skipped.start + range.end,
+            kind,
+            depth: 0,
+        }));
+    }
     spans
 }
 
@@ -357,8 +390,9 @@ fn classify_node(
     rope: &Rope,
 ) -> Option<HighlightKind> {
     let kind = node.kind();
-    let is_c = matches!(language, LanguageId::C | LanguageId::Cpp);
     let shared = match kind {
+        // SQL 的关键字名里会碰巧带上 float、number。
+        _ if language == LanguageId::Sql && kind.starts_with("keyword_") => None,
         _ if is_comment_kind(kind) => Some(HighlightKind::Comment),
         _ if is_regex_kind(kind) => Some(HighlightKind::Regex),
         // Python 的正则写在普通字符串里，要看它传给了谁。
@@ -377,14 +411,14 @@ fn classify_node(
         "type_identifier" => Some(HighlightKind::Type),
         "attribute_item" | "inner_attribute_item" | "decorator" => Some(HighlightKind::Attribute),
         "lifetime" => Some(HighlightKind::Lifetime),
-        _ if is_c => c::classify_preprocessor(kind),
+        _ if language.is_c_family() => c::classify_preprocessor(kind),
         _ => None,
     };
     let special = || match language {
         LanguageId::Rust => rust::classify(node, rope),
         LanguageId::Go => go::classify(node),
         LanguageId::Python => python::classify(node, rope),
-        LanguageId::C | LanguageId::Cpp => c::classify(node, language),
+        LanguageId::C | LanguageId::Cpp | LanguageId::Cuda => c::classify(node, language),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Jsx | LanguageId::Tsx => {
             js::classify(node)
         }
@@ -392,6 +426,10 @@ fn classify_node(
         LanguageId::Css => markup::classify_css(node),
         LanguageId::Bash => markup::classify_bash(node),
         LanguageId::Sql => sql::classify(kind),
+        LanguageId::CMake => build_files::classify_cmake(node, rope),
+        LanguageId::Make => build_files::classify_make(node),
+        LanguageId::Dockerfile => build_files::classify_dockerfile(node),
+        LanguageId::Lua => lua::classify(node),
         LanguageId::Java
         | LanguageId::Json
         | LanguageId::Yaml
@@ -409,7 +447,7 @@ fn is_keyword(language: LanguageId, kind: &str) -> bool {
         LanguageId::Go => go::is_keyword(kind),
         LanguageId::Python => python::is_keyword(kind),
         LanguageId::C => c::is_c_keyword(kind),
-        LanguageId::Cpp => c::is_cpp_keyword(kind),
+        LanguageId::Cpp | LanguageId::Cuda => c::is_cpp_keyword(kind),
         LanguageId::Java => c::is_java_keyword(kind),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Jsx | LanguageId::Tsx => {
             js::is_keyword(kind)
@@ -417,10 +455,15 @@ fn is_keyword(language: LanguageId, kind: &str) -> bool {
         LanguageId::Json => data::is_json_keyword(kind),
         LanguageId::Yaml => data::is_yaml_keyword(kind),
         LanguageId::Toml => data::is_toml_keyword(kind),
-        LanguageId::Sql => sql::is_keyword(kind),
-        LanguageId::Html | LanguageId::Xml => false,
-        LanguageId::Css => false,
         LanguageId::Bash => markup::is_bash_keyword(kind),
-        LanguageId::Markdown => false,
+        LanguageId::Html
+        | LanguageId::Xml
+        | LanguageId::Css
+        | LanguageId::Sql
+        | LanguageId::CMake
+        | LanguageId::Make
+        | LanguageId::Dockerfile
+        | LanguageId::Lua
+        | LanguageId::Markdown => false,
     }
 }

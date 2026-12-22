@@ -23,17 +23,10 @@ fn classify_go_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
         "call_expression" if node_is_field(parent, "function", node) => {
             Some(HighlightKind::Function)
         }
-        "parameter_declaration" => {
-            if parent
-                .parent()
-                .is_some_and(|grand| grand.kind() == "type_parameter_list")
-            {
-                Some(HighlightKind::Type)
-            } else {
-                Some(HighlightKind::Parameter)
-            }
+        "type_parameter_declaration" => Some(HighlightKind::Type),
+        "parameter_declaration" | "variadic_parameter_declaration" => {
+            Some(HighlightKind::Parameter)
         }
-        "variadic_parameter_declaration" => Some(HighlightKind::Parameter),
         "const_spec" | "var_spec" if node_is_field(parent, "name", node) => {
             Some(HighlightKind::Variable)
         }
@@ -59,7 +52,7 @@ fn classify_go_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
 fn classify_go_field_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
-        "method_declaration" | "method_spec" if node_is_field(parent, "name", node) => {
+        "method_declaration" | "method_elem" if node_is_field(parent, "name", node) => {
             Some(HighlightKind::Function)
         }
         "field_declaration" => Some(HighlightKind::Property),

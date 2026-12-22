@@ -198,7 +198,7 @@ fn visit(language: LanguageId, node: Node<'_>, rope: &Rope) -> Visit {
                 _ => Visit::Skip,
             }
         }
-        LanguageId::C | LanguageId::Cpp => match node.kind() {
+        LanguageId::C | LanguageId::Cpp | LanguageId::Cuda => match node.kind() {
             "function_definition" => Visit::Item {
                 kind: Function,
                 name: declarator_name(node, rope),
@@ -264,8 +264,49 @@ fn visit(language: LanguageId, node: Node<'_>, rope: &Rope) -> Visit {
             }
             _ => Visit::Skip,
         },
+        LanguageId::Lua => match node.kind() {
+            "function_declaration" => named(Function, false),
+            _ => Visit::Skip,
+        },
+        LanguageId::CMake => match node.kind() {
+            // 名字是 `function(...)` 的第一个参数。
+            "function_def" | "macro_def" => Visit::Item {
+                kind: Function,
+                name: named_descendant(node, &[0, 1, 0]).and_then(|name| node_text(name, rope)),
+                descend: false,
+            },
+            "if_condition" | "body" => Visit::Descend,
+            _ => Visit::Skip,
+        },
+        LanguageId::Make => match node.kind() {
+            "rule" => Visit::Item {
+                kind: Function,
+                name: named_descendant(node, &[0])
+                    .and_then(|targets| node_text(targets, rope))
+                    .filter(|name| !name.starts_with('.')),
+                descend: false,
+            },
+            "conditional" => Visit::Descend,
+            _ => Visit::Skip,
+        },
+        LanguageId::Dockerfile => match node.kind() {
+            // 一个构建阶段，没起名字就用镜像名。
+            "from_instruction" => Visit::Item {
+                kind: Group,
+                name: field_text(node, "as", rope)
+                    .or_else(|| node_text(named_descendant(node, &[0])?, rope)),
+                descend: false,
+            },
+            _ => Visit::Skip,
+        },
         _ => Visit::Skip,
     }
+}
+
+/// 从 `node` 往下，每一层取第几个有名字的子节点。
+fn named_descendant<'t>(node: Node<'t>, path: &[u32]) -> Option<Node<'t>> {
+    let mut path = path.iter();
+    path.try_fold(node, |node, &index| node.named_child(index))
 }
 
 fn field_text(node: Node<'_>, field: &str, rope: &Rope) -> Option<String> {
