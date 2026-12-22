@@ -201,6 +201,7 @@ impl Parser<'_> {
                 before,
                 count: times_once,
                 after,
+                by_row: false,
             })
         };
         let insert = |at| {

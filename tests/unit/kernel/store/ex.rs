@@ -330,3 +330,18 @@ fn command_lines_do_what_they_do_in_neovim() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+#[test]
+fn putting_the_clipboard_adds_whole_lines() {
+    let mut store = open("abc\ndef\n", 0);
+    let effects = ex(&mut store, "put +");
+    let [Effect::RequestClipboardText { put: Some(put), .. }] = effects[..] else {
+        panic!("{effects:?}");
+    };
+    let text_from_outside = "foo".to_string();
+    store.editor(EditorAction::PutText {
+        pane: 0,
+        text: text_from_outside,
+        put,
+    });
+    assert_eq!(text(&store), "abc\nfoo\ndef\n");
+}

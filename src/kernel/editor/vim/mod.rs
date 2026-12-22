@@ -271,10 +271,15 @@ impl EditorState {
             before,
             count,
             after,
+            by_row,
             ..
         } = command
         else {
             return false;
+        };
+        let clip = &match by_row {
+            true => clip.clone().into_rows(),
+            false => clip.clone(),
         };
         let tab_size = self.config.tab_size;
         let tab = self.active_tab_mut(pane);
@@ -291,7 +296,9 @@ impl EditorState {
             let registers = &mut self.vim.registers;
             registers.record(UNNAMED, replaced, Taken::Deleted);
         }
-        self.remember(Command::Vim(command));
+        if !by_row {
+            self.remember(Command::Vim(command));
+        }
         true
     }
 
@@ -435,23 +442,12 @@ impl EditorState {
             before,
             count: 1,
             after: false,
+            by_row: true,
         };
-        let Some(clip) = self
-            .vim
-            .registers
-            .get(register)
-            .filter(|_| !matches!(register, '+' | '*'))
-        else {
-            return self.run_on_row(pane, row, Command::Vim(put));
-        };
-        let clip = clip.clone().into_rows();
-        let last_change = self.vim.last_change.take();
         if let Some(tab) = self.active_tab_mut(pane) {
             tab.set_cursors(vec![Cursor::at((row, 0))]);
         }
-        let done = self.put(pane, put, &clip);
-        self.vim.last_change = last_change;
-        (done, Vec::new())
+        self.run_vim(pane, put)
     }
 
     fn travel(&mut self, pane: usize, count: usize, redo: bool) -> bool {

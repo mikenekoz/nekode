@@ -62,6 +62,8 @@ pub enum VimCommand {
         count: usize,
         /// 光标停在贴上的内容后面，而不是它的最后一个字上。
         after: bool,
+        /// 不管原来是不是整行，都贴成整行。
+        by_row: bool,
     },
     /// `r`。
     Replace {
