@@ -295,13 +295,17 @@ impl EditorState {
         true
     }
 
-    pub(super) fn run_edit(&mut self, pane: usize, edit: Edit) -> (bool, Vec<Effect>) {
+    pub(super) fn run_edit(&mut self, pane: usize, wanted: Edit) -> (bool, Vec<Effect>) {
         let nothing = (false, Vec::new());
         let config = self.config.clone();
+        let Some(edit) = self.located_edit(pane, wanted) else {
+            return nothing;
+        };
         let Some(tab) = self.active_tab_mut(pane) else {
             return nothing;
         };
-        let repeatable = tab.repeatable(&edit);
+        // `.` 重复 `dn` 时要重新找下一处，不是再去同一个地方。
+        let repeatable = tab.repeatable(&wanted);
         let changes = edit.operator == Operator::Change;
         tab.history.begin_group();
         let Some(taken) = tab.operate_vim(&edit, &config) else {

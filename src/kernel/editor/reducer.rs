@@ -156,10 +156,7 @@ impl EditorState {
             | Command::EditorSearchBarBackspace
             | Command::EditorSearchBarDeleteForward => self.search_bar_command(pane, command),
             Command::Vim(command) => self.run_vim(pane, command),
-            Command::Edit(edit) if edit.register.is_some() => match self.located_edit(pane, edit) {
-                Some(edit) => self.run_edit(pane, edit),
-                None => (false, Vec::new()),
-            },
+            Command::Edit(edit) if edit.register.is_some() => self.run_edit(pane, edit),
             Command::Move(motion, count) if !motion.is_plain() => {
                 self.move_to_located(pane, motion, count, Command::Move)
             }
@@ -202,7 +199,7 @@ impl EditorState {
         }
     }
 
-    fn located_edit(&mut self, pane: usize, edit: Edit) -> Option<Edit> {
+    pub(super) fn located_edit(&mut self, pane: usize, edit: Edit) -> Option<Edit> {
         let Target::Motion(motion) = edit.target else {
             return Some(edit);
         };

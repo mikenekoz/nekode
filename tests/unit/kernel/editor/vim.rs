@@ -333,6 +333,12 @@ fn typing_over_a_closing_bracket_is_part_of_the_same_insertion() {
 }
 
 #[test]
+fn repeating_an_edit_up_to_a_match_searches_again() {
+    check("|foo aaa foo b foo\n", "wbd*.", "|foo\n");
+    check("|a x b x c x d\n", "/x<CR>0dn.", "|x c x d\n");
+}
+
+#[test]
 fn yanked_text_is_shared_with_other_programs() {
     let mut vim = Vim::open("a.txt", "one two\n", (0, 0));
     vim.press("yw");
