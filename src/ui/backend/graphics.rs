@@ -21,6 +21,8 @@ pub(super) struct ImageStore {
     /// 在用图片，靠它错开。
     namespace: u8,
     slots: Vec<Slot>,
+    /// 用过的最大编号，退出时要一直删到它。
+    highest: u8,
     frame: u64,
 }
 
@@ -35,6 +37,7 @@ impl ImageStore {
             transport,
             namespace: (std::process::id() % 254) as u8 + 1,
             slots: Vec::new(),
+            highest: 0,
             frame: 0,
         }
     }
@@ -43,7 +46,7 @@ impl ImageStore {
         self.frame += 1;
     }
 
-    /// 清屏会把终端里的图片一起清掉，之后要重新上传。
+    /// 清屏可能把终端里的图片一起清掉，之后要重新上传，编号从头开始。
     pub(super) fn forget_uploads(&mut self) {
         self.slots.clear();
     }
@@ -74,6 +77,7 @@ impl ImageStore {
             index
         };
         let number = index as u8 + 1;
+        self.highest = self.highest.max(number);
         self.send_image(number, image, out)?;
         Ok(Some(number))
     }
@@ -85,10 +89,12 @@ impl ImageStore {
             zlib,
         } = image.data();
         // a=T,U=1：上传并登记为由占位符显示；q=2：出错也不要回应，回应会被当成按键。
+        // p=1：登记的编号。Ghostty 在同一编号换图时不删旧的登记，不写明就会多出一条，
+        // 显示时可能按旧图的行列数去裁新图，看到的是一片空白。
         let id = self.full_id(number);
         let (cols, rows) = (image.cols, image.rows);
         let mut keys =
-            format!("a=T,U=1,q=2,t=d,f=32,o=z,i={id},s={width},v={height},c={cols},r={rows},");
+            format!("a=T,U=1,q=2,t=d,f=32,o=z,i={id},p=1,s={width},v={height},c={cols},r={rows},");
         let payload = base64(zlib);
         let mut chunks = payload.as_bytes().chunks(CHUNK).peekable();
         while let Some(chunk) = chunks.next() {
@@ -104,11 +110,12 @@ impl ImageStore {
 
     /// 退出前删掉上传过的图片，不留在终端的内存里。
     pub(super) fn delete_all(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for index in 0..self.slots.len() {
-            let id = self.full_id(index as u8 + 1);
+        for number in 1..=self.highest {
+            let id = self.full_id(number);
             self.send(&format!("\x1b_Ga=d,d=I,q=2,i={id}\x1b\\"), out)?;
         }
         self.slots.clear();
+        self.highest = 0;
         Ok(())
     }
 
