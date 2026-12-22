@@ -35,8 +35,9 @@
 
 ### Prerequisites
 
-* [Rust toolchain](https://rustup.rs/) (recommended: the version pinned in `rust-toolchain.toml`)
-* Linux: a C toolchain for linking (e.g. `cc`/`gcc`) (needed for building tree-sitter grammars)
+* macOS or Linux. Windows is untested and not supported for now
+* [Rust toolchain](https://rustup.rs/) 1.93 or newer (inside the repository, the version pinned in `rust-toolchain.toml` is used automatically)
+* A C compiler for building the tree-sitter grammars: `gcc` or `clang` on Linux, `xcode-select --install` on macOS
 * A terminal font with Nerd Font glyphs (recommended for UI icons)
 * Optional (for LSP features): `rust-analyzer`, `gopls`, `pyright-langserver`, `typescript-language-server`, `clangd`, `jdtls`
 
@@ -51,7 +52,7 @@ cargo run
 # 2. Open current directory (explicit)
 cargo run -- .
 
-# 3. Open a specific file
+# 3. Open a specific file; one that does not exist yet starts empty and is created when you save
 cargo run -- src/main.rs
 ```
 
@@ -68,7 +69,7 @@ cargo run --release -- .
 Build and install `nekode` to your Cargo bin directory (usually `~/.cargo/bin`):
 
 ```bash
-cargo install --path . --locked
+cargo install --path . --locked --bin nekode
 nekode
 ```
 
@@ -315,10 +316,11 @@ nekode only reads from git: it never stages, commits, or switches branches.
 
 Settings are stored in:
 
-* Linux: `~/.cache/.nekode/setting.json` (or `$XDG_CACHE_HOME/.nekode/setting.json` if `$XDG_CACHE_HOME` is set)
-* macOS: `~/Library/Caches/.nekode/setting.json`
+* `~/.config/nekode/setting.json` (or `$XDG_CONFIG_HOME/nekode/setting.json` if `$XDG_CONFIG_HOME` is set)
 
 A default file is created on first launch. Press `Ctrl + ,` to open it in the editor; changes apply when you save.
+
+Completion habits, recent files, and the finished start page picture live in the cache folder and are safe to delete: `~/.cache/.nekode` on Linux, `~/Library/Caches/.nekode` on macOS. Version 0.4.0 and earlier kept the settings there too; the first start of a newer version moves them for you.
 
 When you upgrade from `zcode`, the first start copies your settings, completion habits, and recent files from the old `.zcode` folder and leaves that folder as it is. Rename environment variables that start with `ZCODE_` to `NEKODE_`; the old `zcode` program is not removed automatically.
 
@@ -371,7 +373,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 | Option | Default | Description |
 | --- | --- | --- |
 | `outline` | `true` | Show the outline below the file list; `View: Toggle Outline` in the command line toggles it for the session |
-| `start_picture` | `""` | The picture on the right of the start page: a path (`~/` works), or empty for none. The finished pixel art is kept in the `start_picture` folder next to the settings file and is only redrawn when the picture or the window size changes |
+| `start_picture` | `""` | The picture on the right of the start page: a path (`~/` works), or empty for none. The finished pixel art is kept in the `start_picture` folder inside the cache folder and is only redrawn when the picture or the window size changes |
 | `restore_session` | `false` | Set it to `true` to bring back the tabs, cursors, and scroll positions from last time when you open a folder; by default nekode always begins at the start page |
 
 Colors follow the terminal, so there are no color options. A `theme` section left over from an older `setting.json` has no effect and can be removed.

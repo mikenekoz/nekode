@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "nekode"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "compact_str 0.8.1",
  "crossterm",
@@ -1203,6 +1203,7 @@ dependencies = [
  "lsp-types",
  "memchr",
  "miniz_oxide 0.8.9",
+ "nekode-tree-sitter",
  "notify",
  "ratatui",
  "ratex-font",
@@ -1223,7 +1224,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-cmake",
@@ -1248,6 +1248,16 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "unicode-xid",
+]
+
+[[package]]
+name = "nekode-tree-sitter"
+version = "0.27.3"
+dependencies = [
+ "cc",
+ "regex",
+ "streaming-iterator",
+ "tree-sitter-language",
 ]
 
 [[package]]
@@ -1582,9 +1592,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.16"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "png"
@@ -2581,16 +2591,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "tree-sitter"
-version = "0.27.3"
-dependencies = [
- "cc",
- "regex",
- "streaming-iterator",
- "tree-sitter-language",
 ]
 
 [[package]]

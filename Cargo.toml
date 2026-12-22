@@ -1,9 +1,20 @@
+[workspace]
+members = ["vendor/tree-sitter"]
+
 [package]
 name = "nekode"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
+rust-version = "1.93"
+description = "A terminal code editor with LSP, tree-sitter highlighting, vim mode, and inline images and math"
+repository = "https://github.com/mikenekoz/nekode"
 license = "MIT"
+readme = "README.md"
+keywords = ["editor", "tui", "terminal", "lsp", "vim"]
+categories = ["command-line-utilities", "text-editors"]
 default-run = "nekode"
+# 只带编译要用的。`src/bin` 里是测试和测速用的程序，带上的话 `cargo install` 会一起装。
+include = ["/src", "!/src/bin", "/licenses", "/LICENSE", "/README.md", "/README_zh.md"]
 
 [dependencies]
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "underline-color"], optional = true }
@@ -25,7 +36,9 @@ memchr = "2"
 miniz_oxide = "0.8"
 ignore = "0.4"
 regex = "1"
-tree-sitter = "0.27"
+# 在官方 0.27.3 上改的：内容相同的语法节点只存一份，大文件省一半以上的内存。
+# 改动都标着 nekode，升级时要搬过去。
+tree-sitter = { package = "nekode-tree-sitter", version = "0.27.3", path = "vendor/tree-sitter" }
 tree-sitter-rust = "0.24"
 tree-sitter-go = "0.25"
 tree-sitter-python = "0.25"
@@ -66,11 +79,6 @@ ttf-parser = "0.25"
 
 [dev-dependencies]
 tempfile = "3.23.0"
-
-# 在官方 0.27.3 上改的：内容相同的语法节点只存一份，大文件省一半以上的内存。
-# 改动都标着 nekode，升级时要搬过去。
-[patch.crates-io]
-tree-sitter = { path = "vendor/tree-sitter" }
 
 [features]
 tui = ["dep:ratatui", "dep:crossterm"]

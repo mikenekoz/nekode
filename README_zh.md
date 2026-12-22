@@ -35,8 +35,9 @@
 
 ### 环境依赖
 
-* [Rust toolchain](https://rustup.rs/)（推荐使用 `rust-toolchain.toml` 固定的版本）
-* Linux: 需要 C 工具链用于链接（例如 `cc`/`gcc`）（用于编译 tree-sitter grammar）
+* macOS 或 Linux。Windows 没有测试过，暂不支持
+* [Rust toolchain](https://rustup.rs/) 1.93 或更新（在仓库里会自动使用 `rust-toolchain.toml` 固定的版本）
+* C 编译器，用来编译 tree-sitter 语法：Linux 上装 `gcc` 或 `clang`，macOS 上运行 `xcode-select --install`
 * 终端字体建议使用 Nerd Font（用于显示 UI 图标）
 * 可选（用于 LSP 智能功能）：`rust-analyzer`、`gopls`、`pyright-langserver`、`typescript-language-server`、`clangd`、`jdtls`
 
@@ -51,7 +52,7 @@ cargo run
 # 2. 显式打开当前目录
 cargo run -- .
 
-# 3. 打开指定文件
+# 3. 打开指定文件；还没有这个文件时先打开空的，保存时才创建
 cargo run -- src/main.rs
 ```
 
@@ -68,7 +69,7 @@ cargo run --release -- .
 从源码构建并安装到 Cargo 的 bin 目录（通常是 `~/.cargo/bin`）：
 
 ```bash
-cargo install --path . --locked
+cargo install --path . --locked --bin nekode
 nekode
 ```
 
@@ -315,10 +316,11 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 
 配置文件位置：
 
-* Linux: `~/.cache/.nekode/setting.json`（如果设置了 `$XDG_CACHE_HOME`，则为 `$XDG_CACHE_HOME/.nekode/setting.json`）
-* macOS: `~/Library/Caches/.nekode/setting.json`
+* `~/.config/nekode/setting.json`（如果设置了 `$XDG_CONFIG_HOME`，则为 `$XDG_CONFIG_HOME/nekode/setting.json`）
 
 首次启动时会自动生成默认配置。按 `Ctrl + ,` 可以直接在编辑器里打开它，保存后自动生效。
+
+补全习惯、最近文件和画好的启动页图片放在缓存文件夹里，删掉也不影响使用：Linux 是 `~/.cache/.nekode`，macOS 是 `~/Library/Caches/.nekode`。0.4.0 和更早的版本把设置也放在那里，新版本第一次启动时会自动搬过来。
 
 从 `zcode` 升级时，第一次启动会把旧文件夹 `.zcode` 里的设置、补全习惯和最近文件抄过来，旧文件夹保持原样。以 `ZCODE_` 开头的环境变量要改成 `NEKODE_`；旧的 `zcode` 程序不会自动删除。
 
@@ -371,7 +373,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `outline` | `true` | 是否在侧栏下方显示大纲；也可以在命令行用 `View: Toggle Outline` 临时切换 |
-| `start_picture` | `""` | 启动页右侧的图片，写图片路径（可以用 `~/`），留空不显示。画好的像素画会存在设置文件旁边的 `start_picture` 文件夹里，图片或窗口大小变了才重画 |
+| `start_picture` | `""` | 启动页右侧的图片，写图片路径（可以用 `~/`），留空不显示。画好的像素画会存在缓存文件夹的 `start_picture` 里，图片或窗口大小变了才重画 |
 | `restore_session` | `false` | 改成 `true` 后，打开文件夹时恢复上次关掉时的标签页、光标和滚动位置；默认每次都从启动页开始 |
 
 颜色跟随终端，没有配色选项；旧版 `setting.json` 里的 `theme` 不再生效，可以删掉。
