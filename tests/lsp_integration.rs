@@ -318,9 +318,10 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     let impl_path = dir.path().join("implementation_target.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
 
-    // macOS 看 `HOME`，Linux 看 `XDG_CACHE_HOME`，都换成临时目录，免得碰到真实的设置。
+    // 设置和缓存都换到临时目录，免得碰到真实的。
     let _env = stub_env(&trace_path)
         .set("HOME", dir.path())
+        .set("XDG_CONFIG_HOME", dir.path())
         .set("XDG_CACHE_HOME", dir.path())
         .remove("NEKODE_DISABLE_SETTINGS");
     let settings_path = get_settings_path().unwrap();

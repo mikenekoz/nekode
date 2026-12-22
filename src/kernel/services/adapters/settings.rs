@@ -7,24 +7,52 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-const SETTINGS_DIR: &str = ".nekode";
+/// 缓存文件夹里放 nekode 的东西的地方。
+const CACHE_DIR: &str = ".nekode";
 /// 改名之前叫 zcode 时用的文件夹。
-const OLD_SETTINGS_DIR: &str = ".zcode";
+const OLD_CACHE_DIR: &str = ".zcode";
 const SETTINGS_FILE: &str = "setting.json";
 const COMPLETION_RANK_FILE: &str = "completion_rank.json";
 
-/// 改名后第一次启动时，把旧文件夹里的设置、补全习惯和最近文件抄过来。旧的留着不动。
+/// 第一次启动新版本时，把旧版本留下的设置、补全习惯和最近文件搬过来。
 pub fn adopt_old_files() -> std::io::Result<()> {
-    get_cache_dir().map_or(Ok(()), |cache| copy_old_files(&cache))
+    let Some(cache) = get_cache_dir() else {
+        return Ok(());
+    };
+    if let Some(settings) = get_settings_path() {
+        adopt_old_settings(&cache, &settings)?;
+    }
+    copy_old_cache(&cache)
 }
 
-fn copy_old_files(cache: &Path) -> std::io::Result<()> {
-    let (old, new) = (cache.join(OLD_SETTINGS_DIR), cache.join(SETTINGS_DIR));
+/// 设置以前放在缓存文件夹里，清缓存时会一起没了，所以搬出来。改名前的文件夹留着不动。
+fn adopt_old_settings(cache: &Path, settings: &Path) -> std::io::Result<()> {
+    let [misplaced, before_rename] =
+        [CACHE_DIR, OLD_CACHE_DIR].map(|dir| cache.join(dir).join(SETTINGS_FILE));
+    let is_misplaced = misplaced.exists();
+    if settings.exists() || !(is_misplaced || before_rename.exists()) {
+        return Ok(());
+    }
+    if let Some(folder) = settings.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    if is_misplaced {
+        std::fs::copy(&misplaced, settings)?;
+        // 留着的话，会让人以为改它还有用。
+        std::fs::remove_file(misplaced)
+    } else {
+        std::fs::copy(before_rename, settings).map(|_| ())
+    }
+}
+
+/// 改名前的补全习惯和最近文件抄一份，旧的留着不动。
+fn copy_old_cache(cache: &Path) -> std::io::Result<()> {
+    let (old, new) = (cache.join(OLD_CACHE_DIR), cache.join(CACHE_DIR));
     if new.exists() || !old.exists() {
         return Ok(());
     }
     std::fs::create_dir_all(&new)?;
-    for name in [SETTINGS_FILE, COMPLETION_RANK_FILE, RECENT_FILES_FILE] {
+    for name in [COMPLETION_RANK_FILE, RECENT_FILES_FILE] {
         if old.join(name).exists() {
             std::fs::copy(old.join(name), new.join(name))?;
         }
@@ -32,8 +60,12 @@ fn copy_old_files(cache: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `$XDG_CONFIG_HOME/nekode/setting.json`，默认在 `~/.config` 下。
 pub fn get_settings_path() -> Option<PathBuf> {
-    app_cache_dir().map(|dir| dir.join(SETTINGS_FILE))
+    let from_env = |name| std::env::var_os(name).filter(|dir| !dir.is_empty());
+    let config = from_env("XDG_CONFIG_HOME").map(PathBuf::from);
+    let config = config.or_else(|| Some(Path::new(&from_env("HOME")?).join(".config")))?;
+    Some(config.join("nekode").join(SETTINGS_FILE))
 }
 
 pub fn ensure_settings_file() -> std::io::Result<PathBuf> {
@@ -110,9 +142,9 @@ fn parse_key_code(value: &str) -> Option<KeyCode> {
     Some(code)
 }
 
-/// nekode 自己的缓存目录，设置、补全排序、最近文件都放在这里。
+/// nekode 自己的缓存目录，补全排序、最近文件都放在这里。丢了也不要紧。
 pub fn app_cache_dir() -> Option<PathBuf> {
-    get_cache_dir().map(|dir| dir.join(SETTINGS_DIR))
+    get_cache_dir().map(|dir| dir.join(CACHE_DIR))
 }
 
 fn completion_ranker_path() -> Option<PathBuf> {

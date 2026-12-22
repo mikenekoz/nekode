@@ -18,7 +18,7 @@ Options:
   -s, --system         Uninstall from /usr/local/bin (default when running as root)
   --bin-dir DIR        Uninstall from a custom bin directory (overrides --user/--system)
   -f, --force          Do not prompt
-  --remove-config      Also remove config/cache directories (~/.cache/.nekode or ~/Library/Caches/.nekode)
+  --remove-config      Also remove the settings (~/.config/nekode) and the cache (~/.cache/.nekode or ~/Library/Caches/.nekode)
   -h, --help           Show this help
 
 Examples:
@@ -111,13 +111,15 @@ echo "removed: ${dest}"
 
 if [[ "${remove_config}" -eq 1 ]]; then
   if [[ "${OSTYPE}" == "darwin"* ]]; then
-    cfg_dir="${HOME}/Library/Caches/.nekode"
+    cache_dir="${HOME}/Library/Caches/.nekode"
   else
-    cfg_dir="${HOME}/.cache/.nekode"
+    cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/.nekode"
   fi
 
-  if [[ -d "${cfg_dir}" ]]; then
-    rm -rf -- "${cfg_dir}"
-    echo "removed: ${cfg_dir}"
-  fi
+  for dir in "${XDG_CONFIG_HOME:-${HOME}/.config}/nekode" "${cache_dir}"; do
+    if [[ -d "${dir}" ]]; then
+      rm -rf -- "${dir}"
+      echo "removed: ${dir}"
+    fi
+  done
 fi
