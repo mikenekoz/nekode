@@ -59,10 +59,13 @@ fn markdown(line: &str) -> Option<AltAndTarget<'_>> {
     Some((alt, target.trim()))
 }
 
-/// 一行里只有标签，其中一个是图片，比如 `<p align="center"><img src="a.png"></p>`。
+/// 一行里只有标签，其中正好一个是图片，比如 `<p align="center"><img src="a.png"></p>`。
 fn html(line: &str) -> Option<AltAndTarget<'_>> {
-    let text = line.trim();
-    if !text.starts_with('<') || !text.ends_with('>') {
+    let mut rest = line.trim();
+    while let Some(tag) = rest.strip_prefix('<') {
+        rest = tag[tag.find('>')? + 1..].trim_start();
+    }
+    if !rest.is_empty() || line.matches("<img ").count() != 1 {
         return None;
     }
     let tag = line.find("<img ")?;

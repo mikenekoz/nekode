@@ -302,6 +302,9 @@ fn a_line_with_only_a_picture_shows_its_caption() {
     }
 
     // 夹在文字里的只留下说明。
+    const BADGES: &str =
+        r#"<a href="x"><img src="a.svg" alt="build"></a> <a href="y"><img src="b.svg"></a>"#;
+    const CELLS: &str = r#"<td>Fast start</td><td><img src="a.png"></td>"#;
     let inline = [
         ("see ![a](b.png) here", "see a here"),
         ("[![a](b.png)](c)", "a"),
@@ -309,6 +312,8 @@ fn a_line_with_only_a_picture_shows_its_caption() {
         ("![]()", "![]()"),
         ("!a", "!a"),
         ("<b>bold</b>", "<b>bold</b>"),
+        (BADGES, BADGES),
+        (CELLS, CELLS),
     ];
     for (source, text) in inline {
         let rope = Rope::from_str(source);
