@@ -44,6 +44,7 @@ impl super::Store {
             } => return self.save_tabs(tab_ids, overwrite, then),
             PendingAction::ReloadTab(id) => return self.reload_tab(id),
             PendingAction::Substitute(answer) => return self.answer_substitute(answer),
+            PendingAction::ClearNotes => return self.clear_notes(),
             PendingAction::Quit => {
                 self.state.ui.should_quit = true;
                 return (true, vec![Effect::LspShutdown]).into();

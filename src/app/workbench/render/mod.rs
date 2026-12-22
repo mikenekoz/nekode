@@ -17,6 +17,7 @@ mod editor;
 mod layout;
 mod markdown;
 mod minimap;
+mod note_bar;
 mod outline;
 mod overlay;
 mod picture;

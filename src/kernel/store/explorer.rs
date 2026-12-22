@@ -63,6 +63,7 @@ impl super::Store {
                     .state
                     .explorer
                     .apply_path_renamed(from.clone(), to.clone());
+                self.state.notes.rename(&from, &to);
                 let mut open_paths_changed = false;
 
                 for pane in &mut self.state.editor.panes {

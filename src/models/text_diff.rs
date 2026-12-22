@@ -28,6 +28,65 @@ pub fn diff_lines(old: &Rope, new: &Rope) -> Vec<Hunk> {
     diff_rows(old, 0..old.len_lines(), new, 0..new.len_lines())
 }
 
+/// 和 [`diff_lines`] 一样，只是先跳过开头和结尾没变的部分；长文件里只改了几处时快得多。
+pub fn diff_edited(old: &Rope, new: &Rope) -> Vec<Hunk> {
+    let head = same_len(old.chunks(), new.chunks(), false);
+    fn from_end(rope: &Rope) -> impl Iterator<Item = &str> {
+        rope.chunks_at_byte(rope.len_bytes()).0.reversed()
+    }
+    let tail = same_len(from_end(old), from_end(new), true);
+    // 两头不能重叠：`aa` 变成 `aaa` 时，开头和结尾都有两个一样的。
+    let tail = tail.min(old.len_bytes().min(new.len_bytes()) - head);
+
+    // `\r` 后面跟不跟 `\n`，算出来的行号会差一。
+    let first = old.byte_to_line(head).min(new.byte_to_line(head));
+    let last = |rope: &Rope| rope.byte_to_line(rope.len_bytes() - tail) + 1;
+    diff_rows(old, first..last(old), new, first..last(new))
+}
+
+/// 两段文字从头数起（`backwards` 时从尾数起，块也要倒着给）有多少字节一样。
+fn same_len<'a>(
+    mut left: impl Iterator<Item = &'a str>,
+    mut right: impl Iterator<Item = &'a str>,
+    backwards: bool,
+) -> usize {
+    let (mut a, mut b): (&[u8], &[u8]) = (&[], &[]);
+    let mut same = 0;
+    loop {
+        for (rest, chunks) in [
+            (&mut a, &mut left as &mut dyn Iterator<Item = &'a str>),
+            (&mut b, &mut right),
+        ] {
+            while rest.is_empty() {
+                match chunks.next() {
+                    Some(chunk) => *rest = chunk.as_bytes(),
+                    None => return same,
+                }
+            }
+        }
+        let len = a.len().min(b.len());
+        let ((a_now, a_rest), (b_now, b_rest)) = match backwards {
+            false => (a.split_at(len), b.split_at(len)),
+            true => {
+                let (a_rest, a_now) = a.split_at(a.len() - len);
+                let (b_rest, b_now) = b.split_at(b.len() - len);
+                ((a_now, a_rest), (b_now, b_rest))
+            }
+        };
+        if a_now != b_now {
+            let mut pairs = a_now.iter().zip(b_now);
+            let differs = |(a, b): (&u8, &u8)| a != b;
+            return same
+                + match backwards {
+                    false => pairs.position(differs).unwrap_or(len),
+                    true => len - 1 - pairs.rposition(differs).unwrap_or(0),
+                };
+        }
+        same += len;
+        (a, b) = (a_rest, b_rest);
+    }
+}
+
 fn diff_rows(old: &Rope, old_rows: Range<usize>, new: &Rope, new_rows: Range<usize>) -> Vec<Hunk> {
     let mut input = InternedInput::default();
     input.update_before(lines(old, &old_rows));

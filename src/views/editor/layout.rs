@@ -127,8 +127,9 @@ fn compute_gutter(
 
     let total_lines = tab.buffer.len_lines().max(1);
     let digits = total_lines.to_string().len();
-    // 行号位 + 1 列折叠标记。
-    let gutter_width = ((digits + 1) as u16).min(editor_area.w);
+    // 行号位、批注标记（文件里有批注才占一列）、折叠标记。
+    let marks = usize::from(!tab.note_marks.is_empty());
+    let gutter_width = ((digits + marks + 1) as u16).min(editor_area.w);
 
     if gutter_width == 0 || gutter_width >= editor_area.w {
         return (

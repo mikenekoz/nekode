@@ -24,6 +24,7 @@
   - [Command Line](#command-line)
   - [Vim Mode](#vim-mode)
   - [Reviewing Changes](#reviewing-changes)
+  - [Notes](#notes)
   - [Mouse Support](#mouse-support)
 - [Core Features](#core-features)
 - [Configuration](#configuration)
@@ -106,6 +107,7 @@ These are the defaults. Every binding can be changed in `setting.json` (see [Key
 | `F7` / `Shift + F7` | Go to the next / previous uncommitted change |
 | `F6` | Show / hide the old code of the change at the cursor |
 | `Ctrl + Shift + d` | Review all uncommitted changes (see [Reviewing Changes](#reviewing-changes)) |
+| `F4` / `Shift + F4` | Write a note about the selected code / list all notes (see [Notes](#notes)) |
 | `Ctrl + o` / `Alt + ←` | Go back to where you were before a jump |
 | `Ctrl + i` / `Alt + →` | Go forward (`Ctrl + i` needs a terminal with the enhanced keyboard protocol) |
 | `Esc` | Close the current overlay / search bar / completion, etc. |
@@ -223,7 +225,7 @@ Signature help and Format Document / Selection have no default key; run them fro
 * **Vim commands**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:bd` closes the tab, `:%s/old/new/g` replaces, and so on. They work without vim mode too; see [Vim Mode](#vim-mode).
 * **Line numbers**: `:42` goes to line 42, `:42:7` to column 7 of that line.
 
-Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
+Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; writing, listing, and copying notes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
 
 ### Vim Mode
 
@@ -246,6 +248,8 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `n` / `p` (or `F7` / `Shift + F7`) | Next / previous change |
 | `Tab` / `Shift + Tab` | Next / previous file |
 | `Enter` | Open this line in the editor |
+| `v` | Start selecting lines: `j` / `k` extends, `o` moves the other end, `h` / `l` switches between old and new when side by side, `Esc` cancels; dragging with the mouse works too |
+| `F4` | Write a note about the selected lines, or about this change if nothing is selected |
 | `r` | Revert this change; a deleted file is restored |
 | `u` | Undo the last revert |
 | `j` / `k`, `PageUp` / `PageDown`, `g` / `G` | Scroll |
@@ -253,6 +257,30 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `Esc` / `q` | Close |
 
 nekode only reads from git: it never stages, commits, or switches branches.
+
+### Notes
+
+Jot down comments while reading code, then copy them all at once and paste them to an AI assistant to act on. Notes work in the editor and in the review, and one note can point at several pieces of code, across files, before or after a change.
+
+1. Select code and press `F4` (without a selection, it takes the current line). The note bar opens at the bottom, and this code is `[1]`.
+2. If you need to, select more code elsewhere and press `F4` again. It becomes `[2]`, and its number is inserted where you are typing. Pressing `F4` again on the same code inserts only its number.
+3. Write your comment and press `Enter`.
+
+While the bar is open you can still scroll, switch files, and enter or leave the review. Click the bar to keep writing; click the code to go back to it. `Esc` hides the bar and keeps your draft: press `F4` or open it from the list to continue. To drop code you added by mistake, click the `×` next to it, or select it with `↑` and press `Backspace`.
+
+Code with a note has a `◆` next to its line number; click it to read or edit the note. The mark moves along with the code, and turns into a hollow `◇` once the code has been changed, so you can check whether your comment was dealt with.
+
+`Shift + F4` lists all notes:
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Go to this code; code from before a change opens in the review |
+| `e` | Edit |
+| `d` | Delete the note, or only the selected piece of code if it has several |
+| `D` | Delete all notes, after asking once |
+| `y` | Copy all notes as one text, each comment followed by its code (the few fixed phrases in it are in Chinese) |
+
+To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes last until you quit nekode; they are not saved to disk.
 
 ### Mouse Support
 

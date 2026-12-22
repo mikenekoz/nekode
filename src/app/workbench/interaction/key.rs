@@ -17,7 +17,7 @@ const COMPLETION_RANK_SAVE_DELAY: Duration = Duration::from_secs(2);
 const MAX_PLAY_TIME: Duration = Duration::from_secs(10);
 
 /// 按键是在打字时，打出来的字符。
-fn typed_char(event: &KeyEvent) -> Option<char> {
+pub(super) fn typed_char(event: &KeyEvent) -> Option<char> {
     match event.code {
         KeyCode::Char(ch)
             if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
@@ -139,7 +139,13 @@ impl Workbench {
         if self.pictures.viewing.is_some() && self.handle_picture_key(event) {
             return EventResult::Consumed;
         }
-        if self.review.is_open && self.handle_review_key(event) {
+        if self.is_writing_note() && self.handle_note_key(event) {
+            return EventResult::Consumed;
+        }
+        let ui = &self.store.state().ui;
+        // 批注列表和命令行可以盖在审阅上面。
+        let is_covered = ui.overlay.is_visible() || ui.command_line.active;
+        if self.review.is_open && !is_covered && self.handle_review_key(event) {
             return EventResult::Consumed;
         }
         let ui = &self.store.state().ui;
@@ -294,10 +300,13 @@ impl Workbench {
         }
     }
 
-    fn command_for(&self, event: &KeyEvent) -> Option<Command> {
+    pub(super) fn command_for(&self, event: &KeyEvent) -> Option<Command> {
+        self.command_in(self.keybinding_context(), &(*event).into())
+    }
+
+    pub(super) fn command_in(&self, context: KeybindingContext, key: &Key) -> Option<Command> {
         let service = self.kernel_services.get::<KeybindingService>()?;
-        let command = service.resolve(self.keybinding_context(), &(*event).into());
-        command.cloned()
+        service.resolve(context, key).cloned()
     }
 
     /// 指针只是停在文件树上、没有点过时，打字和编辑仍然归编辑器，把焦点还给它。
@@ -394,6 +403,9 @@ impl Workbench {
                     self.dispatch_kernel(KernelAction::CommandLineAppend(ch));
                 }
             }
+            KeybindingContext::Overlay if overlay == Some(OverlayKind::Notes) => {
+                return self.handle_notes_list_key(text);
+            }
             KeybindingContext::Overlay if takes_input => {
                 self.dispatch_kernel(KernelAction::OverlayInput(text.to_string()));
             }
@@ -408,6 +420,7 @@ impl Workbench {
             FocusTarget::Explorer => KeybindingContext::SidebarExplorer,
             FocusTarget::Overlay => KeybindingContext::Overlay,
             FocusTarget::CommandLine => KeybindingContext::CommandLine,
+            FocusTarget::NoteBar => KeybindingContext::Global,
             FocusTarget::Editor => {
                 let pane = state.editor.pane(state.ui.editor_layout.active_pane);
                 if pane.is_some_and(|pane| pane.search_bar.visible) {

@@ -1,8 +1,10 @@
 use super::state::OpenText;
 use super::Workbench;
 use crate::kernel::lsp_status::LspProgressUpdate;
-use crate::kernel::services::adapters::FileWatchEvent;
+use crate::kernel::services::adapters::{text_on_disk, FileWatchEvent};
 use crate::kernel::{Action as KernelAction, EditorAction};
+use ropey::Rope;
+use std::path::Path;
 use std::time::Instant;
 
 impl Workbench {
@@ -22,6 +24,10 @@ impl Workbench {
         self.git.follow(panes.iter().flat_map(|pane| &pane.tabs));
         self.poll_completion_rank_save();
         self.poll_review();
+        self.find_old_code();
+        if self.noted_files.is_due() {
+            changed |= self.read_noted_files();
+        }
 
         changed
     }
@@ -81,6 +87,21 @@ impl Workbench {
             | self.mascot.poll()
             | self.poll_git()
             | self.review.poll()
+    }
+
+    /// 有批注但没打开的文件，看看磁盘上变了没有。返回画面要不要更新。
+    pub(super) fn read_noted_files(&mut self) -> bool {
+        let state = self.store.state();
+        let followed = state.notes.followed();
+        let closed = followed.filter(|path| state.editor.find_tab(path).is_none());
+        let closed = closed.map(Path::to_path_buf).collect();
+        let mut changed = false;
+        for path in self.noted_files.changed(closed) {
+            // 文件没了就当是空的，批注都标成已改动。
+            let text = text_on_disk(&path).unwrap_or_default();
+            changed |= self.store.follow_note_file(&path, &Rope::from_str(&text));
+        }
+        changed
     }
 
     /// 审阅开着时，隔一会儿看看又有哪些文件改过。

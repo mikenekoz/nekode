@@ -5,6 +5,7 @@ use crate::kernel::editor::{
     OutlineItem, PreviewSpan, ScreenRow, SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::language::IndentUnit;
+use crate::kernel::notes::NoteMark;
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::cursor::selected_columns;
 use crate::models::Match;
@@ -14,6 +15,7 @@ use crate::ui::core::style::{Mod, Style};
 use crate::ui::core::theme::Theme;
 use crate::views::doc::{paint_doc_line, paint_line, DocSpanKind};
 use crate::views::markdown::MarkdownDocument;
+use crate::views::notes::paint_note_mark;
 use crate::views::severity_color;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
@@ -410,7 +412,9 @@ fn paint_gutter(
         .fg(theme.palette_muted_fg);
     painter.fill_rect(area, base_style);
 
-    let digits_width = area.w.saturating_sub(1) as usize;
+    // 行号后面依次是批注标记和折叠标记。
+    let marks_width = 1 + u16::from(!tab.note_marks.is_empty());
+    let digits_width = area.w.saturating_sub(marks_width) as usize;
     if digits_width == 0 {
         return;
     }
@@ -460,6 +464,16 @@ fn paint_gutter(
             }
         }
 
+        if let Some(mark) = NoteMark::at(tab.note_marks.iter().cloned(), line) {
+            paint_note_mark(
+                painter,
+                Pos::new(right - marks_width, y),
+                &mark,
+                line,
+                theme,
+            );
+        }
+
         let style = match diagnostics.shown_at(tab, line) {
             Some((worst, _)) => style.fg(severity_color(theme, worst.severity)),
             None => style,
@@ -474,14 +488,13 @@ fn paint_gutter(
             continue;
         }
 
-        // Number field is `area.w - 1` wide; the last column is reserved for the fold marker.
-        let x_end = right.saturating_sub(1);
+        let x_end = right.saturating_sub(marks_width);
         let x_start = x_end.saturating_sub(digits.len().min(u16::MAX as usize) as u16);
         painter.text_clipped(
             Pos::new(x_start, y),
             digits,
             style,
-            Rect::new(area.x, y, area.w.saturating_sub(1), 1),
+            Rect::new(area.x, y, area.w.saturating_sub(marks_width), 1),
         );
     }
 }

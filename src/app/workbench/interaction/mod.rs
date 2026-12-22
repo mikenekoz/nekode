@@ -3,6 +3,7 @@ mod editor;
 mod explorer;
 mod key;
 mod minimap;
+mod note_bar;
 mod outline;
 mod overlay;
 mod picture;

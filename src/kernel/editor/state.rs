@@ -1,3 +1,4 @@
+use crate::kernel::notes::NoteMark;
 use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
 use crate::models::{Cursor, EditHistory, Match, SearchQuery, TextBuffer, TextChange};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -171,6 +172,8 @@ pub struct EditorTabState {
     inlay_hints: Option<InlayHintsState>,
     folding: Option<FoldingState>,
     pub(super) diagnostics: TabDiagnostics,
+    /// 哪些行有批注。
+    pub note_marks: Vec<NoteMark>,
     syntax: Option<SyntaxDocument>,
 }
 
@@ -223,6 +226,7 @@ impl EditorTabState {
             inlay_hints: None,
             folding: None,
             diagnostics: TabDiagnostics::default(),
+            note_marks: Vec::new(),
             syntax,
         }
     }

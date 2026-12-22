@@ -22,6 +22,7 @@ use super::file_finder::FileFinder;
 use super::jumps::JumpHistory;
 use super::lsp_registry::{is_lsp_source_path, ProjectRoots};
 use super::lsp_status::LspServerStatus;
+use super::notes::Notes;
 use super::search::SearchState;
 use super::store::{SubstituteAnswer, Substituting};
 
@@ -31,6 +32,7 @@ pub enum FocusTarget {
     Editor,
     Overlay,
     CommandLine,
+    NoteBar,
 }
 
 /// 居中 telescope 浮层承载的列表种类。条目 / 选择 / 滚动仍住在各自面板态里
@@ -43,6 +45,7 @@ pub enum OverlayKind {
     CodeActions,
     Locations,
     Symbols,
+    Notes,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -152,6 +155,7 @@ pub enum PendingAction {
     Substitute(SubstituteAnswer),
     Quit,
     Restart,
+    ClearNotes,
     DeletePath {
         path: PathBuf,
     },
@@ -506,6 +510,7 @@ pub struct AppState {
     pub code_actions: ListSelectionState<LspCodeAction>,
     pub locations: ListSelectionState<LocationItem>,
     pub symbols: ListSelectionState<SymbolItem>,
+    pub notes: Notes,
 }
 
 impl AppState {
@@ -524,6 +529,7 @@ impl AppState {
             code_actions: ListSelectionState::default(),
             locations: ListSelectionState::default(),
             symbols: ListSelectionState::default(),
+            notes: Notes::default(),
         }
     }
 
@@ -590,6 +596,7 @@ impl AppState {
             OverlayKind::Symbols => &self.symbols,
             OverlayKind::Search => &self.search.list,
             OverlayKind::Files => &self.file_finder.list,
+            OverlayKind::Notes => &self.notes.list,
         }
     }
 
@@ -601,6 +608,7 @@ impl AppState {
             OverlayKind::Symbols => &mut self.symbols,
             OverlayKind::Search => &mut self.search.list,
             OverlayKind::Files => &mut self.file_finder.list,
+            OverlayKind::Notes => &mut self.notes.list,
         }
     }
 }

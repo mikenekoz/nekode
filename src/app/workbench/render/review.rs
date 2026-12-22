@@ -1,5 +1,6 @@
 use super::super::state::MAX_REVIEWED_FILES;
 use super::super::Workbench;
+use crate::core::Command;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
@@ -14,7 +15,6 @@ const LIST_WIDTH: u16 = 36;
 impl Workbench {
     /// 审阅改动，占满状态栏以上的地方。
     pub(super) fn render_review(&mut self, backend: &mut dyn Backend, area: Rect) {
-        const HINT: &str = "n/p change · Tab file · Enter open · r revert · Esc close ";
         let (title, below) = area.split_top(1);
         let list_width = match area.w >= LIST_MIN_WIDTH {
             true => LIST_WIDTH.min(area.w / 4),
@@ -58,9 +58,10 @@ impl Workbench {
         });
         let rest = Rect::new(x, title.y, title.right().saturating_sub(x), 1);
         let end = paint_counts(&mut painter, rest, &count_labels(theme, total), base);
-        let hint_x = title.right().saturating_sub(HINT.width() as u16);
+        let hint = self.review_hint();
+        let hint_x = title.right().saturating_sub(hint.width() as u16);
         if hint_x > end + 2 {
-            painter.text_clipped(Pos::new(hint_x, title.y), HINT, muted, title);
+            painter.text_clipped(Pos::new(hint_x, title.y), hint, muted, title);
         }
 
         let view = ReviewPainter {
@@ -70,10 +71,11 @@ impl Workbench {
             tab_size: self.store.state().editor.config.tab_size,
             current: review.current,
             folds: &review.folds,
+            selection: review.selection(),
+            notes: &self.store.state().notes,
             theme,
         };
-        let rows = review.rows.get(review.top..).unwrap_or_default();
-        view.paint(&mut painter, body, rows);
+        let marks = view.paint(&mut painter, body, &review.rows, review.top);
         if !list.is_empty() {
             view.paint_list(&mut painter, list, list_top, current);
         }
@@ -87,5 +89,20 @@ impl Workbench {
             painter.text_clipped(Pos::new(x, body.y + body.h / 3), text, style, body);
         }
         backend.draw(area, painter.cmds());
+        self.frame_layout.review_notes = marks;
+    }
+
+    /// 标题栏右边的按键说明，正在选行时换一套。
+    fn review_hint(&self) -> String {
+        let note = self.key_label_for(&Command::AddNote);
+        let note = note.map_or(String::new(), |key| format!("{key} note · "));
+        if !self.review.is_selecting() {
+            return format!("n/p change · v select · {note}Enter open · r revert · Esc close ");
+        }
+        let side = match self.review.side_by_side {
+            true => "h/l side · ",
+            false => "",
+        };
+        format!("j/k extend · o other end · {side}{note}Esc cancel ")
     }
 }

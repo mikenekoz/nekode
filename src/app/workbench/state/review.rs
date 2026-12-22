@@ -1,8 +1,12 @@
 //! 审阅改动：哪些文件改过在后台读，读好了排成一长条，记住看到了哪里。
 
+mod selection;
+
+use self::selection::Selecting;
 use super::Background;
 use crate::core::wakeup::WakeupSender;
 use crate::kernel::editor::TabId;
+use crate::kernel::notes::Side;
 use crate::kernel::services::adapters::{text_on_disk, ChangedFile, GitRepo, HeadStamp};
 use crate::kernel::services::ports::FileChange;
 use crate::models::Hunk;
@@ -78,8 +82,13 @@ pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) skip: u32,
     /// 正在看的是第几个文件的第几处改动。
     pub(in crate::app::workbench) current: Option<(usize, usize)>,
+    selecting: Option<Selecting>,
+    /// 鼠标按在哪一行的哪一边，还没松开。
+    pressed: Option<(usize, Side)>,
     /// 打开时光标在哪个文件的哪一行，读好之后先显示那里。
     came_from: Option<(PathBuf, usize)>,
+    /// 等文件读好之后，显示某个文件改动前的第几行。
+    pub(in crate::app::workbench) look_for: Option<(PathBuf, usize)>,
     /// 等文件打开之后再撤回。
     pub(in crate::app::workbench) pending_revert: Option<Revert>,
     /// 撤回过的标签页，以及撤回之后有没有替用户保存。
@@ -103,7 +112,10 @@ impl ReviewState {
             height: 1,
             skip: 0,
             current: None,
+            selecting: None,
+            pressed: None,
             came_from: None,
+            look_for: None,
             pending_revert: None,
             reverted: Vec::new(),
             background: Background::new(executor, wakeup),
@@ -117,6 +129,8 @@ impl ReviewState {
         self.came_from = came_from;
         self.folds = ReviewFolds::default();
         (self.top, self.skip, self.current) = (0, 0, None);
+        self.look_for = None;
+        self.clear_selection();
         self.rebuild();
     }
 
@@ -125,6 +139,8 @@ impl ReviewState {
         self.files.clear();
         self.rows.clear();
         self.reverted.clear();
+        self.look_for = None;
+        self.clear_selection();
     }
 
     /// 内容变了，尽快重新读。
@@ -173,8 +189,12 @@ impl ReviewState {
         let anchor = anchor.and_then(|row| Some((self.path_of(row.file()?), line_of(row))));
         let current = self.current_hunk();
         let current = current.map(|(file, hunk)| (file.path.clone(), hunk.old.start));
+        let (kept, pressed) = (self.bookmark(), self.pressed);
+        self.selecting = None;
         self.files = files;
         self.rebuild();
+        self.pressed = pressed;
+        self.restore_selection(kept);
 
         if is_first {
             self.go_to_origin();
@@ -204,12 +224,20 @@ impl ReviewState {
 
     fn rebuild(&mut self) {
         let files = self.files.iter().map(|read| &read.file);
-        self.rows = review_rows(files, &self.folds, self.side_by_side);
+        let rows = review_rows(files, &self.folds, self.side_by_side);
+        let kept = self.bookmark();
+        self.rows = rows;
+        self.restore_selection(kept);
     }
 
     /// 画之前告诉它有多大地方。
     pub(in crate::app::workbench) fn set_space(&mut self, side_by_side: bool, height: usize) {
+        let was_shown = self.top..self.top + self.height;
         self.height = height.max(1);
+        // 批注栏占掉了底下几行，正在看的地方别被它挡住。
+        if let Some(row) = self.last_row_in_use(was_shown) {
+            self.top = self.top.max((row + 1).saturating_sub(self.height));
+        }
         if self.side_by_side != side_by_side {
             self.side_by_side = side_by_side;
             let anchor = self.rows.get(self.top).copied();
@@ -221,6 +249,20 @@ impl ReviewState {
             self.top = row.unwrap_or(0);
         }
         self.top = self.top.min(self.max_top());
+    }
+
+    /// 选区移动着的那一头，没有选就是正在看的那处改动的末尾；只看 `shown` 里的。
+    fn last_row_in_use(&self, shown: Range<usize>) -> Option<usize> {
+        if let Some(selecting) = self.selecting {
+            return Some(selecting.head).filter(|row| shown.contains(row));
+        }
+        let current = self.current?;
+        let mut shown = shown.take_while(|row| *row < self.rows.len());
+        let first = shown.find(|row| self.rows[*row].hunk() == Some(current))?;
+        let rest = shown.take_while(|row| self.rows[*row].hunk() == Some(current));
+        // 改动比屏幕还长时，开头要看得见。
+        let last = rest.last().unwrap_or(first);
+        Some(last.min(first + self.height.saturating_sub(2)))
     }
 
     pub(in crate::app::workbench) fn files(&self) -> impl Iterator<Item = &ReviewFile> {
@@ -355,6 +397,41 @@ impl ReviewState {
             .position(|row| *row == ReviewRow::File(file));
         self.top = header.unwrap_or(0).min(self.max_top());
         self.current = (!self.file(file).hunks().is_empty()).then_some((file, 0));
+    }
+
+    /// 滚到某个文件改动前的第 `old` 行，收起来的先展开。文件没有改动了就返回 `false`。
+    pub(in crate::app::workbench) fn show_old_line(&mut self, path: &Path, old: usize) -> bool {
+        let Some(file) = self.files.iter().position(|read| read.file.path == path) else {
+            return false;
+        };
+        if self.folds.closed.remove(path) {
+            self.rebuild();
+        }
+        // 没改过的行，新旧行号差着前面增减的行数。
+        let mut hunks = self.file(file).hunks().iter();
+        let above = hunks.rfind(|hunk| hunk.old.end <= old);
+        let new = above.map_or(old, |hunk| hunk.new.end + (old - hunk.old.end));
+        let hidden = self.rows.iter().find_map(|row| match *row {
+            ReviewRow::Gap {
+                file: at,
+                line,
+                len,
+            } if at == file => (line..line + len).contains(&new).then_some(line),
+            _ => None,
+        });
+        let is_here = |row: &ReviewRow| matches!(*row, ReviewRow::Line { file: at, old: Some(line), .. } if at == file && line == old);
+        if let Some(line) = hidden.filter(|_| !self.rows.iter().any(is_here)) {
+            self.expand(file, line);
+        }
+        let header = |row: &ReviewRow| *row == ReviewRow::File(file);
+        let row = self.rows.iter().position(is_here);
+        let Some(row) = row.or_else(|| self.rows.iter().position(header)) else {
+            return false;
+        };
+        self.top = row.saturating_sub(self.height / 4).min(self.max_top());
+        self.current = self.rows[row].hunk();
+        self.scroll_by(0);
+        true
     }
 
     /// 收起或展开一个文件。

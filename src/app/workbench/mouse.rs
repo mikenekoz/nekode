@@ -20,6 +20,7 @@ pub(super) enum MouseTarget {
     Picture,
     Review,
     Overlay,
+    NoteBar,
     SidebarSplitter,
     Outline,
     Breadcrumbs,
@@ -45,6 +46,12 @@ impl Workbench {
         }
         if ui.overlay.is_visible() {
             return MouseTarget::Overlay;
+        }
+        // 从代码里拖出来的选区经过批注栏时，仍归代码那边管。
+        let is_dragging = self.ui_runtime.capture().is_some() || self.review.is_dragging();
+        let note_bar = self.frame_layout.note_bar.as_ref();
+        if !is_dragging && note_bar.is_some_and(|bar| bar.area.contains(Pos::from(event))) {
+            return MouseTarget::NoteBar;
         }
         if self.review.is_open {
             return MouseTarget::Review;
@@ -97,14 +104,21 @@ impl Workbench {
             MouseTarget::CommandLine => self.handle_command_line_mouse(event),
             MouseTarget::Picture => self.handle_picture_mouse(event),
             MouseTarget::Review => self.handle_review_mouse(event),
+            MouseTarget::NoteBar => self.handle_note_bar_mouse(event),
             MouseTarget::Overlay => self.handle_overlay_mouse(event),
             MouseTarget::SidebarSplitter => self.handle_sidebar_split_mouse(event),
             MouseTarget::Outline => self.handle_outline_mouse(event),
             MouseTarget::Breadcrumbs => self.handle_breadcrumb_mouse(event),
             MouseTarget::StartPage => self.handle_start_page_mouse(event),
             MouseTarget::Focused => match self.store.state().ui.focus {
+                // 正在写意见时，滚轮和悬停归指针下面的那块。
+                FocusTarget::NoteBar if self.is_over_sidebar() => {
+                    self.handle_explorer_mouse(event, ui_out)
+                }
                 FocusTarget::Explorer => self.handle_explorer_mouse(event, ui_out),
-                FocusTarget::Editor => self.handle_editor_mouse(event, ui_out),
+                FocusTarget::Editor | FocusTarget::NoteBar => {
+                    self.handle_editor_mouse(event, ui_out)
+                }
                 FocusTarget::Overlay | FocusTarget::CommandLine => EventResult::Ignored,
             },
         };
@@ -134,6 +148,10 @@ impl Workbench {
             return false;
         };
         let is_click = matches!(event.kind, MouseEventKind::Down(_));
+        // 正在写意见，点了别处才算离开。
+        if self.is_writing_note() && !is_click {
+            return false;
+        }
         let is_there = self.store.state().ui.focus == area;
         let is_idle_move = !entered && event.kind == MouseEventKind::Moved;
         if !is_click && (is_there || is_idle_move) {
@@ -144,6 +162,10 @@ impl Workbench {
             FocusTarget::Explorer => Command::FocusExplorer,
             _ => Command::FocusEditor,
         })
+    }
+
+    fn is_over_sidebar(&self) -> bool {
+        self.interaction.pointer_area == Some(FocusTarget::Explorer)
     }
 
     /// 对话框开着时，除了它的按钮，别处都点不了。

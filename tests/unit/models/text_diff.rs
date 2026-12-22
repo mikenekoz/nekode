@@ -111,3 +111,40 @@ fn following_edits_keeps_the_hunks_right() {
         }
     }
 }
+
+#[test]
+fn skipping_the_unchanged_ends_gives_a_usable_diff() {
+    // 每次改一小处，两头一样的部分横跨许多块；套用结果要能从旧文得到新文。
+    let text: String = (0..100).map(|n| format!("第 {:>50} 行\n", n % 7)).collect();
+    let mut steps = vec![
+        String::new(),
+        text.clone(),
+        text.clone() + "x",
+        text[..text.len() - 1].into(),
+    ];
+    for row in [0, 1, 50, 99] {
+        let at = text.match_indices('\n').nth(row).unwrap().0;
+        steps.push(format!("{}\n{}", &text[..at], &text[at..]));
+        steps.push(format!("{}é{}", &text[..at], &text[at..]));
+        steps.push(format!("{}\r{}", &text[..at], &text[at..]));
+        steps.push(format!("{}{}", &text[..at], &text[at + 1..]));
+    }
+    steps.extend(["a\na\n", "a\na\na\n", "a", "a\n", "\n", "\n\n"].map(String::from));
+    let rows = |rope: &Rope, rows: Range<usize>| -> Vec<String> {
+        rows.map(|row| line_at(rope, row).into_owned()).collect()
+    };
+    for pair in steps.iter().flat_map(|a| steps.iter().map(move |b| (a, b))) {
+        let (old, new) = (Rope::from_str(pair.0), Rope::from_str(pair.1));
+        let mut built = Vec::new();
+        let mut at = 0;
+        for hunk in diff_edited(&old, &new) {
+            assert!(!hunk.old.is_empty() || !hunk.new.is_empty());
+            built.extend(rows(&old, at..hunk.old.start));
+            assert_eq!(built.len(), hunk.new.start);
+            built.extend(rows(&new, hunk.new));
+            at = hunk.old.end;
+        }
+        built.extend(rows(&old, at..old.len_lines()));
+        assert_eq!(built, rows(&new, 0..new.len_lines()));
+    }
+}

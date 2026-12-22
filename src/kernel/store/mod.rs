@@ -21,6 +21,7 @@ mod input_dialog;
 pub(crate) mod intel;
 mod lsp_command;
 mod navigation;
+mod notes;
 mod overlay;
 mod unsaved;
 mod util;
@@ -431,6 +432,7 @@ impl Store {
                     .server_status_mut(server, root)
                     .update_task(token, update),
             ),
+            Action::Note(action) => self.reduce_note_action(action),
             action @ (Action::CompletionClose
             | Action::CompletionMoveSelection { .. }
             | Action::CompletionConfirm) => self.reduce_completion_action(action),
@@ -592,6 +594,9 @@ impl Store {
             Command::QuitWithoutSaving => self.quit_without_saving(),
             Command::OpenFile => self.find_file(),
             Command::CopyWithLocation => self.copy_with_location(),
+            Command::AddNote => self.add_note(),
+            Command::ShowNotes => self.show_notes(),
+            Command::CopyNotes => self.copy_notes(),
             Command::JumpBack => self.step_jump(true),
             Command::JumpForward => self.step_jump(false),
             Command::GoToLine { line, column } => {

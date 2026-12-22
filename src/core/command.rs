@@ -178,6 +178,11 @@ pub enum Command {
     RevertChange,
     /// 审阅所有没提交的改动。
     ReviewChanges,
+    /// 把选中的代码放进批注。
+    AddNote,
+    ShowNotes,
+    /// 汇总复制全部批注。
+    CopyNotes,
 
     CloseOverlay,
     ReloadSettings,
@@ -349,6 +354,9 @@ impl Command {
             "closeChanges" => Command::CloseChanges,
             "revertChange" => Command::RevertChange,
             "reviewChanges" => Command::ReviewChanges,
+            "addNote" => Command::AddNote,
+            "showNotes" => Command::ShowNotes,
+            "copyNotes" => Command::CopyNotes,
             "closeOverlay" => Command::CloseOverlay,
             "reloadSettings" => Command::ReloadSettings,
             "openSettings" => Command::OpenSettings,

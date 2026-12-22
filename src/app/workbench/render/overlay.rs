@@ -2,12 +2,14 @@ use super::super::state::is_picture;
 use super::super::Workbench;
 use super::{highlight_matches, paint_popup};
 use crate::core::text_window::{column_of, keep_tail};
+use crate::core::Command;
+use crate::kernel::notes::Place;
 use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Color, Mod, Style as UiStyle};
 use crate::views::doc::paint_doc_line;
-use crate::views::{severity_color, severity_icon, single_line};
+use crate::views::{place_label, severity_color, severity_icon, single_line};
 use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
@@ -32,7 +34,7 @@ struct OverlayLayout {
 fn chrome_rows(kind: OverlayKind) -> u16 {
     match kind {
         OverlayKind::Search => 5,
-        OverlayKind::Files => 4,
+        OverlayKind::Files | OverlayKind::Notes => 4,
         _ => 3,
     }
 }
@@ -191,6 +193,7 @@ impl Workbench {
                 let query = &self.store.state().file_finder.query;
                 self.paint_query(painter, layout.content, query, "File name, or name:line");
             }
+            OverlayKind::Notes => self.paint_notes_hint(painter, layout.content),
             _ => {}
         }
 
@@ -235,6 +238,7 @@ impl Workbench {
                 OverlayKind::Files if self.store.state().file_finder.scanning => "Listing files…",
                 OverlayKind::Files => "No matching files",
                 OverlayKind::Search => "",
+                OverlayKind::Notes => "No notes yet",
             },
         }
     }
@@ -348,6 +352,7 @@ impl Workbench {
                 OverlayKind::Symbols => self.symbol_row(index),
                 OverlayKind::Search => self.search_row(index),
                 OverlayKind::Files => self.file_row(index),
+                OverlayKind::Notes => self.note_row(index),
             };
             let Some(row) = row else {
                 continue;
@@ -528,6 +533,59 @@ impl Workbench {
         }
     }
 
+    fn paint_notes_hint(&self, painter: &mut Painter, area: UiRect) {
+        let hint = match self.store.state().notes.is_empty() {
+            true => match self.key_label_for(&Command::AddNote) {
+                Some(key) => format!("Select code and press {key} to write one"),
+                None => String::new(),
+            },
+            false => {
+                "Enter jump · e edit · d delete · y copy all · D delete all · Esc close".to_string()
+            }
+        };
+        let muted = UiStyle::default().fg(self.theme.core.palette_muted_fg);
+        painter.text_clipped(Pos::new(area.x + 1, area.y), hint, muted, area);
+    }
+
+    /// 一条批注的意见和位置；有几处代码时，下面每处再占一行。
+    fn note_row(&self, index: usize) -> Option<Row> {
+        let theme = &self.theme.core;
+        let state = self.store.state();
+        let row = state.notes.list.items().get(index)?;
+        let note = state.notes.get(row.id)?;
+        let label = |place: &Place| place_label(place, &state.relative_label(&place.path));
+        let color = |place: &Place| match place.is_changed {
+            true => theme.warning_fg,
+            false => theme.palette_muted_fg,
+        };
+        if let Some(index) = row.place {
+            let place = note.places.get(index)?;
+            let number = UiStyle::default().fg(theme.accent_fg);
+            let row = Row::default().text(format!("   [{}] ", index + 1), number);
+            return Some(row.text(label(place), UiStyle::default().fg(color(place))));
+        }
+
+        let before = state.notes.all().iter().take_while(|n| n.id != note.id);
+        let number = before.filter(|note| !note.is_draft).count() + 1;
+        let (number, style) = match note.is_draft {
+            true => (
+                "Draft  ".to_string(),
+                UiStyle::default().fg(theme.warning_fg),
+            ),
+            false => (
+                format!("{number}. "),
+                UiStyle::default().fg(theme.accent_fg),
+            ),
+        };
+        let row = Row::default().text(number, style);
+        let row = row.text(note.text.as_str(), UiStyle::default().fg(theme.palette_fg));
+        Some(match note.places.as_slice() {
+            [place] => row.at(label(place)),
+            [] => row.at("no code".to_string()),
+            places => row.at(format!("{} places", places.len())),
+        })
+    }
+
     fn preview_target(&self, kind: OverlayKind, selected: usize) -> Option<PreviewTarget> {
         let state = self.store.state();
         match kind {
@@ -695,6 +753,7 @@ fn overlay_title(kind: OverlayKind) -> &'static str {
         OverlayKind::CodeActions => "Code Actions",
         OverlayKind::Locations => "References",
         OverlayKind::Symbols => "Symbols",
+        OverlayKind::Notes => "Notes",
     }
 }
 

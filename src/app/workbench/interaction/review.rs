@@ -5,12 +5,14 @@ use crate::core::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crate::core::Command;
+use crate::kernel::notes::{NoteAction, Side};
+use crate::kernel::services::adapters::KeybindingContext;
 use crate::kernel::services::ports::FileChange;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::ui::core::geom::{Pos, Rect};
-use crate::views::{review_button_at, ReviewButton, ReviewRow};
+use crate::views::{review_button_at, review_side_at, ReviewButton, ReviewRow};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 左右键一次滚几列。
 const SIDEWAYS_STEP: isize = 4;
@@ -27,8 +29,75 @@ impl Workbench {
         self.poll_review();
     }
 
+    /// 显示 `path` 改动前的第 `row` 行；审阅没开着就先打开。
+    pub(in super::super) fn show_old_code(&mut self, path: PathBuf, row: usize) {
+        if !self.review.is_open {
+            self.open_review();
+        }
+        self.review.look_for = Some((path, row));
+        self.find_old_code();
+    }
+
+    /// 文件读好了就滚到要看的那一行。
+    pub(in super::super) fn find_old_code(&mut self) {
+        if !self.review.is_loaded {
+            return;
+        }
+        let Some((path, row)) = self.review.look_for.take() else {
+            return;
+        };
+        if !self.review.show_old_line(&path, row) {
+            let file = self.store.state().relative_label(&path);
+            self.notify(format!("{file} has no uncommitted changes now"));
+        }
+    }
+
+    /// 把选中的几行放进批注；没有选就是正在看的那处改动。
+    fn note_in_review(&mut self) {
+        let places = self.review.places_to_note();
+        if places.is_empty() {
+            self.notify("Nothing to write a note about here".to_string());
+            return;
+        }
+        self.dispatch_note(NoteAction::Add(places));
+    }
+
+    /// 正在选行时的按键，返回有没有用上。
+    fn handle_selecting_key(&mut self, event: &KeyEvent) -> bool {
+        let review = &mut self.review;
+        match event.code {
+            KeyCode::Esc | KeyCode::Char('v') => drop(review.clear_selection()),
+            KeyCode::Up | KeyCode::Char('k') => review.extend_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => review.extend_selection(1),
+            KeyCode::PageUp | KeyCode::Char('b') => review.extend_pages(-1),
+            KeyCode::PageDown | KeyCode::Char(' ') => review.extend_pages(1),
+            KeyCode::Home | KeyCode::Char('g') => review.extend_selection(isize::MIN),
+            KeyCode::End | KeyCode::Char('G') => review.extend_selection(isize::MAX),
+            KeyCode::Left | KeyCode::Char('h') => review.select_side(Side::Before),
+            KeyCode::Right | KeyCode::Char('l') => review.select_side(Side::Now),
+            KeyCode::Char('o') => review.swap_selection_ends(),
+            _ => return false,
+        }
+        true
+    }
+
     /// 审阅开着时的按键。返回 `false` 表示审阅已收起，这个键照常生效，例如 Ctrl+P。
     pub(super) fn handle_review_key(&mut self, event: &KeyEvent) -> bool {
+        match self.command_in(KeybindingContext::Editor, &(*event).into()) {
+            Some(Command::AddNote) => {
+                self.note_in_review();
+                return true;
+            }
+            Some(command @ (Command::ShowNotes | Command::CopyNotes)) => {
+                self.run_command(command);
+                return true;
+            }
+            _ => {}
+        }
+        let is_plain = event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT;
+        if self.review.is_selecting() && is_plain && self.handle_selecting_key(event) {
+            return true;
+        }
         let review = &mut self.review;
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
@@ -42,6 +111,7 @@ impl Workbench {
             KeyCode::Esc | KeyCode::Char('q') => review.close(),
             KeyCode::Up | KeyCode::Char('k') => drop(review.scroll_by(-1)),
             KeyCode::Down | KeyCode::Char('j') => drop(review.scroll_by(1)),
+            KeyCode::Char('v') => review.start_selecting(),
             KeyCode::Left | KeyCode::Char('h') => review.scroll_sideways(-SIDEWAYS_STEP),
             KeyCode::Right | KeyCode::Char('l') => review.scroll_sideways(SIDEWAYS_STEP),
             KeyCode::PageUp | KeyCode::Char('b') => review.scroll_pages(-1),
@@ -69,6 +139,23 @@ impl Workbench {
         let at = Pos::from(event);
         let under = |area: Option<Rect>| area.filter(|area| area.contains(at));
         let is_click = event.kind == MouseEventKind::Down(MouseButton::Left);
+        // 点代码就回到代码。
+        if is_click && self.is_writing_note() {
+            self.run_command(Command::FocusEditor);
+        }
+        if self.review.is_dragging() {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    self.drag_in_review(at);
+                    return EventResult::Consumed;
+                }
+                MouseEventKind::Up(_) => {
+                    self.review.release();
+                    return EventResult::Consumed;
+                }
+                _ => {}
+            }
+        }
         if let Some(list) = under(self.frame_layout.review_list) {
             let index = self.frame_layout.review_list_top + usize::from(at.y - list.y);
             if is_click && index < self.review.files().count() {
@@ -106,18 +193,28 @@ impl Workbench {
         let hunk = row.hunk().or(self.review.current);
         let changed = std::mem::replace(&mut self.review.current, hunk) != hunk;
         if is_click {
+            let mut marks = self.frame_layout.review_notes.iter();
+            if let Some(&(_, id)) = marks.find(|(mark, _)| *mark == at) {
+                self.dispatch_note(NoteAction::Open(id));
+                return EventResult::Consumed;
+            }
             let line = Rect::new(body.x, at.y, body.w, 1);
             match row {
                 ReviewRow::File(file) => self.review.toggle_file(file),
                 ReviewRow::Gap { file, line, .. } => self.review.expand(file, line),
                 ReviewRow::Line { file, .. } => {
                     let above = index.checked_sub(1).and_then(|i| self.review.rows.get(i));
-                    let is_first = above.and_then(|row| row.hunk()) != row.hunk();
+                    let is_first =
+                        row.hunk().is_some() && above.and_then(|row| row.hunk()) != row.hunk();
                     let change = self.review.file(file).change;
                     match review_button_at(change, line, at.x) {
+                        Some(ReviewButton::Note) if is_first => {
+                            self.review.keep_selection_here();
+                            self.note_in_review();
+                        }
                         Some(ReviewButton::Open) if is_first => self.open_reviewed(),
                         Some(ReviewButton::Revert) if is_first => self.revert_in_review(),
-                        _ => {}
+                        _ => self.review.press(index, review_side_at(line, at.x)),
                     }
                 }
                 ReviewRow::Blank | ReviewRow::Note(_) => {}
@@ -127,6 +224,22 @@ impl Workbench {
             true => EventResult::Consumed,
             false => EventResult::Ignored,
         }
+    }
+
+    /// 拖着选行；拖出上下边就接着滚。
+    fn drag_in_review(&mut self, at: Pos) {
+        let Some(body) = self.frame_layout.review_body else {
+            return;
+        };
+        if at.y <= body.y {
+            self.review.scroll_by(-1);
+        } else if at.y >= body.bottom() {
+            self.review.scroll_by(1);
+        }
+        let row = self
+            .review
+            .row_on_screen(at.y.saturating_sub(body.y).into());
+        self.review.drag_to(row);
     }
 
     /// 在编辑器里打开正在看的地方。

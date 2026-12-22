@@ -37,7 +37,7 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     workbench.sync_outline_tab();
 
     // 两区域形态：左侧常驻 explorer + 右侧编辑区；列表结果走按需弹出的居中浮层。
-    let main_area = body_area;
+    let main_area = workbench.render_note_bar(backend, body_area);
 
     if workbench.review.is_open {
         let _scope = perf::scope("render.review");
@@ -49,8 +49,8 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     if workbench.store.state().ui.overlay.is_visible() {
         let _scope = perf::scope("render.overlay");
         let mut painter = Painter::new();
-        workbench.paint_overlay(&mut painter, main_area);
-        backend.draw(main_area, painter.cmds());
+        workbench.paint_overlay(&mut painter, body_area);
+        backend.draw(body_area, painter.cmds());
         if let Some((path, area)) = workbench.frame_layout.preview_picture.take() {
             workbench.render_picture(backend, &path, area);
         }
@@ -153,7 +153,8 @@ impl Workbench {
             || ui.confirm_dialog.is_some()
             || ui.context_menu.visible
             || self.pictures.viewing.is_some()
-            || self.review.is_open;
+            || self.review.is_open
+            || self.is_writing_note();
         !is_covered
     }
 }
@@ -248,6 +249,10 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
         return workbench.command_line_cursor();
     }
 
+    if workbench.is_writing_note() {
+        return workbench.note_bar_cursor();
+    }
+
     if workbench.review.is_open {
         return None;
     }
@@ -262,8 +267,7 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
             let layout = compute_editor_pane_layout(area, pane_state, config);
             cursor_position_editor(&layout, pane_state, config)
         }
-        FocusTarget::Overlay => None,
-        FocusTarget::CommandLine => None,
+        FocusTarget::Overlay | FocusTarget::CommandLine | FocusTarget::NoteBar => None,
     }
 }
 

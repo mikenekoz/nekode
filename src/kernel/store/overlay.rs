@@ -95,6 +95,7 @@ impl super::Store {
             OverlayKind::CodeActions => return self.apply_selected_code_action(),
             OverlayKind::Search => self.selected_search_target(),
             OverlayKind::Files => return self.open_found_file(),
+            OverlayKind::Notes => return self.go_to_selected_note(),
             OverlayKind::Problems => self.state.problems.selected().map(|item| {
                 let (line, column) = (item.range.start_line, item.range.start_col);
                 (item.path.clone(), EditorTarget::Lsp { line, column })

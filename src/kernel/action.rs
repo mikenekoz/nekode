@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::core::Command;
 use crate::kernel::editor::{EditorAction, TabId};
 use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
+use crate::kernel::notes::NoteAction;
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::panel::problems::ProblemItem;
 use crate::kernel::panel::symbols::SymbolItem;
@@ -171,6 +172,7 @@ pub enum Action {
         token: String,
         update: LspProgressUpdate,
     },
+    Note(NoteAction),
     CompletionClose,
     CompletionMoveSelection {
         delta: isize,

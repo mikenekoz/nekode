@@ -24,6 +24,12 @@ impl Workbench {
         if self.store.state().ui.context_menu.visible {
             self.dispatch_kernel(KernelAction::ContextMenuClose);
         }
+        let ui = &self.store.state().ui;
+        let is_asking = ui.input_dialog.visible || ui.confirm_dialog.is_some();
+        if self.is_writing_note() && !is_asking && self.pictures.viewing.is_none() {
+            self.paste_into_note(text);
+            return EventResult::Consumed;
+        }
         if self.pictures.viewing.is_some() || self.review.is_open {
             return EventResult::Ignored;
         }

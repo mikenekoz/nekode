@@ -6,6 +6,7 @@ use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, OldRow, ScreenRow, TabId};
+use crate::kernel::notes::{NoteAction, NoteMark};
 use crate::kernel::state::ContextMenuRequest;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::models::Granularity;
@@ -158,6 +159,7 @@ impl Workbench {
         }
         if self.press_minimap(x, y)
             || self.press_scrollbar(layout, x, y)
+            || self.press_note_mark(layout, x, y)
             || self.press_change(layout, x, y)
         {
             return true;
@@ -168,6 +170,24 @@ impl Workbench {
         if let Some(pos) = self.source_pos(x, y) {
             self.press_in_text(pos, event);
         }
+        true
+    }
+
+    /// 点行号旁的批注标记，打开那条批注。
+    fn press_note_mark(&mut self, layout: &EditorPaneLayout, x: u16, y: u16) -> bool {
+        let gutter = layout.gutter_area;
+        let is_mark_column = gutter.contains(Pos::new(x, y)) && x + 2 == gutter.right();
+        let marked = || {
+            let tab = self.active_editor_tab().filter(|_| is_mark_column)?;
+            let screen = self.screen_lines()?;
+            let row = *screen.rows.get(usize::from(y - gutter.y))?;
+            let marks = tab.note_marks.iter().cloned();
+            NoteMark::at(marks, row.line).filter(|_| row.part == 0)
+        };
+        let Some(mark) = marked() else {
+            return false;
+        };
+        self.dispatch_note(NoteAction::Open(mark.id));
         true
     }
 

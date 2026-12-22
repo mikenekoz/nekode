@@ -46,8 +46,8 @@ use session::SessionState;
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MascotState,
-    MinimapState, OutlineState, PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis,
-    SmoothScroll, ThemeState, UiDisplayState, VimInput,
+    MinimapState, NotedFiles, OutlineState, PictureState, PreviewState, RenderCache, ReviewState,
+    ScrollAxis, SmoothScroll, ThemeState, UiDisplayState, VimInput,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -135,6 +135,7 @@ pub struct Workbench {
     mascot: MascotState,
     git: GitState,
     review: ReviewState,
+    noted_files: NotedFiles,
     preview: PreviewState,
     recent_files: RecentFiles,
     session: SessionState,
@@ -233,6 +234,7 @@ impl Workbench {
             mascot,
             git,
             review,
+            noted_files: NotedFiles::default(),
             preview: PreviewState::default(),
             recent_files,
             session: SessionState::default(),

@@ -1,6 +1,7 @@
 //! 审阅改动：所有改过的文件接成一长条，只显示改动和附近几行，宽的时候新旧左右对照。
 
 use crate::kernel::editor::{CodeSnippet, LanguageId};
+use crate::kernel::notes::{NoteId, Notes, Side};
 use crate::kernel::services::ports::FileChange;
 use crate::models::{diff_lines, diff_words, line_at, Hunk};
 use crate::ui::core::geom::{Pos, Rect};
@@ -9,6 +10,7 @@ use crate::ui::core::style::{Color, Mod, Style};
 use crate::ui::core::theme::Theme;
 use crate::views::doc::{paint_doc_line, DocLine, DocSpanKind};
 use crate::views::editor::right_aligned;
+use crate::views::notes::paint_note_mark;
 use ropey::Rope;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -95,8 +97,8 @@ impl ReviewDiff {
 
     fn line(&self, side: Side, row: usize) -> DocLine {
         let (text, code) = match side {
-            Side::Old => (&self.old, &self.old_code),
-            Side::New => (&self.new, &self.new_code),
+            Side::Before => (&self.old, &self.old_code),
+            Side::Now => (&self.new, &self.new_code),
         };
         let highlights = code
             .as_ref()
@@ -107,8 +109,8 @@ impl ReviewDiff {
     /// 改过的一行里，和另一边对应的那行不同的字节。
     fn changed_words(&self, hunk: &Hunk, side: Side, row: usize) -> Vec<Range<usize>> {
         let index = match side {
-            Side::Old => row - hunk.old.start,
-            Side::New => row - hunk.new.start,
+            Side::Before => row - hunk.old.start,
+            Side::Now => row - hunk.new.start,
         };
         if index >= hunk.old.len().min(hunk.new.len()) {
             return Vec::new();
@@ -117,16 +119,10 @@ impl ReviewDiff {
         let new = line_at(&self.new, hunk.new.start + index);
         let (removed, added) = diff_words(&old, &new);
         match side {
-            Side::Old => removed,
-            Side::New => added,
+            Side::Before => removed,
+            Side::Now => added,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Old,
-    New,
 }
 
 /// 除去末尾换行符后面那个空行，一共几行。
@@ -176,6 +172,22 @@ impl ReviewRow {
             Self::Line { file, hunk, .. } => Some((file, hunk?)),
             _ => None,
         }
+    }
+}
+
+/// 选中的几行，`first..=last` 是长条上的序号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewSelection {
+    pub first: usize,
+    pub last: usize,
+    /// 左右对照时选的是哪一边；上下排时一行就是一行，不分。
+    pub side: Option<Side>,
+}
+
+impl ReviewSelection {
+    fn covers(&self, row: usize, side: Side) -> bool {
+        let is_this_side = self.side.is_none_or(|selected| selected == side);
+        is_this_side && (self.first..=self.last).contains(&row)
     }
 }
 
@@ -271,19 +283,19 @@ pub fn is_side_by_side(width: u16) -> bool {
 /// 正在看的那处改动旁边的按钮。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewButton {
+    Note,
     Open,
     Revert,
 }
 
 fn hunk_buttons(change: FileChange) -> &'static [(ReviewButton, &'static str)] {
-    const ALL: [(ReviewButton, &str); 2] = [
-        (ReviewButton::Open, " Open "),
-        (ReviewButton::Revert, " Revert "),
-    ];
+    const NOTE: (ReviewButton, &str) = (ReviewButton::Note, " Note ");
+    const OPEN: (ReviewButton, &str) = (ReviewButton::Open, " Open ");
+    const REVERT: (ReviewButton, &str) = (ReviewButton::Revert, " Revert ");
     match change {
-        FileChange::Added => &ALL[..1],
-        FileChange::Deleted => &ALL[1..],
-        FileChange::Modified | FileChange::Renamed => &ALL,
+        FileChange::Added => &[NOTE, OPEN],
+        FileChange::Deleted => &[NOTE, REVERT],
+        FileChange::Modified | FileChange::Renamed => &[NOTE, OPEN, REVERT],
     }
 }
 
@@ -292,6 +304,21 @@ pub fn review_button_at(change: FileChange, row: Rect, x: u16) -> Option<ReviewB
     let mut buttons = right_aligned(row, hunk_buttons(change));
     let hit = buttons.find(|(_, _, area)| area.contains(Pos::new(x, row.y)));
     hit.map(|(button, ..)| button)
+}
+
+/// 左右对照时一行分成的两边，中间隔着一条竖线。
+fn split_sides(row: Rect) -> (Rect, Rect) {
+    let left = Rect::new(row.x, row.y, row.w.saturating_sub(1) / 2, 1);
+    let width = row.w.saturating_sub(left.w + 1);
+    (left, Rect::new(left.right() + 1, row.y, width, 1))
+}
+
+/// 左右对照时，第 `x` 列在哪一边。
+pub fn review_side_at(row: Rect, x: u16) -> Side {
+    match x < split_sides(row).1.x {
+        true => Side::Before,
+        false => Side::Now,
+    }
 }
 
 pub struct ReviewPainter<'a> {
@@ -303,12 +330,29 @@ pub struct ReviewPainter<'a> {
     /// 正在看的是哪个文件的哪处改动。
     pub current: Option<(usize, usize)>,
     pub folds: &'a ReviewFolds,
+    pub selection: Option<ReviewSelection>,
+    pub notes: &'a Notes,
     pub theme: &'a Theme,
 }
 
+/// 正在画的那一行：长条上的序号、行号占几位。
+#[derive(Clone, Copy)]
+struct LineAt {
+    index: usize,
+    digits: u16,
+}
+
 impl ReviewPainter<'_> {
-    /// 从上往下画 `rows`；最上面一直写着正在看哪个文件。
-    pub fn paint(&self, painter: &mut Painter, area: Rect, rows: &[ReviewRow]) {
+    /// 从第 `top` 行起往下画；最上面一直写着正在看哪个文件。返回画了哪些批注标记。
+    pub fn paint(
+        &self,
+        painter: &mut Painter,
+        area: Rect,
+        rows: &[ReviewRow],
+        top: usize,
+    ) -> Vec<(Pos, NoteId)> {
+        let rows = rows.get(top..).unwrap_or_default();
+        let mut marks = Vec::new();
         let theme = self.theme;
         let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
         painter.fill_rect(area, base);
@@ -317,7 +361,7 @@ impl ReviewPainter<'_> {
         let digits = longest.max().unwrap_or(1).to_string().len() as u16;
 
         let mut previous = None;
-        for (y, &row) in (area.y..area.bottom()).zip(rows) {
+        for ((y, &row), index) in (area.y..area.bottom()).zip(rows).zip(top..) {
             let line = Rect::new(area.x, y, area.w, 1);
             match row {
                 ReviewRow::Blank => {}
@@ -342,7 +386,8 @@ impl ReviewPainter<'_> {
                     old,
                     new,
                 } => {
-                    self.paint_line(painter, line, digits, (file, hunk), (old, new));
+                    let at = LineAt { index, digits };
+                    self.paint_line(painter, line, at, (file, hunk), (old, new), &mut marks);
                     let is_current = hunk.is_some() && self.current == row.hunk();
                     if is_current {
                         let mark = Style::default().fg(theme.focus_border);
@@ -357,7 +402,9 @@ impl ReviewPainter<'_> {
         }
         if let Some(file) = rows.first().and_then(|row| row.file()) {
             self.paint_file(painter, Rect::new(area.x, area.y, area.w, 1), file);
+            marks.retain(|(at, _)| at.y != area.y);
         }
+        marks
     }
 
     fn paint_buttons(&self, painter: &mut Painter, row: Rect, change: FileChange) {
@@ -410,9 +457,10 @@ impl ReviewPainter<'_> {
         &self,
         painter: &mut Painter,
         row: Rect,
-        digits: u16,
+        at: LineAt,
         (file, hunk): (usize, Option<usize>),
         (old, new): (Option<usize>, Option<usize>),
+        marks: &mut Vec<(Pos, NoteId)>,
     ) {
         let file = self.files[file];
         let Some(diff) = &file.diff else {
@@ -421,16 +469,21 @@ impl ReviewPainter<'_> {
         let hunk = hunk.map(|index| &diff.hunks[index]);
         if !self.side_by_side {
             let (side, line) = match (old, new) {
-                (Some(old), None) => (Side::Old, Some(old)),
-                (_, new) => (Side::New, new),
+                (Some(old), None) => (Side::Before, Some(old)),
+                (_, new) => (Side::Now, new),
             };
-            self.paint_side(painter, row, digits, diff, hunk, (side, line));
+            self.paint_side(painter, row, at, diff, hunk, (side, line));
+            // 没改过的一行两边都有，写在改动前那边的批注也在这里看得到。
+            let mark = self.paint_note_mark(painter, row, at, file, (side, line));
+            let other = || self.paint_note_mark(painter, row, at, file, (Side::Before, old));
+            marks.extend(mark.or_else(other));
             return;
         }
-        let left = Rect::new(row.x, row.y, (row.w - 1) / 2, 1);
-        let right = Rect::new(left.right() + 1, row.y, row.w - left.w - 1, 1);
-        self.paint_side(painter, left, digits, diff, hunk, (Side::Old, old));
-        self.paint_side(painter, right, digits, diff, hunk, (Side::New, new));
+        let (left, right) = split_sides(row);
+        for (area, side, line) in [(left, Side::Before, old), (right, Side::Now, new)] {
+            self.paint_side(painter, area, at, diff, hunk, (side, line));
+            marks.extend(self.paint_note_mark(painter, area, at, file, (side, line)));
+        }
         let line = Style::default().fg(self.theme.separator);
         painter.text_clipped(Pos::new(left.right(), row.y), "│", line, row);
     }
@@ -440,7 +493,7 @@ impl ReviewPainter<'_> {
         &self,
         painter: &mut Painter,
         area: Rect,
-        digits: u16,
+        LineAt { index, digits }: LineAt,
         diff: &ReviewDiff,
         hunk: Option<&Hunk>,
         (side, line): (Side, Option<usize>),
@@ -455,16 +508,20 @@ impl ReviewPainter<'_> {
         };
         let (sign, fg, bg, kind) = match (hunk, side) {
             (None, _) => (" ", theme.palette_muted_fg, theme.editor_bg, None),
-            (_, Side::Old) => {
+            (_, Side::Before) => {
                 let kind = Some(DocSpanKind::Removed);
                 ("-", theme.deleted_fg, theme.deleted_bg, kind)
             }
-            (_, Side::New) => {
+            (_, Side::Now) => {
                 let kind = Some(DocSpanKind::Added);
                 ("+", theme.added_fg, theme.added_bg, kind)
             }
         };
-        let base = base.bg(bg);
+        let is_selected = self.selection.is_some_and(|at| at.covers(index, side));
+        let base = match is_selected {
+            true => base.bg(theme.palette_selected_bg),
+            false => base.bg(bg),
+        };
         painter.fill_rect(area, base);
         let number = (line + 1).to_string();
         let number_x = area.x + 1 + digits.saturating_sub(number.len() as u16);
@@ -481,6 +538,26 @@ impl ReviewPainter<'_> {
         let text_x = (sign_x + 2).min(area.right());
         let room = Rect::new(text_x, area.y, area.right() - text_x, 1);
         paint_doc_line(painter, room, &text, self.skip, self.tab_size, theme, base);
+        if is_selected {
+            // 改动处的底色让给选区，不然分不清选到了哪里。
+            let selected = Style::default().bg(theme.palette_selected_bg);
+            painter.style_rect(area, selected);
+        }
+    }
+
+    /// 行号后面空着的那一格写批注标记，返回写在哪、是哪条。
+    fn paint_note_mark(
+        &self,
+        painter: &mut Painter,
+        area: Rect,
+        LineAt { digits, .. }: LineAt,
+        file: &ReviewFile,
+        (side, line): (Side, Option<usize>),
+    ) -> Option<(Pos, NoteId)> {
+        let mark = self.notes.mark_at(&file.path, side, line?)?;
+        let at = Pos::new(area.x + digits + 1, area.y);
+        paint_note_mark(painter, at, &mark, line?, self.theme);
+        area.contains(at).then_some((at, mark.id))
     }
 
     /// 右边的文件列表，从第 `first` 个文件起。

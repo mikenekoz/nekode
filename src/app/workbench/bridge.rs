@@ -22,6 +22,7 @@ impl Workbench {
             let _scope = perf::scope("kernel.reduce");
             self.store.dispatch(action)
         };
+        self.store.follow_notes();
         self.forget_closed_markdown();
         self.sync_lsp();
         self.sync_file_watcher();
@@ -36,6 +37,10 @@ impl Workbench {
     }
 
     pub(super) fn run_command(&mut self, command: Command) -> bool {
+        // 汇总里的行号和有没有改动要是最新的。
+        if matches!(command, Command::ShowNotes | Command::CopyNotes) {
+            self.read_noted_files();
+        }
         self.dispatch_kernel(KernelAction::RunCommand(command))
     }
 
@@ -179,6 +184,8 @@ impl Workbench {
             }
             KernelEffect::OpenSettings => self.open_settings(),
             KernelEffect::ReviewChanges => self.open_review(),
+            KernelEffect::CloseReview => self.review.close(),
+            KernelEffect::ShowOldCode { path, row } => self.show_old_code(path, row),
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
             KernelEffect::ListFiles { root } => self.runtime.list_files(root),

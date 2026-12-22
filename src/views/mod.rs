@@ -6,6 +6,7 @@
 //! - doc: 排版好的一行文字，以及怎样画出来
 //! - markdown: Markdown 所见即所得，建立在 doc 之上
 //! - math: 排版 LaTeX 公式
+//! - notes: 底部的批注栏
 //! - picture: 图片缩放
 //! - pixel_art: 把图片变成像素画
 //! - review: 审阅所有没提交的改动
@@ -15,6 +16,7 @@ pub mod editor;
 pub mod explorer;
 pub mod markdown;
 pub mod math;
+mod notes;
 mod picture;
 mod pixel_art;
 mod review;
@@ -30,9 +32,10 @@ pub use editor::{
     VerticalScrollbarMetrics, MINIMAP_COLS, MINIMAP_TILE_ROWS,
 };
 pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
+pub use notes::{place_label, NoteBarLayout, NoteBarPainter};
 pub use picture::{pixel_art, Picture, PictureDrawing, ART_VERSION};
 pub use review::{
-    count_labels, is_side_by_side, paint_counts, review_button_at, review_rows, ReviewButton,
-    ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow,
+    count_labels, is_side_by_side, paint_counts, review_button_at, review_rows, review_side_at,
+    ReviewButton, ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow, ReviewSelection,
 };
 pub use severity::{severity_color, severity_icon, single_line};

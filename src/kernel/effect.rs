@@ -45,6 +45,12 @@ pub enum Effect {
     ReloadSettings,
     OpenSettings,
     ReviewChanges,
+    CloseReview,
+    /// 在审阅里显示改动前的第几行，从 0 数起。
+    ShowOldCode {
+        path: PathBuf,
+        row: usize,
+    },
     /// 列出工作区里的所有文件。
     ListFiles {
         root: PathBuf,
