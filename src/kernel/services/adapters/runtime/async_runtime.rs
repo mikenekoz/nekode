@@ -287,7 +287,7 @@ impl AsyncRuntime {
                 }
                 outbox.send(done);
             }
-            for LspWorkspaceFileEdit { path, edits } in edits {
+            for LspWorkspaceFileEdit { path, edits, .. } in edits {
                 if let Err(error) = fs_ops::apply_text_edits(&path, &edits, encoding) {
                     return send_failure(outbox, FileOp::Edit, path, error);
                 }

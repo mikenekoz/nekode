@@ -6,7 +6,7 @@ use super::process::Outbox;
 use super::requests::{InFlightRequests, LspRequestKind};
 use super::{convert, lock};
 use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
-use crate::kernel::services::ports::LspServerKind;
+use crate::kernel::services::ports::{LspPositionEncoding, LspServerKind};
 use crate::kernel::services::KernelServiceContext;
 use crate::kernel::Action;
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -14,6 +14,7 @@ use lsp_types::notification::{self, Notification as _};
 use lsp_types::request::{self, Request as _};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::cell::Cell;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::ChildStdout;
@@ -29,6 +30,8 @@ pub(super) struct Reader {
     pub(super) in_flight: Arc<Mutex<InFlightRequests>>,
     pub(super) exiting: Arc<AtomicBool>,
     pub(super) workspace_folder: lsp_types::WorkspaceFolder,
+    /// 握手时定下来的，这个服务器怎么数列。
+    pub(super) encoding: Cell<LspPositionEncoding>,
 }
 
 impl Reader {
@@ -91,7 +94,8 @@ impl Reader {
             let text = || format!("Language server: {reason}");
             failure = kind.is_asked_by_user().then(text);
         }
-        let answer = action_for(kind, response.result.unwrap_or_default());
+        let result = response.result.unwrap_or_default();
+        let answer = action_for(kind, result, self.encoding.get());
         for action in answer.into_iter().chain(failure.map(Action::ShowNotice)) {
             self.ctx.dispatch(action);
         }
@@ -104,10 +108,12 @@ impl Reader {
         }
         self.report_phase(LspServerPhase::Ready);
         if let Some(result) = parse::<lsp_types::InitializeResult>(response.result) {
+            let capabilities = server_capabilities_from_lsp(&result.capabilities);
+            self.encoding.set(capabilities.position_encoding);
             self.ctx.dispatch(Action::LspServerCapabilities {
                 server: self.server,
                 root: self.root.clone(),
-                capabilities: server_capabilities_from_lsp(&result.capabilities),
+                capabilities,
             });
         }
         lock(&self.outbox).finish_handshake();
@@ -175,7 +181,7 @@ impl Reader {
                     let code = ErrorCode::InvalidParams as i32;
                     return Response::new_err(id, code, "Invalid params".to_string());
                 };
-                let edit = convert::workspace_edit_from_lsp(asked.edit);
+                let edit = convert::workspace_edit_from_lsp(asked.edit, self.encoding.get());
                 if !edit.is_empty() {
                     self.ctx.dispatch(Action::LspApplyWorkspaceEdit { edit });
                 }

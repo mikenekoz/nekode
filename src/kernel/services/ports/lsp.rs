@@ -255,6 +255,8 @@ pub struct LspTextEdit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LspWorkspaceFileEdit {
     pub path: PathBuf,
+    /// 位置是照着打开着的哪个版本算的；没有就是不知道，或者当时没打开。
+    pub version: Option<u64>,
     pub edits: Vec<LspTextEdit>,
 }
 
@@ -282,6 +284,8 @@ pub enum LspResourceOp {
 pub struct LspWorkspaceEdit {
     pub changes: Vec<LspWorkspaceFileEdit>,
     pub resource_ops: Vec<LspResourceOp>,
+    /// 给出这些改动的服务器怎么数列。
+    pub encoding: LspPositionEncoding,
 }
 
 impl LspWorkspaceEdit {

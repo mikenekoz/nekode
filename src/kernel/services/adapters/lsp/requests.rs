@@ -1,7 +1,7 @@
 //! 发给语言服务器的请求。同类请求只认最后一个，前面还没答复的会撤掉。
 
 use super::convert::{completion_item_to_lsp, path_to_url, position_to_lsp, range_to_lsp};
-use super::{lock, LspClient};
+use super::{lock, DocVersions, LspClient};
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspCompletionTriggerKind,
@@ -34,7 +34,9 @@ pub(super) enum LspRequestKind {
         path: PathBuf,
     },
     WorkspaceSymbols,
-    CodeAction,
+    CodeAction {
+        versions: DocVersions,
+    },
     Completion,
     CompletionResolve {
         item_id: u64,
@@ -49,9 +51,13 @@ pub(super) enum LspRequestKind {
         version: u64,
     },
     SignatureHelp,
-    Rename,
+    /// `versions` 是问的时候各个文件的版本，答复里的位置照着它们算。
+    Rename {
+        versions: DocVersions,
+    },
     Format {
         path: PathBuf,
+        version: Option<u64>,
     },
     ExecuteCommand,
     Shutdown,
@@ -66,8 +72,8 @@ impl LspRequestKind {
                 | Self::References
                 | Self::DocumentSymbols { .. }
                 | Self::WorkspaceSymbols
-                | Self::CodeAction
-                | Self::Rename
+                | Self::CodeAction { .. }
+                | Self::Rename { .. }
                 | Self::Format { .. }
                 | Self::ExecuteCommand
         )
@@ -246,7 +252,9 @@ impl LspClient {
         };
         let at = position_to_lsp(position);
         self.request::<request::CodeActionRequest>(
-            LspRequestKind::CodeAction,
+            LspRequestKind::CodeAction {
+                versions: self.doc_versions.clone(),
+            },
             lsp_types::CodeActionParams {
                 text_document,
                 range: lsp_types::Range::new(at, at),
@@ -348,7 +356,9 @@ impl LspClient {
             return;
         };
         self.request::<request::Rename>(
-            LspRequestKind::Rename,
+            LspRequestKind::Rename {
+                versions: self.doc_versions.clone(),
+            },
             lsp_types::RenameParams {
                 text_document_position: at,
                 new_name,
@@ -362,7 +372,10 @@ impl LspClient {
             return;
         };
         self.request::<request::Formatting>(
-            LspRequestKind::Format { path: path.into() },
+            LspRequestKind::Format {
+                path: path.into(),
+                version: self.doc_versions.get(path).copied(),
+            },
             lsp_types::DocumentFormattingParams {
                 text_document,
                 options: formatting_options(indent),
@@ -376,7 +389,10 @@ impl LspClient {
             return;
         };
         self.request::<request::RangeFormatting>(
-            LspRequestKind::Format { path: path.into() },
+            LspRequestKind::Format {
+                path: path.into(),
+                version: self.doc_versions.get(path).copied(),
+            },
             lsp_types::DocumentRangeFormattingParams {
                 text_document,
                 range: range_to_lsp(range),

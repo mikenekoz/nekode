@@ -26,6 +26,9 @@ use launch::launch_plan;
 use process::LspProcess;
 use requests::InFlightRequests;
 
+/// 打开着的文档各是哪个版本。
+type DocVersions = FxHashMap<PathBuf, u64>;
+
 /// 用什么命令启动语言服务器；没指定的部分用自己找到的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LspLaunchSettings {
@@ -197,7 +200,7 @@ pub struct LspClient {
     restart_backoff_until: Option<Instant>,
     next_id: i32,
     /// 服务器手里各个文档的版本。
-    doc_versions: FxHashMap<PathBuf, u64>,
+    doc_versions: DocVersions,
     in_flight: Arc<Mutex<InFlightRequests>>,
 }
 
@@ -213,7 +216,7 @@ impl LspClient {
             restart_attempts: 0,
             restart_backoff_until: None,
             next_id: 1,
-            doc_versions: FxHashMap::default(),
+            doc_versions: DocVersions::default(),
             in_flight: Arc::default(),
         }
     }

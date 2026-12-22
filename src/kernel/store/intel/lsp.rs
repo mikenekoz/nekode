@@ -151,15 +151,11 @@ impl super::super::Store {
         let LspWorkspaceEdit {
             changes,
             resource_ops,
+            encoding,
         } = edit;
         let mut pending_file_edits: Vec<LspWorkspaceFileEdit> = Vec::new();
         let mut any_changed = false;
         let mut open_paths_changed = false;
-        let encoding = self
-            .active_editor_file_path()
-            .map(|path| self.state.lsp_position_encoding(&path))
-            .unwrap_or_default();
-
         let mut rename_forward: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut rename_backward: HashMap<PathBuf, PathBuf> = HashMap::new();
         for op in &resource_ops {
@@ -172,7 +168,8 @@ impl super::super::Store {
             }
         }
 
-        for mut file_edit in changes {
+        let mut changes_and_tabs = Vec::new();
+        for file_edit in changes {
             if file_edit.edits.is_empty() {
                 continue;
             }
@@ -186,6 +183,22 @@ impl super::super::Store {
             }
             targets.sort_unstable();
             targets.dedup();
+            let is_at = |version, &(pane, tab): &(usize, usize)| {
+                let tab = self.state.editor.panes[pane].tabs.get(tab);
+                tab.is_some_and(|tab| tab.edit_version == version)
+            };
+            let is_outdated = file_edit.version.is_some_and(|version| {
+                targets.is_empty() || !targets.iter().all(|tab| is_at(version, tab))
+            });
+            if is_outdated {
+                // 位置是照着旧内容算的，改下去会改错地方。
+                let notice = "The text changed meanwhile, nothing applied".to_string();
+                return self.show_notice(notice).state_changed;
+            }
+            changes_and_tabs.push((file_edit, targets));
+        }
+
+        for (mut file_edit, targets) in changes_and_tabs {
             if targets.is_empty() {
                 file_edit.path = resolve_renamed_path(file_edit.path, &rename_forward);
                 pending_file_edits.push(file_edit);

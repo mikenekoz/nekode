@@ -741,6 +741,7 @@ fn lsp_workspace_edit_applies_to_open_tab() {
 
     let edit = LspWorkspaceEdit {
         changes: vec![LspWorkspaceFileEdit {
+            version: None,
             path: path.clone(),
             edits: vec![LspTextEdit {
                 range: LspRange {
@@ -782,6 +783,7 @@ fn lsp_workspace_edit_schedules_file_edits_when_not_open() {
 
     let edit = LspWorkspaceEdit {
         changes: vec![LspWorkspaceFileEdit {
+            version: None,
             path: path.clone(),
             edits: vec![LspTextEdit {
                 range: LspRange {
@@ -893,6 +895,7 @@ fn fuzz_workspace_edit_application_does_not_break_cursor_invariants() {
         let _ = store.dispatch(Action::LspApplyWorkspaceEdit {
             edit: LspWorkspaceEdit {
                 changes: vec![LspWorkspaceFileEdit {
+                    version: None,
                     path: path.clone(),
                     edits,
                 }],
@@ -1112,3 +1115,52 @@ fn a_renamed_tab_is_not_marked_as_deleted() {
     let tab = store.state.active_tab().unwrap();
     assert_eq!(tab.disk_state, crate::kernel::editor::DiskState::InSync);
 }
+
+/// 把第一个字符换成 `X`；位置是照着打开着的第 `version` 版算的。
+fn replace_first_char(path: &Path, version: u64) -> Action {
+    let at = |character| LspPosition { line: 0, character };
+    let edits = vec![LspTextEdit {
+        range: LspRange {
+            start: at(0),
+            end: at(1),
+        },
+        new_text: "X".to_string(),
+    }];
+    let change = LspWorkspaceFileEdit {
+        path: path.to_path_buf(),
+        version: Some(version),
+        edits,
+    };
+    let edit = LspWorkspaceEdit {
+        changes: vec![change],
+        ..Default::default()
+    };
+    Action::LspApplyWorkspaceEdit { edit }
+}
+
+#[test]
+fn edits_worked_out_for_an_older_text_are_not_applied() {
+    let mut store = new_store();
+    let path = store.state.workspace_root.join("a.rs");
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: path.clone(),
+        content: "ab".to_string(),
+    }));
+    let version = store.state.active_tab().unwrap().edit_version;
+    let _ = store.dispatch(Action::RunCommand(Command::InsertChar('1')));
+    let text = |store: &Store| store.state.active_tab().unwrap().buffer.text();
+
+    let _ = store.dispatch(replace_first_char(&path, version));
+    assert_eq!(text(&store), "1ab");
+    assert!(store.state.ui.notice.take().is_some());
+    let _ = store.dispatch(replace_first_char(&path, version + 1));
+    assert_eq!(text(&store), "Xab");
+    assert!(store.state.ui.notice.is_none());
+
+    // 问的时候还开着，答复到了却已经关掉的，磁盘上的也不能改。
+    let closed = store.state.workspace_root.join("b.rs");
+    let result = store.dispatch(replace_first_char(&closed, 1));
+    assert!(result.effects.is_empty() && store.state.ui.notice.is_some());
+}
+

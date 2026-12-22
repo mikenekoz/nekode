@@ -1,5 +1,6 @@
 //! 协议里的类型和编辑器自己的类型互相转换。
 
+use super::DocVersions;
 use crate::kernel::language::LanguageId;
 use crate::kernel::panel::locations::LocationItem;
 use crate::kernel::panel::problems::{ProblemItem, ProblemRange, ProblemSeverity};
@@ -439,6 +440,8 @@ pub(super) fn completion_item_to_lsp(item: &LspCompletionItem) -> lsp_types::Com
 
 pub(super) fn code_actions_from_lsp(
     items: Vec<lsp_types::CodeActionOrCommand>,
+    encoding: LspPositionEncoding,
+    versions: &DocVersions,
 ) -> Vec<LspCodeAction> {
     let actions = items.into_iter().take(200).filter_map(|item| match item {
         lsp_types::CodeActionOrCommand::Command(command) => Some(LspCodeAction {
@@ -453,7 +456,9 @@ pub(super) fn code_actions_from_lsp(
                 title: action.title,
                 kind: action.kind.map(|kind| kind.as_str().to_string()),
                 is_preferred: action.is_preferred.unwrap_or(false),
-                edit: action.edit.map(workspace_edit_from_lsp),
+                edit: action
+                    .edit
+                    .map(|edit| edit_asked_at(edit, encoding, versions)),
                 command: action.command.map(command_from_lsp),
             })
         }
@@ -476,12 +481,28 @@ pub(super) fn text_edits_from_lsp(edits: Vec<lsp_types::TextEdit>) -> Vec<LspTex
     edits.collect()
 }
 
-pub(super) fn workspace_edit_from_lsp(edit: lsp_types::WorkspaceEdit) -> LspWorkspaceEdit {
-    let mut by_path: FxHashMap<PathBuf, Vec<LspTextEdit>> = FxHashMap::default();
-    let mut add_edits = |uri: lsp_types::Url, edits: Vec<lsp_types::TextEdit>| {
+/// 我们问来的改动；`versions` 是问的时候各个文件的版本。
+pub(super) fn edit_asked_at(
+    edit: lsp_types::WorkspaceEdit,
+    encoding: LspPositionEncoding,
+    versions: &DocVersions,
+) -> LspWorkspaceEdit {
+    let mut edit = workspace_edit_from_lsp(edit, encoding);
+    for change in &mut edit.changes {
+        change.version = versions.get(&change.path).copied();
+    }
+    edit
+}
+
+pub(super) fn workspace_edit_from_lsp(
+    edit: lsp_types::WorkspaceEdit,
+    encoding: LspPositionEncoding,
+) -> LspWorkspaceEdit {
+    let mut by_path: FxHashMap<PathBuf, (Option<u64>, Vec<LspTextEdit>)> = FxHashMap::default();
+    let mut add_edits = |uri: lsp_types::Url, version, edits: Vec<lsp_types::TextEdit>| {
         if let (Ok(path), false) = (uri.to_file_path(), edits.is_empty()) {
-            let of_path = by_path.entry(path).or_default();
-            of_path.extend(text_edits_from_lsp(edits));
+            let of_path = by_path.entry(path).or_insert((version, Vec::new()));
+            of_path.1.extend(text_edits_from_lsp(edits));
         }
     };
     let mut add_document = |document: lsp_types::TextDocumentEdit| {
@@ -489,7 +510,11 @@ pub(super) fn workspace_edit_from_lsp(edit: lsp_types::WorkspaceEdit) -> LspWork
             lsp_types::OneOf::Left(edit) => edit,
             lsp_types::OneOf::Right(edit) => edit.text_edit,
         });
-        add_edits(document.text_document.uri, edits.collect());
+        let lsp_types::OptionalVersionedTextDocumentIdentifier { uri, version } =
+            document.text_document;
+        // 有的服务器不知道版本时填 0。
+        let version = version.and_then(|version| u64::try_from(version).ok());
+        add_edits(uri, version.filter(|version| *version > 0), edits.collect());
     };
 
     let mut resource_ops = Vec::new();
@@ -510,17 +535,22 @@ pub(super) fn workspace_edit_from_lsp(edit: lsp_types::WorkspaceEdit) -> LspWork
         // 两种写法只会用一种；都给了就以上面的为准，不然会改两遍。
         None => {
             for (uri, edits) in edit.changes.unwrap_or_default() {
-                add_edits(uri, edits);
+                add_edits(uri, None, edits);
             }
         }
     }
 
     let changes = by_path
         .into_iter()
-        .map(|(path, edits)| LspWorkspaceFileEdit { path, edits });
+        .map(|(path, (version, edits))| LspWorkspaceFileEdit {
+            path,
+            version,
+            edits,
+        });
     LspWorkspaceEdit {
         changes: changes.collect(),
         resource_ops,
+        encoding,
     }
 }
 

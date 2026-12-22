@@ -5,7 +5,7 @@ use super::requests::LspRequestKind;
 use super::*;
 use crate::kernel::services::ports::{
     LspCommand, LspHoverBlock, LspInsertTextFormat, LspMarkup, LspParameterLabel, LspPosition,
-    LspRange, LspSignatureHelpPayload, LspSignatureInfo,
+    LspPositionEncoding, LspRange, LspSignatureHelpPayload, LspSignatureInfo,
 };
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::HoverSection;
@@ -76,6 +76,7 @@ fn client() -> LspClient {
 }
 
 const FILE: &str = "/tmp/a.rs";
+const UTF8: LspPositionEncoding = LspPositionEncoding::Utf8;
 
 /// 已经连上、打开了 `FILE` 的客户端，和它发出去的消息。
 fn connected_client() -> (LspClient, Receiver<Message>) {
@@ -237,28 +238,28 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
     use LspRequestKind as Kind;
     let null = || serde_json::Value::Null;
     assert!(matches!(
-        action_for(Kind::References, null()),
+        action_for(Kind::References, null(), UTF8),
         Some(Action::LspReferences { items }) if items.is_empty()
     ));
     assert!(matches!(
-        action_for(Kind::Completion, null()),
+        action_for(Kind::Completion, null(), UTF8),
         Some(Action::LspCompletion { items, is_incomplete: false }) if items.is_empty()
     ));
     assert!(matches!(
-        action_for(Kind::Hover { session: 7 }, null()),
+        action_for(Kind::Hover { session: 7 }, null(), UTF8),
         Some(Action::LspHover { session: 7, blocks, .. }) if blocks.is_empty()
     ));
-    let path = PathBuf::from(FILE);
+    let (path, version, versions) = (PathBuf::from(FILE), None, DocVersions::default());
     for (kind, text) in [
         (Kind::Definition, "No definition found"),
-        (Kind::Rename, "Nothing to rename here"),
-        (Kind::Format { path }, "Nothing to format"),
+        (Kind::Rename { versions }, "Nothing to rename here"),
+        (Kind::Format { path, version }, "Nothing to format"),
     ] {
-        let action = action_for(kind, null());
+        let action = action_for(kind, null(), UTF8);
         assert!(matches!(action, Some(Action::ShowNotice(shown)) if shown == text));
     }
     for kind in [Kind::CompletionResolve { item_id: 1 }, Kind::ExecuteCommand] {
-        assert!(action_for(kind.clone(), null()).is_none(), "{kind:?}");
+        assert!(action_for(kind.clone(), null(), UTF8).is_none(), "{kind:?}");
     }
 }
 
@@ -277,6 +278,7 @@ fn a_failed_request_is_explained_or_asked_again() {
             uri: "file:///tmp".parse().unwrap(),
             name: String::new(),
         },
+        encoding: Default::default(),
     };
     let fail = |kind: LspRequestKind, code: ErrorCode| {
         lock(&reader.in_flight).insert(1, kind);
@@ -286,7 +288,12 @@ fn a_failed_request_is_explained_or_asked_again() {
     };
 
     // 最后说的是服务器给的原因。
-    let actions = fail(LspRequestKind::Rename, ErrorCode::InvalidParams);
+    let actions = fail(
+        LspRequestKind::Rename {
+            versions: DocVersions::default(),
+        },
+        ErrorCode::InvalidParams,
+    );
     let Some(Action::ShowNotice(text)) = actions.last() else {
         panic!("{actions:?}");
     };
@@ -373,7 +380,7 @@ fn symbols_are_flattened_with_their_level_and_kind() {
     ]);
     let summary = |result| {
         let kind = LspRequestKind::DocumentSymbols { path: FILE.into() };
-        let Some(Action::LspSymbols { items }) = action_for(kind, result) else {
+        let Some(Action::LspSymbols { items }) = action_for(kind, result, UTF8) else {
             panic!("expected symbols");
         };
         assert!(items.iter().all(|item| item.path == Path::new(FILE)));
@@ -414,7 +421,7 @@ fn a_completion_item_survives_the_round_trip_to_the_server() {
     let Some(Action::LspCompletion {
         items,
         is_incomplete: true,
-    }) = action_for(LspRequestKind::Completion, list)
+    }) = action_for(LspRequestKind::Completion, list, UTF8)
     else {
         panic!("expected an incomplete list");
     };
@@ -468,8 +475,10 @@ fn edits_given_in_both_forms_are_applied_once() {
             { "kind": "create", "uri": "file:///tmp/b.rs", "options": { "overwrite": true } },
         ],
     });
-    let Some(Action::LspApplyWorkspaceEdit { edit }) = action_for(LspRequestKind::Rename, result)
-    else {
+    // 问的时候是第 7 版。
+    let versions = DocVersions::from_iter([(PathBuf::from(FILE), 7)]);
+    let kind = LspRequestKind::Rename { versions };
+    let Some(Action::LspApplyWorkspaceEdit { edit }) = action_for(kind, result, UTF8) else {
         panic!("expected an edit");
     };
     assert_eq!(edit.changes.len(), 1);
@@ -517,7 +526,7 @@ fn definition_preview(file: &str, source: &str, range: [(u32, u32); 2]) -> Strin
         session: 42,
         max_lines: 400,
     };
-    let action = action_for(kind, json!([link]));
+    let action = action_for(kind, json!([link]), UTF8);
     let Some(Action::LspHover {
         session: 42,
         section: HoverSection::Definition,
