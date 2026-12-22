@@ -1,10 +1,11 @@
+use super::super::state::ThemeState;
 use super::super::Workbench;
 use crate::core::text_window::keep_tail;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Mod, Style};
-use crate::views::PictureDrawing;
+use crate::views::{Picture, PictureDrawing};
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
@@ -103,26 +104,36 @@ impl Workbench {
                 return None;
             }
         };
-        match &picture.drawing {
-            PictureDrawing::Pixels(image) => backend.draw_image(place, image, first_row),
-            PictureDrawing::Blocks(cells) => {
-                let mut painter = Painter::new();
-                let rows = cells.chunks(picture.cols.into()).skip(first_row.into());
-                for (y, row) in (place.y..place.bottom()).zip(rows) {
-                    for (x, halves) in (place.x..).zip(row) {
-                        let color = |half: usize| halves[half].map(|rgb| self.theme.show_rgb(rgb));
-                        let (symbol, style) = match (color(0), color(1)) {
-                            (Some(top), Some(bottom)) => ("▀", Style::default().fg(top).bg(bottom)),
-                            (Some(top), None) => ("▀", Style::default().fg(top)),
-                            (None, Some(bottom)) => ("▄", Style::default().fg(bottom)),
-                            (None, None) => continue,
-                        };
-                        painter.text_clipped(Pos::new(x, y), symbol, style, place);
-                    }
-                }
-                backend.draw(place, painter.cmds());
-            }
-        }
+        paint_loaded(backend, &self.theme, picture, place, first_row);
         Some(picture.size)
     }
+}
+
+/// 把缩放好的图片从第 `first_row` 行起画进 `place`。
+pub(super) fn paint_loaded(
+    backend: &mut dyn Backend,
+    theme: &ThemeState,
+    picture: &Picture,
+    place: Rect,
+    first_row: u16,
+) {
+    let cells = match &picture.drawing {
+        PictureDrawing::Pixels(image) => return backend.draw_image(place, image, first_row),
+        PictureDrawing::Blocks(cells) => cells,
+    };
+    let mut painter = Painter::new();
+    let rows = cells.chunks(picture.cols.into()).skip(first_row.into());
+    for (y, row) in (place.y..place.bottom()).zip(rows) {
+        for (x, halves) in (place.x..).zip(row) {
+            let color = |half: usize| halves[half].map(|rgb| theme.show_rgb(rgb));
+            let (symbol, style) = match (color(0), color(1)) {
+                (Some(top), Some(bottom)) => ("▀", Style::default().fg(top).bg(bottom)),
+                (Some(top), None) => ("▀", Style::default().fg(top)),
+                (None, Some(bottom)) => ("▄", Style::default().fg(bottom)),
+                (None, None) => continue,
+            };
+            painter.text_clipped(Pos::new(x, y), symbol, style, place);
+        }
+    }
+    backend.draw(place, painter.cmds());
 }

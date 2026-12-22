@@ -34,7 +34,7 @@ struct PictureKey {
     cell_pixels: Option<(u16, u16)>,
 }
 
-type LoadedPicture = Result<Picture, String>;
+pub(super) type LoadedPicture = Result<Picture, String>;
 
 /// 图片文件的样子，只读文件头就知道。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +213,7 @@ fn read_size(path: &Path) -> Result<(u32, u32), String> {
     })
 }
 
-fn decode(path: &Path) -> Result<DynamicImage, String> {
+pub(super) fn decode(path: &Path) -> Result<DynamicImage, String> {
     let load = || {
         let (decoder, orientation) = open(path)?;
         let mut picture = DynamicImage::from_decoder(decoder)?;

@@ -1,0 +1,69 @@
+use super::*;
+use crate::views::PictureDrawing;
+use std::time::{Duration, Instant};
+
+const GREEN: Rgb = (142, 192, 124);
+
+fn state(runtime: &tokio::runtime::Runtime, source: MascotSource) -> MascotState {
+    let mut state = MascotState::new(runtime.handle().clone(), None);
+    state.set_source(source);
+    state
+}
+
+fn load(state: &mut MascotState) -> &LoadedPicture {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state.get((20, 10), None, GREEN).is_none() {
+        assert!(Instant::now() < deadline, "picture never loaded");
+        std::thread::sleep(Duration::from_millis(1));
+        state.poll();
+    }
+    state.get((20, 10), None, GREEN).unwrap()
+}
+
+#[test]
+fn the_setting_is_empty_none_or_a_path() {
+    assert_eq!(MascotSource::parse(" "), MascotSource::BuiltIn);
+    assert_eq!(MascotSource::parse("none"), MascotSource::Hidden);
+    let file = MascotSource::parse("/pictures/a b.png");
+    assert_eq!(file, MascotSource::File("/pictures/a b.png".into()));
+    let MascotSource::File(path) = MascotSource::parse("~/a.png") else {
+        panic!("a path");
+    };
+    assert!(path.is_absolute() && path.ends_with("a.png"), "{path:?}");
+}
+
+#[test]
+fn the_built_in_character_takes_the_theme_color() {
+    let hair_tips = |accent| {
+        let picture = tinted(accent).unwrap().into_rgba8();
+        let share = image::load_from_memory(ACCENT).unwrap().to_luma8();
+        let most = share.enumerate_pixels().max_by_key(|(_, _, p)| p[0]);
+        let (x, y, _) = most.unwrap();
+        *picture.get_pixel(x, y)
+    };
+    let [red, _, blue, _] = hair_tips((255, 0, 0)).0;
+    assert!(red > blue + 100);
+    let [red, _, blue, _] = hair_tips((0, 0, 255)).0;
+    assert!(blue > red + 100);
+}
+
+#[test]
+fn a_picture_of_your_own_replaces_the_character() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mine.png");
+    image::RgbaImage::from_pixel(40, 40, image::Rgba([200, 30, 30, 255]))
+        .save(&path)
+        .unwrap();
+    let mut state = state(&runtime, MascotSource::File(path.clone()));
+    let picture = load(&mut state).as_ref().unwrap();
+    assert_eq!((picture.cols, picture.rows), (20, 10));
+    let PictureDrawing::Blocks(cells) = &picture.drawing else {
+        panic!("blocks");
+    };
+    assert!(cells.iter().flatten().all(|half| half.unwrap().0 > 180));
+
+    std::fs::write(&path, "not a picture").unwrap();
+    state.set_source(MascotSource::File(path));
+    assert!(load(&mut state).is_err());
+}

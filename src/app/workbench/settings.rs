@@ -1,5 +1,6 @@
 //! 设置文件：找到它，读出来，发现它被改过。
 
+use super::state::MascotSource;
 use super::Workbench;
 use crate::core::{env, Command};
 use crate::kernel::services::adapters::settings::{load_settings, parse_keybinding};
@@ -81,6 +82,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, settings: ParsedSettings) {
         self.dispatch_kernel(KernelAction::SetOutlineVisible(settings.outline_visible));
+        self.mascot.set_source(settings.mascot);
         self.dispatch_kernel(KernelAction::EditorConfigUpdated {
             config: settings.editor_config,
         });
@@ -132,6 +134,7 @@ struct ParsedSettings {
     editor_config: EditorConfig,
     lsp_launch: LspLaunchSettings,
     outline_visible: bool,
+    mascot: MascotSource,
 }
 
 fn parse_settings(settings: Settings) -> ParsedSettings {
@@ -156,6 +159,7 @@ fn parse_settings(settings: Settings) -> ParsedSettings {
         editor_config: settings.editor,
         lsp_launch: lsp_launch_settings(settings.lsp),
         outline_visible: settings.ui.outline,
+        mascot: MascotSource::parse(&settings.ui.start_picture),
     }
 }
 

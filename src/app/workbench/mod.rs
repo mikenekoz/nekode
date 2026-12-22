@@ -42,9 +42,9 @@ mod util;
 
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
-    is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MinimapState,
-    OutlineState, PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis, SmoothScroll,
-    ThemeState, UiDisplayState,
+    is_picture, FormulaState, FrameLayout, GitState, InteractionState, LspSyncState, MascotState,
+    MinimapState, OutlineState, PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis,
+    SmoothScroll, ThemeState, UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -128,6 +128,7 @@ pub struct Workbench {
     minimap: MinimapState,
     pictures: PictureState,
     formulas: FormulaState,
+    mascot: MascotState,
     git: GitState,
     review: ReviewState,
     preview: PreviewState,
@@ -146,6 +147,7 @@ impl Workbench {
         let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let formulas = FormulaState::new(runtime.tokio_handle(), runtime.wakeup());
+        let mascot = MascotState::new(runtime.tokio_handle(), runtime.wakeup());
         let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
         let review = ReviewState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
@@ -216,6 +218,7 @@ impl Workbench {
             minimap,
             pictures,
             formulas,
+            mascot,
             git,
             review,
             preview: PreviewState::default(),

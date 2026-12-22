@@ -48,11 +48,16 @@ pub struct LspServerConfig {
 pub struct UiSettings {
     /// 启动时是否在侧栏下方显示当前文件的大纲。
     pub outline: bool,
+    /// 启动页上的图片：留空是自带的角色，`none` 是不显示，其余是图片路径。
+    pub start_picture: String,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
-        Self { outline: true }
+        Self {
+            outline: true,
+            start_picture: String::new(),
+        }
     }
 }
 

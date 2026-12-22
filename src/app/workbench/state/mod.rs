@@ -10,6 +10,7 @@ mod frame_layout;
 mod git;
 mod interaction;
 mod lsp_sync;
+mod mascot;
 mod minimap;
 mod outline;
 mod picture;
@@ -26,6 +27,7 @@ pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_R
 pub(in crate::app::workbench) use git::GitState;
 pub(in crate::app::workbench) use interaction::InteractionState;
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
+pub(in crate::app::workbench) use mascot::{MascotSource, MascotState};
 pub(in crate::app::workbench) use minimap::MinimapState;
 pub(in crate::app::workbench) use outline::OutlineState;
 pub(in crate::app::workbench) use picture::{is_picture, PictureState};

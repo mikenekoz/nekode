@@ -77,10 +77,10 @@ impl Workbench {
         if let Some(row) = layout.breadcrumb_area {
             self.paint_breadcrumbs(&mut painter, row);
         }
-        if no_tabs {
-            self.paint_start_page(&mut painter, layout.editor_area);
-        }
         backend.draw(layout.area, painter.cmds());
+        if no_tabs {
+            self.render_start_page(backend, layout.editor_area);
+        }
         self.render_embedded(backend, &layout);
         self.render_minimap(backend, &layout);
     }

@@ -2117,6 +2117,33 @@ fn start_page_fits_any_size() {
     }
 }
 
+#[test]
+fn start_page_picture_needs_room_and_never_covers_the_menu() {
+    let dir = tempdir().unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
+    let left_edge = |workbench: &mut Workbench, w, h| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let _ = screen(workbench, w, h);
+        while workbench.mascot.is_drawing() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = workbench.poll_background();
+        }
+        let rows = screen(workbench, w, h);
+        let edges = rows.iter().filter_map(|row| {
+            let menu = workbench.frame_layout.start_page[0].0.right() as usize;
+            row.chars().skip(menu).position(|c| "▀▄".contains(c))
+        });
+        edges.min()
+    };
+    assert_eq!(left_edge(&mut workbench, 80, 24), None);
+    assert!(left_edge(&mut workbench, 160, 40).is_some_and(|gap| gap > 0));
+    workbench
+        .mascot
+        .set_source(super::state::MascotSource::Hidden);
+    assert_eq!(left_edge(&mut workbench, 160, 40), None);
+}
+
 fn workbench_with_rust_file(content: &str) -> (tempfile::TempDir, Workbench) {
     let dir = tempdir().unwrap();
     let (runtime, _rx) = create_test_runtime();

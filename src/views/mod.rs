@@ -7,6 +7,7 @@
 //! - markdown: Markdown 所见即所得，建立在 doc 之上
 //! - math: 排版 LaTeX 公式
 //! - picture: 图片缩放
+//! - pixel_art: 把图片变成像素画
 //! - review: 审阅所有没提交的改动
 
 pub mod doc;
@@ -15,6 +16,7 @@ pub mod explorer;
 pub mod markdown;
 pub mod math;
 mod picture;
+mod pixel_art;
 mod review;
 mod severity;
 

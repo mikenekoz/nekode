@@ -78,6 +78,7 @@ impl Workbench {
             | self.minimap.poll()
             | self.pictures.poll()
             | self.formulas.poll()
+            | self.mascot.poll()
             | self.poll_git()
             | self.review.poll()
     }

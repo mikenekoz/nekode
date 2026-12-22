@@ -1,14 +1,19 @@
 //! 把图片缩放到一块格子里，能显示图片的终端用真像素，其余用上下各半格的色块。
 
+use super::pixel_art::{cut_out, pixelate};
 use crate::core::color::Rgb;
 use crate::ui::core::image::Image;
-use image::imageops::{overlay, FilterType};
+use image::imageops::{self, overlay, FilterType};
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 
 /// 传给终端的像素上限。再大肉眼看不出区别，只会拖慢显示。
 const MAX_PIXELS: f64 = 2_000_000.0;
 /// 小图最多放大到几倍。
 const MAX_ENLARGE: f64 = 2.0;
+/// 像素画从上到下大约这么多个大像素：再多就看不出是像素画，再少看不清眼睛。
+const ART_HEIGHT: f64 = 170.0;
+/// 像素画最多用几种颜色。
+const ART_COLORS: usize = 48;
 /// 不知道格子的像素大小时，按这个比例算图片该占几行几列。
 const TYPICAL_CELL: (u16, u16) = (10, 20);
 
@@ -85,6 +90,57 @@ impl Picture {
         let top = i64::from(canvas.1 - scaled.height()) / 2;
         overlay(&mut pixels, &scaled.to_rgba8(), left, top);
 
+        let drawing = match cell_pixels {
+            Some(_) => PictureDrawing::Pixels(Image::from_rgba(cols, rows, canvas, &pixels)),
+            None => PictureDrawing::Blocks(half_blocks(&pixels)),
+        };
+        Self {
+            size,
+            cols,
+            rows,
+            drawing,
+        }
+    }
+
+    /// 抠掉背景，画成像素画，尽量占满 `space`（列数、行数）。图案靠右下角，
+    /// 贴着窗口边缘放时，被原图边缘截断的地方看着就自然。
+    pub fn pixel_art(
+        source: DynamicImage,
+        space: (u16, u16),
+        cell_pixels: Option<(u16, u16)>,
+    ) -> Self {
+        let source = cut_out(source.into_rgba8());
+        let size = source.dimensions();
+        let (cell_w, cell_h) = cell_size(cell_pixels);
+        let (max_w, max_h) = (f64::from(space.0) * cell_w, f64::from(space.1) * cell_h);
+        // 一个大像素的边长。没有真像素时就是半格。
+        let dot = match cell_pixels {
+            Some(_) => (max_h / ART_HEIGHT).round().max(1.0),
+            None => cell_h / 2.0,
+        };
+        let scale = (max_w / f64::from(size.0)).min(max_h / f64::from(size.1));
+        let dots = |length: u32| ((f64::from(length) * scale / dot) as u32).max(1);
+        let art = pixelate(&source, (dots(size.0), dots(size.1)), ART_COLORS);
+
+        let (width, height) = (f64::from(art.width()) * dot, f64::from(art.height()) * dot);
+        let cols = ((width / cell_w).ceil() as u16).clamp(1, space.0.max(1));
+        let rows = ((height / cell_h).ceil() as u16).clamp(1, space.1.max(1));
+        let (canvas, dot) = match cell_pixels {
+            Some((w, h)) => (
+                (
+                    u32::from(cols) * u32::from(w),
+                    u32::from(rows) * u32::from(h),
+                ),
+                dot as u32,
+            ),
+            None => ((u32::from(cols), u32::from(rows) * 2), 1),
+        };
+        let (width, height) = (art.width() * dot, art.height() * dot);
+        let art = imageops::resize(&art, width, height, FilterType::Nearest);
+        let mut pixels = RgbaImage::new(canvas.0, canvas.1);
+        let left = i64::from(canvas.0) - i64::from(width);
+        let top = i64::from(canvas.1) - i64::from(height);
+        overlay(&mut pixels, &art, left, top);
         let drawing = match cell_pixels {
             Some(_) => PictureDrawing::Pixels(Image::from_rgba(cols, rows, canvas, &pixels)),
             None => PictureDrawing::Blocks(half_blocks(&pixels)),

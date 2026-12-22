@@ -1,12 +1,16 @@
-//! 没有打开任何文件时的启动页：最近文件与常用操作。
+//! 没有打开任何文件时的启动页：左边是最近文件与常用操作，右边是一张像素画。
 
 use super::super::state::{StartAction, MAX_RECENT};
 use super::super::Workbench;
+use super::picture::paint_loaded;
 use crate::core::text_window::keep_tail;
 use crate::core::Command;
-use crate::ui::core::geom::{Pos, Rect as UiRect};
+use crate::ui::backend::Backend;
+use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Mod, Style as UiStyle};
+use crate::ui::core::style::{Mod, Style};
+use crate::ui::core::theme_adapter::color_to_rgb;
+use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
 const LOGO: [&str; 3] = [
@@ -14,167 +18,201 @@ const LOGO: [&str; 3] = [
     "▄▀  █   █ █ █ █ █▀▀",
     "▀▀▀ ▀▀▀ ▀▀▀ ▀▀  ▀▀▀",
 ];
+/// 标志、空行、工作区路径、空行。
+const LOGO_ROWS: u16 = LOGO.len() as u16 + 3;
 
-const ACTIONS: [(&str, Command); 5] = [
-    ("Commands", Command::OpenCommandLine),
+const ACTIONS: [(&str, Command); 6] = [
+    ("Open file", Command::OpenFile),
+    ("New file", Command::ExplorerNewFile),
     ("Search in files", Command::FocusSearch),
     ("Toggle sidebar", Command::ToggleSidebar),
     ("Settings", Command::OpenSettings),
-    ("New file", Command::ExplorerNewFile),
+    ("All commands", Command::OpenCommandLine),
 ];
+const ACTION_ROWS: u16 = ACTIONS.len() as u16 + 1;
 
-const ACTIONS_WIDTH: u16 = 32;
-const RECENT_WIDTH: u16 = 44;
-const COLUMN_GAP: u16 = 4;
+const MENU_WIDTH: u16 = 46;
+/// 图片和菜单之间至少空这么多。
+const GAP: u16 = 4;
+/// 图片比这还小就不显示了。
+const MIN_PICTURE: (u16, u16) = (32, 16);
+/// 图片最多占去多宽，以百分比计。
+const PICTURE_SHARE: u16 = 58;
 
-/// 一行：左边是键，右边是说明。
-struct Entry {
-    key: String,
-    label: String,
-    action: StartAction,
+/// 分给图片的地方；放不下就没有。
+fn picture_space(area: Rect) -> Option<Rect> {
+    let room = area.w.saturating_sub(MENU_WIDTH + GAP * 2);
+    let width = room.min((u32::from(area.w) * u32::from(PICTURE_SHARE) / 100) as u16);
+    let height = area.h.saturating_sub(1);
+    (width >= MIN_PICTURE.0 && height >= MIN_PICTURE.1)
+        .then(|| Rect::new(area.right() - width, area.y + 1, width, height))
 }
 
 impl Workbench {
-    pub(super) fn paint_start_page(&mut self, painter: &mut Painter, area: UiRect) {
-        let recent = self.recent_entries();
-        let actions = self.action_entries();
+    pub(super) fn render_start_page(&mut self, backend: &mut dyn Backend, area: Rect) {
+        let picture = self.render_mascot(backend, area);
+        let menu = Rect::new(
+            area.x,
+            area.y,
+            area.w - picture.map_or(0, |place| area.right() - place.x),
+            area.h,
+        );
+        let mut painter = Painter::new();
+        self.paint_start_menu(&mut painter, menu);
+        backend.draw(area, painter.cmds());
+    }
 
-        // 放得下就并排两栏，否则上下叠放。
-        let columns: Vec<(&str, Vec<Entry>, u16)> = [
-            ("Recent", recent, RECENT_WIDTH),
-            ("Start", actions, ACTIONS_WIDTH),
-        ]
-        .into_iter()
-        .filter(|(_, entries, _)| !entries.is_empty())
-        .collect();
-        let gaps = COLUMN_GAP * (columns.len() as u16 - 1);
-        let side_by_side = columns.iter().map(|(_, _, w)| w).sum::<u16>() + gaps;
-        let stacked = side_by_side + 2 > area.w;
-        let rows = |entries: &[Entry]| entries.len() as u16 + 2;
-        let body_h = if stacked {
-            columns.iter().map(|(_, e, _)| rows(e) + 1).sum::<u16>()
-        } else {
-            columns.iter().map(|(_, e, _)| rows(e)).max().unwrap_or(0)
-        };
-        let width = if stacked {
-            RECENT_WIDTH.min(area.w.saturating_sub(2))
-        } else {
-            side_by_side
-        };
+    /// 图片贴着右下角。返回它占的地方；还没画好时是给它留的地方，画好后菜单才不会跳。
+    fn render_mascot(&mut self, backend: &mut dyn Backend, area: Rect) -> Option<Rect> {
+        let space = picture_space(area).filter(|_| !self.mascot.is_hidden())?;
+        let accent = color_to_rgb(self.theme.core.header_fg, &self.theme.palette);
+        let size = (space.w, space.h);
+        match self.mascot.get(size, backend.cell_pixels(), accent) {
+            Some(Ok(picture)) => {
+                let place = Rect::new(
+                    space.right() - picture.cols,
+                    space.bottom() - picture.rows,
+                    picture.cols,
+                    picture.rows,
+                );
+                paint_loaded(backend, &self.theme, picture, place, 0);
+                Some(space)
+            }
+            Some(Err(error)) => {
+                let message = format!("start_picture: {error}");
+                let muted = Style::default().fg(self.theme.core.palette_muted_fg);
+                let mut painter = Painter::new();
+                painter.text_clipped(Pos::new(space.x, space.bottom() - 1), message, muted, space);
+                backend.draw(space, painter.cmds());
+                Some(space)
+            }
+            None => Some(space),
+        }
+    }
 
-        // 高度不够时先舍弃标志。
-        let logo_h = LOGO.len() as u16 + 3;
-        let with_logo = area.h >= body_h + logo_h;
-        let total_h = body_h + if with_logo { logo_h } else { 0 };
+    fn paint_start_menu(&mut self, painter: &mut Painter, area: Rect) {
+        let recent: Vec<_> = self.recent_files.existing().take(MAX_RECENT).collect();
+        // 高度不够时先舍弃标志，再少列几个文件。
+        let with_logo = area.h >= LOGO_ROWS + ACTION_ROWS + 5;
+        let logo_rows = if with_logo { LOGO_ROWS } else { 0 };
+        let room = area.h.saturating_sub(logo_rows + ACTION_ROWS + 2);
+        let shown = recent.len().min(room.into());
+        let recent_rows = if shown > 0 { shown as u16 + 2 } else { 0 };
+
+        let width = MENU_WIDTH.min(area.w.saturating_sub(2));
+        let height = logo_rows + recent_rows + ACTION_ROWS;
         let x = area.x + area.w.saturating_sub(width) / 2;
-        let mut y = area.y + area.h.saturating_sub(total_h) / 3;
+        let y = area.y + area.h.saturating_sub(height) / 2;
+        let mut rows = (y..area.bottom()).map(|y| Rect::new(x, y, width, 1));
 
         if with_logo {
-            self.paint_logo(painter, UiRect::new(x, y, width, logo_h));
-            y += logo_h;
+            self.paint_logo(painter, rows.by_ref().take(LOGO_ROWS.into()));
         }
-
         let mut hit_areas = Vec::new();
-        let mut column_x = x;
-        for (title, entries, column_w) in columns {
-            let column = if stacked {
-                UiRect::new(x, y, width, area.bottom().saturating_sub(y))
-            } else {
-                UiRect::new(column_x, y, column_w, area.bottom().saturating_sub(y))
-            };
-            let used = rows(&entries);
-            self.paint_start_column(painter, column, title, entries, &mut hit_areas);
-            if stacked {
-                y += used + 1;
-            } else {
-                column_x += column_w + COLUMN_GAP;
+        if shown > 0 {
+            self.paint_start_title(painter, rows.next(), "Recent");
+            for (index, (file, row)) in recent.into_iter().take(shown).zip(&mut rows).enumerate() {
+                self.paint_recent_file(painter, row, index + 1, file.as_ref());
+                let path = self.recent_files.absolute(file);
+                hit_areas.push((row, StartAction::OpenFile(path)));
             }
+            rows.next();
+        }
+        self.paint_start_title(painter, rows.next(), "Start");
+        for ((label, command), row) in ACTIONS.into_iter().zip(rows) {
+            self.paint_action(painter, row, label, &command);
+            hit_areas.push((row, StartAction::Run(command)));
         }
         self.frame_layout.start_page = hit_areas;
     }
 
-    fn paint_logo(&self, painter: &mut Painter, area: UiRect) {
+    fn paint_logo(&self, painter: &mut Painter, mut rows: impl Iterator<Item = Rect>) {
         let theme = &self.theme.core;
-        for (i, line) in LOGO.iter().enumerate() {
-            painter.text_clipped(
-                Pos::new(area.x, area.y + i as u16),
-                *line,
-                UiStyle::default().fg(theme.header_fg),
-                area,
-            );
+        for (line, row) in LOGO.iter().zip(&mut rows) {
+            let style = Style::default().fg(theme.header_fg);
+            painter.text_clipped(Pos::new(row.x, row.y), *line, style, row);
         }
+        let Some(row) = rows.nth(1) else {
+            return;
+        };
         let state = self.store.state();
-        let mut subtitle = state.workspace_root.display().to_string();
+        let mut path = with_tilde(&state.workspace_root);
         if state.explorer.rows.is_empty() {
-            subtitle.push_str("  (empty folder)");
+            path.push_str("  (empty folder)");
         }
+        let style = Style::default().fg(theme.palette_muted_fg);
         painter.text_clipped(
-            Pos::new(area.x, area.y + LOGO.len() as u16 + 1),
-            subtitle,
-            UiStyle::default().fg(theme.palette_muted_fg),
-            area,
+            Pos::new(row.x, row.y),
+            keep_tail(&path, row.w.into()),
+            style,
+            row,
         );
+        rows.for_each(drop);
     }
 
-    fn paint_start_column(
-        &self,
-        painter: &mut Painter,
-        area: UiRect,
-        title: &str,
-        entries: Vec<Entry>,
-        hit_areas: &mut Vec<(UiRect, StartAction)>,
-    ) {
+    /// 标题后面跟一条细线，拉到整列的宽度。
+    fn paint_start_title(&self, painter: &mut Painter, row: Option<Rect>, title: &str) {
+        let Some(row) = row else {
+            return;
+        };
         let theme = &self.theme.core;
+        let style = Style::default().fg(theme.header_fg).add_mod(Mod::BOLD);
+        painter.text_clipped(Pos::new(row.x, row.y), title, style, row);
+        let start = title.width() as u16 + 1;
         painter.text_clipped(
-            Pos::new(area.x, area.y),
-            title,
-            UiStyle::default().fg(theme.header_fg).add_mod(Mod::BOLD),
-            area,
+            Pos::new(row.x + start, row.y),
+            "─".repeat(row.w.saturating_sub(start).into()),
+            Style::default().fg(theme.separator),
+            row,
         );
-        let key_w = entries.iter().map(|e| e.key.width()).max().unwrap_or(0) as u16 + 2;
-        for (i, entry) in entries.into_iter().enumerate() {
-            let row = UiRect::new(area.x, area.y + 2 + i as u16, area.w, 1);
-            if row.y >= area.bottom() {
-                break;
-            }
+    }
+
+    /// 文件名在前，所在的目录暗一些跟在后面。
+    fn paint_recent_file(&self, painter: &mut Painter, row: Rect, number: usize, file: &Path) {
+        let theme = &self.theme.core;
+        let accent = Style::default().fg(theme.accent_fg);
+        painter.text_clipped(Pos::new(row.x, row.y), number.to_string(), accent, row);
+        let text = |path: &Path| path.display().to_string();
+        let name = file
+            .file_name()
+            .map_or_else(|| text(file), |name| text(name.as_ref()));
+        let room = row.w.saturating_sub(3);
+        let name = keep_tail(&name, room.into());
+        let used = name.width() as u16 + 2;
+        let normal = Style::default().fg(theme.palette_fg);
+        painter.text_clipped(Pos::new(row.x + 3, row.y), name, normal, row);
+        let folder = file.parent().map(text).unwrap_or_default();
+        if !folder.is_empty() && room > used + 4 {
             painter.text_clipped(
-                Pos::new(row.x, row.y),
-                entry.key,
-                UiStyle::default().fg(theme.accent_fg),
+                Pos::new(row.x + 3 + used, row.y),
+                keep_tail(&folder, (room - used).into()),
+                Style::default().fg(theme.palette_muted_fg),
                 row,
             );
-            painter.text_clipped(
-                Pos::new(row.x + key_w, row.y),
-                keep_tail(&entry.label, row.w.saturating_sub(key_w) as usize),
-                UiStyle::default().fg(theme.palette_fg),
-                row,
-            );
-            hit_areas.push((row, entry.action));
         }
     }
 
-    fn recent_entries(&self) -> Vec<Entry> {
-        self.recent_files
-            .existing()
-            .take(MAX_RECENT)
-            .enumerate()
-            .map(|(i, file)| Entry {
-                key: (i + 1).to_string(),
-                label: file.display().to_string(),
-                action: StartAction::OpenFile(self.recent_files.absolute(file)),
-            })
-            .collect()
+    /// 说明靠左，快捷键靠右。
+    fn paint_action(&self, painter: &mut Painter, row: Rect, label: &str, command: &Command) {
+        let theme = &self.theme.core;
+        let normal = Style::default().fg(theme.palette_fg);
+        painter.text_clipped(Pos::new(row.x, row.y), label, normal, row);
+        let key = self.key_label_for(command).unwrap_or_default();
+        let key_width = key.width() as u16;
+        if row.w > label.width() as u16 + key_width {
+            let accent = Style::default().fg(theme.accent_fg);
+            painter.text_clipped(Pos::new(row.right() - key_width, row.y), key, accent, row);
+        }
     }
+}
 
-    fn action_entries(&self) -> Vec<Entry> {
-        ACTIONS
-            .iter()
-            .map(|(label, command)| Entry {
-                key: self.key_label_for(command).unwrap_or_default(),
-                label: label.to_string(),
-                action: StartAction::Run(command.clone()),
-            })
-            .collect()
+/// 主目录写成 `~`。
+fn with_tilde(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
