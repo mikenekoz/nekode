@@ -11,7 +11,9 @@
 
 `nekode`（neko 猫 + code）是一个基于 Rust 开发的现代化、高性能 TUI（终端用户界面）文本编辑器。它原来叫 `zcode`。
 
-![main_UI.png](img/main_UI.png)
+![Ghostty 里的 nekode 启动页](img/main_UI.png)
+
+*Ghostty 里的启动页。右边是用户用 `ui.start_picture` 换上的自己的图片，由 nekode 自动转成像素画；它不随程序附带，程序自带的是另一个原创角色。初音未来 © Crypton Future Media, INC.*
 
 ## 目录
 
@@ -509,5 +511,7 @@ src/
 ## License
 
 MIT，详见 `LICENSE`。
+
+截图 `img/main_UI.png` 里的角色画面不在 MIT 许可范围内，权利归各自的权利人所有。
 
 公式用到的 KaTeX 字体编译在程序里，采用 SIL Open Font License 1.1，详见 [`licenses/KaTeX-fonts-OFL.txt`](licenses/KaTeX-fonts-OFL.txt)。

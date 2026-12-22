@@ -11,7 +11,9 @@
 
 `nekode` (neko, "cat" in Japanese, + code) is a modern, high-performance TUI (Terminal User Interface) text editor written in Rust. It used to be called `zcode`.
 
-![main_UI.png](img/main_UI.png)
+![The nekode start page in Ghostty](img/main_UI.png)
+
+*The start page in Ghostty. The picture on the right is the user's own, set with `ui.start_picture` and turned into pixel art by nekode; it is not shipped with the program, which comes with its own original character. Hatsune Miku © Crypton Future Media, INC.*
 
 ## Table of Contents
 
@@ -509,5 +511,7 @@ src/
 ## License
 
 MIT. See `LICENSE`.
+
+The character artwork visible in the screenshot `img/main_UI.png` is not covered by the MIT license; the rights stay with their owners.
 
 The KaTeX fonts used for formulas are compiled into the program under the SIL Open Font License 1.1; see [`licenses/KaTeX-fonts-OFL.txt`](licenses/KaTeX-fonts-OFL.txt).
