@@ -775,8 +775,8 @@ fn test_explorer_highlights_active_open_file_when_another_row_is_selected() {
     let buf = backend.buffer();
 
     let active_cell = buf
-        .cell(active_rect.x, active_rect.y)
-        .expect("active row cell");
+        .cell(active_rect.x + 3, active_rect.y)
+        .expect("first letter of the active row");
     assert_eq!(active_cell.style.fg, Some(workbench.theme.core.header_fg));
     assert!(active_cell
         .style

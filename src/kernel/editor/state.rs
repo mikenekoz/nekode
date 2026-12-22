@@ -387,6 +387,24 @@ impl EditorTabState {
         self.folding.as_ref().and_then(|s| s.marker_char(line))
     }
 
+    /// 正在看的是哪一行：光标在屏幕上就是它，滚远了就取屏幕上靠上的一行，空行不算。
+    pub fn line_in_view(&self) -> usize {
+        let cursor = self.buffer.cursor().0;
+        let viewport = &self.viewport;
+        let lines = self.visible_lines_in_viewport(viewport.line_offset, viewport.height);
+        match (lines.first(), lines.last()) {
+            (Some(&first), Some(&last)) if !(first..=last).contains(&cursor) => {
+                let has_text = |&&line: &&usize| {
+                    let text = self.buffer.rope().line(line);
+                    text.chars().any(|ch| !ch.is_whitespace())
+                };
+                let near_top = &lines[lines.len() / 4..];
+                *near_top.iter().find(has_text).unwrap_or(&near_top[0])
+            }
+            _ => cursor,
+        }
+    }
+
     pub(crate) fn visible_lines_in_viewport(&self, start_line: usize, height: usize) -> Vec<usize> {
         let total_lines = self.buffer.len_lines().max(1);
         if height == 0 {

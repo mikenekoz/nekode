@@ -44,8 +44,6 @@ fn hints_action(store: &Store, path: &Path, hints: &[(u32, u32, &str)]) -> Actio
             .map(|&(line, character, label)| LspInlayHint {
                 position: LspPosition { line, character },
                 label: label.to_string(),
-                padding_left: false,
-                padding_right: false,
             })
             .collect(),
     }
@@ -57,6 +55,16 @@ fn inlay_hints_are_ordered_by_column_then_label() {
     let action = hints_action(&store, &path, &[(1, 12, "z12"), (1, 4, "b4"), (1, 4, "a4")]);
     assert!(store.dispatch(action).state_changed);
     assert_eq!(tab(&store).inlay_hint_line(1).unwrap(), ["a4", "b4", "z12"]);
+}
+
+#[test]
+fn type_hints_name_the_variable_they_belong_to() {
+    let (mut store, path) = store_with_rust_file();
+    // 第一行是 `    let x = 1;`
+    let hints = [(1, 9, ": i32"), (1, 13, "-> u8"), (2, 1, ": ()")];
+    let _ = store.dispatch(hints_action(&store, &path, &hints));
+    assert_eq!(tab(&store).inlay_hint_line(1).unwrap(), ["x: i32", "-> u8"]);
+    assert_eq!(tab(&store).inlay_hint_line(2).unwrap(), [": ()"]);
 }
 
 #[test]

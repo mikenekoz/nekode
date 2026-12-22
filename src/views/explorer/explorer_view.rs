@@ -1,6 +1,5 @@
 //! 文件浏览器视图（纯渲染 + 命中测试）
 
-use crate::core::text_window;
 use crate::kernel::ProblemSeverity;
 use crate::models::{FileTreeRow, NodeId};
 use crate::ui::core::geom::{Pos, Rect};
@@ -41,55 +40,6 @@ impl ExplorerView {
         self.area.is_some_and(|a| a.contains(Pos::new(x, y)))
     }
 
-    fn render_row_parts(
-        &self,
-        row: &FileTreeRow,
-        is_selected: bool,
-        is_active_open_file: bool,
-        width: u16,
-        theme: &Theme,
-    ) -> (String, Style) {
-        let indent = "  ".repeat(row.depth as usize);
-        let icon = if row.is_dir {
-            if row.is_expanded {
-                "▾ "
-            } else {
-                "▸ "
-            }
-        } else {
-            "  "
-        };
-
-        let name = row.name.to_string_lossy().to_string();
-
-        let row_style = if is_selected {
-            Style::default()
-                .bg(theme.palette_selected_bg)
-                .fg(theme.palette_selected_fg)
-        } else if is_active_open_file {
-            Style::default().fg(theme.header_fg).add_mod(Mod::BOLD)
-        } else if row.is_dir {
-            // demo 里目录用青色强调（与侧栏头部一致）。
-            Style::default().fg(theme.header_fg)
-        } else {
-            Style::default().fg(theme.palette_fg)
-        };
-
-        let width = width as usize;
-        if width == 0 {
-            return (String::new(), row_style);
-        }
-
-        // 前导空格，与 demo 的 " {indent}{icon}{name}" 对齐。
-        let mut left = format!(" {indent}{icon}{name}");
-        let end = text_window::truncate_to_width(&left, width);
-        left.truncate(end);
-        let left_width = left.width();
-        let pad = " ".repeat(width.saturating_sub(left_width));
-
-        (format!("{left}{pad}"), row_style)
-    }
-
     pub fn paint(&mut self, painter: &mut Painter, ctx: ExplorerPaintCtx<'_>) {
         let ExplorerPaintCtx {
             area,
@@ -127,11 +77,22 @@ impl ExplorerView {
 
             let is_selected = selected_id == Some(row.id);
             let is_active_open_file = active_open_file_id == Some(row.id);
-            let (left_pad, row_style) =
-                self.render_row_parts(row, is_selected, is_active_open_file, area.w, theme);
+            let row_style = row_style(row, is_selected, is_active_open_file, theme);
+            let muted = Style::default().fg(theme.palette_muted_fg);
 
             let row_clip = Rect::new(area.x, y, area.w, 1);
-            painter.text_clipped(Pos::new(area.x, y), left_pad, row_style, row_clip);
+            if is_selected {
+                painter.fill_rect(row_clip, row_style);
+            }
+            // 每深一层缩进两格；箭头和文件名各让出一格的边距。
+            let x = area.x.saturating_add(1 + row.depth.saturating_mul(2));
+            if row.is_dir {
+                let arrow = if row.is_expanded { "▾" } else { "▸" };
+                let style = if is_selected { row_style } else { muted };
+                painter.text_clipped(Pos::new(x, y), arrow, style, row_clip);
+            }
+            let name = row.name.to_string_lossy();
+            painter.text_clipped(Pos::new(x + 2, y), name, row_style, row_clip);
 
             if let Some(RowProblems { severity, count }) = problems(row.id) {
                 // 目录只提示里面有问题，数量写在文件上。
@@ -145,6 +106,23 @@ impl ExplorerView {
                 painter.text_clipped(Pos::new(x, y), badge, style, row_clip);
             }
         }
+    }
+}
+
+/// 一行文字的样式。文件树是用来找路的，不该比代码显眼：只有选中的和正在编辑的突出，
+/// 点开头的（`.git`、`.venv` 之类）很少去点，压暗。
+fn row_style(row: &FileTreeRow, is_selected: bool, is_open: bool, theme: &Theme) -> Style {
+    let style = Style::default();
+    if is_selected {
+        style
+            .bg(theme.palette_selected_bg)
+            .fg(theme.palette_selected_fg)
+    } else if is_open {
+        style.fg(theme.header_fg).add_mod(Mod::BOLD)
+    } else if row.name.as_encoded_bytes().starts_with(b".") {
+        style.fg(theme.palette_muted_fg)
+    } else {
+        style.fg(theme.palette_fg)
     }
 }
 

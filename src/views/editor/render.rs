@@ -540,7 +540,8 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         } else if let Some(hints) = tab.inlay_hint_line(row) {
             let style = content.base.fg(theme.palette_muted_fg);
             let style = style.add_mod(Mod::ITALIC);
-            painter.text_clipped(Pos::new(tail.x + 1, tail.y), hints.join(" "), style, tail);
+            let at = Pos::new(tail.x + 2, tail.y);
+            painter.text_clipped(at, hints.join(" · "), style, tail);
         }
         paint_secondary_cursors(painter, tab, &ctx, &content);
     }

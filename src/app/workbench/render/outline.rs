@@ -38,10 +38,8 @@ impl Workbench {
         );
         self.frame_layout.outline_list_area = Some(list);
 
-        let cursor_line = self
-            .active_editor_tab()
-            .map_or(0, |tab| tab.buffer.cursor().0);
-        let current = self.outline.follow(cursor_line, list.h as usize);
+        let line = self.active_editor_tab().map_or(0, |tab| tab.line_in_view());
+        let current = self.outline.follow(line, list.h as usize);
 
         let theme = &self.theme.core;
         painter.text_clipped(

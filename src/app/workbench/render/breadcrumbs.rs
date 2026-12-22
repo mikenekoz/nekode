@@ -25,7 +25,7 @@ impl Crumb {
 }
 
 impl Workbench {
-    /// 标签栏下的一行：文件路径，以及光标所在的类型和函数。
+    /// 标签栏下的一行：文件路径，以及正在看的类型和函数。
     pub(super) fn paint_breadcrumbs(&mut self, painter: &mut Painter, area: UiRect) {
         let mut crumbs = self.breadcrumbs();
         let hidden = drop_leading(&mut crumbs, area.w.saturating_sub(1) as usize);
@@ -84,7 +84,7 @@ impl Workbench {
         }
 
         let items = self.outline.items();
-        for index in outline_ancestors_at(items, tab.buffer.cursor().0) {
+        for index in outline_ancestors_at(items, tab.line_in_view()) {
             let (icon, color) = item_icon(items[index].kind, theme);
             crumbs.push(Crumb {
                 icon,

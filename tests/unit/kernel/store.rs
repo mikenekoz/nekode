@@ -1059,8 +1059,6 @@ fn reopened_file_gets_its_inlay_hints_and_folds_again() {
             hints: vec![LspInlayHint {
                 position: zero,
                 label: ": hint".to_string(),
-                padding_left: false,
-                padding_right: false,
             }],
         });
         let folds = store.dispatch(Action::LspFoldingRanges {

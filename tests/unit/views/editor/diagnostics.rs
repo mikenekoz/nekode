@@ -159,10 +159,10 @@ fn messages_replace_the_type_hint_on_the_same_line() {
         "abc\ndef\n",
         &[((0, 0), (0, 3), ProblemSeverity::Error, "bad")],
     );
-    let hints = [vec![": u8".to_string()], vec![": u16".to_string()]];
+    let hints = [vec![": u8".to_string()], vec!["x: u16".to_string()]];
     let version = tab.edit_version;
     assert!(tab.set_inlay_hints_from_slice(version, 0, 2, &hints));
     let rows = paint(tab, 40, 4);
     assert_eq!(row_text(&rows[0]).trim(), "1 abc   ✕ bad");
-    assert_eq!(row_text(&rows[1]).trim(), "2 def : u16");
+    assert_eq!(row_text(&rows[1]).trim(), "2 def  x: u16");
 }

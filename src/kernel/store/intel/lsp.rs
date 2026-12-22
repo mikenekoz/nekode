@@ -1,7 +1,7 @@
 use crate::core::Command;
 use crate::kernel::completion::{rules_for, CodeContext, CompletionItem};
 use crate::kernel::editor::{EditorTabState, TabDiagnostics};
-use crate::kernel::services::ports::lsp::{char_edits, position_at_char};
+use crate::kernel::services::ports::lsp::{char_at_position, char_edits, position_at_char};
 use crate::kernel::services::ports::{
     LspClientKey, LspCompletionItem, LspFoldingRange, LspInlayHint, LspPosition,
     LspPositionEncoding, LspRange, LspResolvedCompletion, LspResourceOp, LspServerCapabilities,
@@ -9,6 +9,7 @@ use crate::kernel::services::ports::{
 };
 use crate::kernel::state::{EditorTarget, HoverPopupState, HoverSection};
 use crate::kernel::{Action, EditorAction, Effect, OverlayKind};
+use ropey::Rope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -80,8 +81,10 @@ fn requests_on_show(
     inlay_hints.into_iter().chain(folding)
 }
 
-/// 按行分组，行内按列排好。
+/// 按行分组，行内按列排好。提示都画在行尾，所以类型前面要写明是哪个变量的。
 fn inlay_hint_lines(
+    rope: &Rope,
+    encoding: LspPositionEncoding,
     hints: &[LspInlayHint],
     start_line: usize,
     line_count: usize,
@@ -92,12 +95,12 @@ fn inlay_hint_lines(
         let Some(line) = line.and_then(|line| lines.get_mut(line)) else {
             continue;
         };
-        let left = if hint.padding_left { " " } else { "" };
-        let right = if hint.padding_right { " " } else { "" };
-        line.push((
-            hint.position.character,
-            format!("{left}{}{right}", hint.label),
-        ));
+        let name = if hint.label.starts_with(':') {
+            name_before(rope, char_at_position(rope, hint.position, encoding))
+        } else {
+            String::new()
+        };
+        line.push((hint.position.character, name + &hint.label));
     }
     lines
         .into_iter()
@@ -106,6 +109,16 @@ fn inlay_hint_lines(
             line.into_iter().map(|(_, text)| text).collect()
         })
         .collect()
+}
+
+/// 紧挨在 `char_offset` 前面的变量名；没有就是空的。
+fn name_before(rope: &Rope, char_offset: usize) -> String {
+    let before = rope.chars_at(char_offset).reversed();
+    let mut name: Vec<char> = before
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .collect();
+    name.reverse();
+    name.into_iter().collect()
 }
 
 fn end_line_exclusive_from_range(range: &LspRange) -> usize {
@@ -297,11 +310,13 @@ impl super::super::Store {
             return DispatchResult::changed(false);
         }
 
+        let encoding = self.state.lsp_position_encoding(&path);
         let mut snapshot = None;
         let mut changed = false;
         for tab in self.state.editor.tabs_at_mut(&path, version) {
             let lines = snapshot.get_or_insert_with(|| {
-                inlay_hint_lines(&hints, start_line, end_line_exclusive - start_line)
+                let line_count = end_line_exclusive - start_line;
+                inlay_hint_lines(tab.buffer.rope(), encoding, &hints, start_line, line_count)
             });
             changed |=
                 tab.set_inlay_hints_from_slice(version, start_line, end_line_exclusive, lines);

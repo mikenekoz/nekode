@@ -10,7 +10,7 @@ pub(in crate::app::workbench) struct OutlineState {
     source: Option<(TabId, u64, u64)>,
     items: Vec<OutlineItem>,
     scroll: usize,
-    /// 上次据以滚动的光标所在项；光标换到别的项才重新跟随，不打断用户自己滚动。
+    /// 上次跟随到的那一项；看到别的项了才重新跟随，不打断用户自己滚动。
     followed: Option<usize>,
 }
 
@@ -49,13 +49,13 @@ impl OutlineState {
         changed
     }
 
-    /// 光标所在项变化时滚动到能看见它，返回该项下标。
+    /// `line` 所在的项变化时滚动到能看见它，返回该项下标。
     pub(in crate::app::workbench) fn follow(
         &mut self,
-        cursor_line: usize,
+        line: usize,
         height: usize,
     ) -> Option<usize> {
-        let current = outline_index_at(&self.items, cursor_line);
+        let current = outline_index_at(&self.items, line);
         if current != self.followed {
             self.followed = current;
             if let Some(index) = current {

@@ -294,8 +294,6 @@ impl LspWorkspaceEdit {
 pub struct LspInlayHint {
     pub position: LspPosition,
     pub label: String,
-    pub padding_left: bool,
-    pub padding_right: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

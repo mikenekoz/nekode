@@ -139,8 +139,6 @@ pub(super) fn inlay_hints_from_lsp(hints: Vec<lsp_types::InlayHint>) -> Vec<LspI
         Some(LspInlayHint {
             position: position_from_lsp(hint.position),
             label: non_blank(label)?.trim().to_string(),
-            padding_left: hint.padding_left.unwrap_or(false),
-            padding_right: hint.padding_right.unwrap_or(false),
         })
     });
     hints.collect()
