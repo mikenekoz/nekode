@@ -4,7 +4,8 @@ use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::{BorderKind, Painter};
 use crate::ui::core::style::{Mod, Style};
-use crate::views::{Picture, PictureDrawing};
+use crate::views::PictureDrawing;
+use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
 impl Workbench {
@@ -59,14 +60,35 @@ impl Workbench {
         backend.draw(popup, painter.cmds());
     }
 
-    /// 把图片画在 `area` 正中。返回原图尺寸；还没加载好就先写一句说明。
+    /// 把图片画在 `area` 正中。返回原图尺寸，还没加载好时没有。
     pub(super) fn render_picture(
         &mut self,
         backend: &mut dyn Backend,
-        path: &std::path::Path,
+        path: &Path,
         area: Rect,
     ) -> Option<(u32, u32)> {
         let space = (area.w, area.h);
+        let place = match self.pictures.get(path, space, backend.cell_pixels()) {
+            Some(Ok(picture)) => {
+                let left = area.x + (area.w - picture.cols) / 2;
+                let top = area.y + (area.h - picture.rows) / 2;
+                Rect::new(left, top, picture.cols, picture.rows)
+            }
+            _ => area,
+        };
+        self.draw_picture(backend, path, space, place, 0)
+    }
+
+    /// 缩放到 `space`（列数、行数）以内的图片，从第 `first_row` 行起画进 `place`。
+    /// 还没加载好就先写一句说明。返回原图尺寸。
+    pub(super) fn draw_picture(
+        &mut self,
+        backend: &mut dyn Backend,
+        path: &Path,
+        space: (u16, u16),
+        place: Rect,
+        first_row: u16,
+    ) -> Option<(u32, u32)> {
         let picture = match self.pictures.get(path, space, backend.cell_pixels()) {
             Some(Ok(picture)) => picture,
             pending => {
@@ -76,19 +98,17 @@ impl Workbench {
                 };
                 let muted = Style::default().fg(self.theme.core.palette_muted_fg);
                 let mut painter = Painter::new();
-                painter.text_clipped(Pos::new(area.x, area.y), message, muted, area);
-                backend.draw(area, painter.cmds());
+                painter.text_clipped(Pos::new(place.x, place.y), message, muted, place);
+                backend.draw(place, painter.cmds());
                 return None;
             }
         };
-        let left = area.x + (area.w - picture.cols) / 2;
-        let top = area.y + (area.h - picture.rows) / 2;
-        let place = Rect::new(left, top, picture.cols, picture.rows);
         match &picture.drawing {
-            PictureDrawing::Pixels(image) => backend.draw_image(place, image, 0),
+            PictureDrawing::Pixels(image) => backend.draw_image(place, image, first_row),
             PictureDrawing::Blocks(cells) => {
                 let mut painter = Painter::new();
-                for (y, row) in (place.y..).zip(cells.chunks(place.w as usize)) {
+                let rows = cells.chunks(picture.cols.into()).skip(first_row.into());
+                for (y, row) in (place.y..place.bottom()).zip(rows) {
                     for (x, halves) in (place.x..).zip(row) {
                         let color = |half: usize| halves[half].map(|rgb| self.theme.show_rgb(rgb));
                         let (symbol, style) = match (color(0), color(1)) {
@@ -103,7 +123,6 @@ impl Workbench {
                 backend.draw(place, painter.cmds());
             }
         }
-        let Picture { size, .. } = *picture;
-        Some(size)
+        Some(picture.size)
     }
 }

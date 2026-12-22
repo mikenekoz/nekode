@@ -54,6 +54,8 @@ fn inline_at(text: &str, at: usize) -> Option<Inline> {
         }
         b'`' => code(text, at),
         b'[' => link(text, at),
+        // 夹在文字里的图片只显示说明。
+        b'!' if bytes.get(at + 1) == Some(&b'[') => link(text, at + 1),
         b'*' | b'_' | b'~' => {
             // 粗体和删除线用两个，斜体用一个，三个是又粗又斜。
             let lens: &[usize] = match run_len(bytes, at) {
@@ -144,14 +146,27 @@ fn code(text: &str, at: usize) -> Option<Inline> {
 
 /// `[文字](地址)`，只留下文字。
 fn link(text: &str, at: usize) -> Option<Inline> {
-    let label_end = closing(text, at, b'[', b']')?;
-    let is_link = label_end > at + 1 && text.as_bytes().get(label_end + 1) == Some(&b'(');
-    let end = is_link.then(|| closing(text, label_end + 1, b'(', b')'))??;
-    Some(Inline {
-        content: at + 1..label_end,
-        end: end + 1,
+    let (label, _, end) = label_and_target(text, at)?;
+    (!label.is_empty()).then_some(Inline {
+        content: label,
+        end,
         kind: Some(DocSpanKind::Link),
     })
+}
+
+/// 从 `at` 开始的 `![说明](地址)`：说明、地址的范围，以及到哪里为止。
+pub(super) fn picture(text: &str, at: usize) -> Option<(Range<usize>, Range<usize>, usize)> {
+    text[at..].starts_with("![").then_some(())?;
+    label_and_target(text, at + 1)
+}
+
+/// 从 `at` 开始的 `[文字](地址)`：文字、地址的范围，以及到哪里为止。
+fn label_and_target(text: &str, at: usize) -> Option<(Range<usize>, Range<usize>, usize)> {
+    let label_end = closing(text, at, b'[', b']')?;
+    let open = label_end + 1;
+    let has_target = text.as_bytes().get(open) == Some(&b'(');
+    let end = has_target.then(|| closing(text, open, b'(', b')'))??;
+    Some((at + 1..label_end, open + 1..end, end + 1))
 }
 
 /// 和 `at` 处的 `open` 配对的 `close` 在哪里。

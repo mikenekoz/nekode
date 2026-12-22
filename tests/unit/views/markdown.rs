@@ -262,3 +262,56 @@ fn popup_text_is_laid_out_once() {
     assert!(is_new("alpha beta", 32));
     assert!(is_new("alpha", 32));
 }
+
+#[test]
+fn a_line_with_only_a_picture_shows_its_caption() {
+    let cases = [
+        ("![Main](img/a.png)", "Main", Some("/doc/img/a.png")),
+        (
+            "  ![](img/my%20pic.png)  ",
+            "my pic.png",
+            Some("/doc/img/my pic.png"),
+        ),
+        ("![说明](<a b.png> \"title\")", "说明", Some("/doc/a b.png")),
+        ("![x](100%.png)", "x", Some("/doc/100%.png")),
+        ("![x](/abs.png)", "x", Some("/abs.png")),
+        (
+            "<p align=\"center\"><img src=\"a.png\" alt=\"Logo\" width=\"9\"></p>",
+            "Logo",
+            Some("/doc/a.png"),
+        ),
+        ("<img src=\"img/b.png\">", "b.png", Some("/doc/img/b.png")),
+        (
+            "![x](https://a.b/c.png)",
+            "x (online picture, not shown)",
+            None,
+        ),
+    ];
+    for (source, caption, path) in cases {
+        let rope = Rope::from_str(source);
+        let doc = MarkdownDocument::new(&rope, 0);
+        let found = doc.pictures().first().unwrap_or_else(|| panic!("{source}"));
+        assert_eq!(
+            found.path("/doc".as_ref()),
+            path.map(Into::into),
+            "{source}"
+        );
+        assert_eq!(doc.render_line(0, &rope, 80).text, caption, "{source}");
+    }
+
+    // 夹在文字里的只留下说明。
+    let inline = [
+        ("see ![a](b.png) here", "see a here"),
+        ("[![a](b.png)](c)", "a"),
+        ("![a](b.png) ![c](d.png)", "a c"),
+        ("![]()", "![]()"),
+        ("!a", "!a"),
+        ("<b>bold</b>", "<b>bold</b>"),
+    ];
+    for (source, text) in inline {
+        let rope = Rope::from_str(source);
+        let doc = MarkdownDocument::new(&rope, 0);
+        assert!(doc.pictures().is_empty(), "{source}");
+        assert_eq!(doc.render_line(0, &rope, 80).text, text, "{source}");
+    }
+}

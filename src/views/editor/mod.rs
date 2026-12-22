@@ -23,7 +23,8 @@ pub use minimap::{
     TILE_ROWS as MINIMAP_TILE_ROWS,
 };
 pub use render::{
-    cursor_position_editor, paint_editor_pane, EditorPaneRenderOptions, TransientRowHighlight,
+    cursor_position_editor, effective_viewport, paint_editor_pane, EditorPaneRenderOptions,
+    TransientRowHighlight,
 };
 pub use sticky::ScreenLines;
 pub use tab_row::{TabRow, TabRowHit, TabSlot};

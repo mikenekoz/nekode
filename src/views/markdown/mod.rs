@@ -1,8 +1,10 @@
 //! Markdown 所见即所得：给每一行分类，再把它排成 [`DocLine`]。
 
 mod inline;
+mod picture;
 mod popup;
 
+pub use picture::MarkdownPicture;
 pub use popup::{MarkdownText, MarkdownTextCache};
 
 use crate::core::text_window::column_of;
@@ -23,6 +25,7 @@ pub struct MarkdownDocument {
     blocks: Vec<Block>,
     code: Vec<CodeBlock>,
     tables: Vec<Table>,
+    pictures: Vec<MarkdownPicture>,
     version: u64,
 }
 
@@ -41,6 +44,8 @@ enum Block {
     Code(usize),
     /// 第几个表格里的一行。
     Table(usize),
+    /// 第几张图片，自己占一行。
+    Picture(usize),
 }
 
 struct CodeBlock {
@@ -80,6 +85,7 @@ impl MarkdownDocument {
             blocks: Vec::with_capacity(rope.len_lines()),
             code: Vec::new(),
             tables: Vec::new(),
+            pictures: Vec::new(),
             version,
         };
         while doc.blocks.len() < rope.len_lines() {
@@ -91,6 +97,9 @@ impl MarkdownDocument {
                 let index = doc.tables.len();
                 doc.blocks.resize(table.rows.end, Block::Table(index));
                 doc.tables.push(table);
+            } else if let Some(picture) = MarkdownPicture::parse(row, &line) {
+                doc.blocks.push(Block::Picture(doc.pictures.len()));
+                doc.pictures.push(picture);
             } else {
                 doc.blocks.push(classify(&line));
             }
@@ -134,6 +143,11 @@ impl MarkdownDocument {
                 let _ = block.parsed.set(Some(parsed.swap_remove(same)));
             }
         }
+    }
+
+    /// 自己占一行的图片，从上到下。
+    pub fn pictures(&self) -> &[MarkdownPicture] {
+        &self.pictures
     }
 
     /// 解析的是哪个版本的文本。
@@ -187,6 +201,7 @@ impl MarkdownDocument {
                 line = DocLine::code(&source, &self.code[index].highlights(row, rope));
             }
             Block::Table(index) => self.tables[index].render(&mut line, row, rope),
+            Block::Picture(index) => self.pictures[index].render(&mut line, &source),
         }
         line.finish(source.len());
         line

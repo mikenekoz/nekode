@@ -29,19 +29,40 @@ pub enum PictureDrawing {
     Blocks(Vec<[Option<Rgb>; 2]>),
 }
 
+/// 宽高是 `size` 的图片等比缩放到 `space`（列数、行数）以内：缩放几倍，占几列几行。
+fn fit(size: (u32, u32), space: (u16, u16), cell: (f64, f64)) -> (f64, u16, u16) {
+    let (width, height) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let (max_cols, max_rows) = (space.0.max(1), space.1.max(1));
+    let scale = (f64::from(max_cols) * cell.0 / width)
+        .min(f64::from(max_rows) * cell.1 / height)
+        .min(MAX_ENLARGE);
+    let cols = ((width * scale / cell.0).ceil() as u16).clamp(1, max_cols);
+    let rows = ((height * scale / cell.1).ceil() as u16).clamp(1, max_rows);
+    (scale, cols, rows)
+}
+
+fn cell_size(cell_pixels: Option<(u16, u16)>) -> (f64, f64) {
+    let (width, height) = cell_pixels.unwrap_or(TYPICAL_CELL);
+    (f64::from(width), f64::from(height))
+}
+
 impl Picture {
-    /// 等比缩放到 `cols` × `rows` 个格子以内。
+    /// 宽高是 `size` 的图片放进 `space` 以内，要占几列几行。
+    pub fn cells(
+        size: (u32, u32),
+        space: (u16, u16),
+        cell_pixels: Option<(u16, u16)>,
+    ) -> (u16, u16) {
+        let (_, cols, rows) = fit(size, space, cell_size(cell_pixels));
+        (cols, rows)
+    }
+
+    /// 等比缩放到 `space`（列数、行数）以内。
     pub fn fit(source: &DynamicImage, space: (u16, u16), cell_pixels: Option<(u16, u16)>) -> Self {
         let size = source.dimensions();
-        let (cell_w, cell_h) = cell_pixels.unwrap_or(TYPICAL_CELL);
-        let (cell_w, cell_h) = (f64::from(cell_w), f64::from(cell_h));
-        let (width, height) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
-        let (max_cols, max_rows) = (space.0.max(1), space.1.max(1));
-        let scale = (f64::from(max_cols) * cell_w / width)
-            .min(f64::from(max_rows) * cell_h / height)
-            .min(MAX_ENLARGE);
-        let cols = ((width * scale / cell_w).ceil() as u16).clamp(1, max_cols);
-        let rows = ((height * scale / cell_h).ceil() as u16).clamp(1, max_rows);
+        let (cell_w, cell_h) = cell_size(cell_pixels);
+        let (scale, cols, rows) = fit(size, space, (cell_w, cell_h));
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
 
         // 画布正好铺满这些格子，图片居中，四周透明。
         let grid = (f64::from(cols) * cell_w, f64::from(rows) * cell_h);

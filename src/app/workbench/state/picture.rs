@@ -1,14 +1,19 @@
-//! 图片查看器和浮层预览里的图片：在后台解码、缩放，好了再画。
+//! 查看器、浮层预览和 Markdown 正文里的图片：在后台解码、缩放，好了再画。
 
 use super::Background;
 use crate::core::wakeup::WakeupSender;
 use crate::views::Picture;
+use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader};
+use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::runtime::Handle;
 
-/// 最近看过的留几张，来回翻时不用重新解码。
-const MAX_LOADED: usize = 6;
+/// 最近看过的留几张，来回翻时不用重新解码。要比一屏正文里能放下的多。
+const MAX_LOADED: usize = 40;
+/// 正在显示的图片隔这么久看一眼文件变了没有。
+const RECHECK: Duration = Duration::from_secs(2);
 
 const EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
@@ -31,12 +36,28 @@ struct PictureKey {
 
 type LoadedPicture = Result<Picture, String>;
 
+/// 图片文件的样子，只读文件头就知道。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PictureFile {
+    modified: Option<SystemTime>,
+    size: Result<(u32, u32), String>,
+}
+
+#[derive(Debug)]
+struct KnownFile {
+    checked_at: Instant,
+    /// `None` 表示还在读。
+    file: Option<PictureFile>,
+}
+
 pub(in crate::app::workbench) struct PictureState {
     /// 查看器正在显示的图片。
     pub(in crate::app::workbench) viewing: Option<PathBuf>,
     /// 最近用过的排在最后；`None` 表示还在加载。
     loaded: Vec<(PictureKey, Option<LoadedPicture>)>,
     background: Background<(PictureKey, LoadedPicture)>,
+    files: FxHashMap<PathBuf, KnownFile>,
+    checked: Background<(PathBuf, PictureFile)>,
 }
 
 impl PictureState {
@@ -44,7 +65,9 @@ impl PictureState {
         Self {
             viewing: None,
             loaded: Vec::new(),
-            background: Background::new(executor, wakeup),
+            background: Background::new(executor.clone(), wakeup.clone()),
+            files: FxHashMap::default(),
+            checked: Background::new(executor, wakeup),
         }
     }
 
@@ -71,6 +94,43 @@ impl PictureState {
             let next = (index as isize + step).rem_euclid(pictures.len() as isize);
             self.viewing = Some(pictures.swap_remove(next as usize));
         }
+    }
+
+    /// 图片原来的宽和高；还没读到时返回 `None`。
+    pub(in crate::app::workbench) fn size(
+        &mut self,
+        path: &Path,
+    ) -> Option<&Result<(u32, u32), String>> {
+        if !self.files.contains_key(path) {
+            self.check(path);
+        }
+        Some(&self.files[path].file.as_ref()?.size)
+    }
+
+    /// 图片正显示在屏幕上：文件要是改过，过一会儿换成新的。
+    pub(in crate::app::workbench) fn keep_fresh(&mut self, path: &Path) {
+        let known = self.files.get(path);
+        if known.is_some_and(|known| known.checked_at.elapsed() > RECHECK) {
+            self.check(path);
+        }
+    }
+
+    fn check(&mut self, path: &Path) {
+        let path = path.to_path_buf();
+        let known = self.files.remove(&path);
+        let known = KnownFile {
+            checked_at: Instant::now(),
+            file: known.and_then(|known| known.file),
+        };
+        self.files.insert(path.clone(), known);
+        self.checked.spawn(move || {
+            let modified = std::fs::metadata(&path).and_then(|meta| meta.modified());
+            let file = PictureFile {
+                modified: modified.ok(),
+                size: read_size(&path),
+            };
+            (path, file)
+        });
     }
 
     /// 缩放到 `space`（列数、行数）以内的图片；还没准备好时返回 `None`。
@@ -112,17 +172,50 @@ impl PictureState {
                 changed = true;
             }
         }
+        for (path, file) in self.checked.finished() {
+            let known = self.files.get_mut(&path);
+            let Some(known) = known.filter(|known| known.file.as_ref() != Some(&file)) else {
+                continue;
+            };
+            if known.file.replace(file).is_some() {
+                self.loaded.retain(|(key, _)| key.path != path);
+            }
+            changed = true;
+        }
         changed
     }
 }
 
+/// 打开图片，读出文件头和方向。手机拍的照片靠方向标记转正。
+fn open(path: &Path) -> image::ImageResult<(impl ImageDecoder, Orientation)> {
+    // 扩展名可能不对，以文件内容为准。
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    Ok((decoder, orientation))
+}
+
+/// 转正之后的宽和高。
+fn read_size(path: &Path) -> Result<(u32, u32), String> {
+    let (decoder, orientation) = open(path).map_err(|error| error.to_string())?;
+    let (width, height) = decoder.dimensions();
+    let is_turned = matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    Ok(if is_turned {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
 fn decode(path: &Path) -> Result<DynamicImage, String> {
     let load = || {
-        // 扩展名可能不对，以文件内容为准。
-        let reader = ImageReader::open(path)?.with_guessed_format()?;
-        let mut decoder = reader.into_decoder()?;
-        // 手机拍的照片靠这个标记转正。
-        let orientation = decoder.orientation()?;
+        let (decoder, orientation) = open(path)?;
         let mut picture = DynamicImage::from_decoder(decoder)?;
         picture.apply_orientation(orientation);
         Ok(picture)

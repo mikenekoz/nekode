@@ -13,6 +13,7 @@ mod cursor_popup;
 mod dialogs;
 mod editor;
 mod layout;
+mod markdown;
 mod minimap;
 mod outline;
 mod overlay;

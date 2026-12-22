@@ -61,3 +61,21 @@ fn only_recent_pictures_are_kept() {
     }
     assert_eq!(state.loaded.len(), MAX_LOADED);
 }
+
+#[test]
+fn sizes_are_known_without_loading_the_picture() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    DynamicImage::new_rgb8(20, 10).save(&path).unwrap();
+    let mut state = state(&runtime);
+    let mut size = |path: &Path| loop {
+        if let Some(size) = state.size(path) {
+            return size.clone();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        state.poll();
+    };
+    assert_eq!(size(&path), Ok((20, 10)));
+    assert!(size(&dir.path().join("missing.png")).is_err());
+}

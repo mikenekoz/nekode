@@ -15,7 +15,7 @@ mod picture;
 mod severity;
 
 pub use editor::{
-    compute_editor_pane_layout, cursor_position_editor, hit_test_editor_mouse,
+    compute_editor_pane_layout, cursor_position_editor, effective_viewport, hit_test_editor_mouse,
     hit_test_editor_mouse_drag, hit_test_editor_vertical_scrollbar, hit_test_search_bar,
     paint_editor_pane, vertical_scrollbar_metrics, EditorPaneLayout, EditorPaneRenderOptions,
     EditorVerticalScrollbarHitResult, MinimapInk, MinimapTile, MinimapView, ScreenLines,

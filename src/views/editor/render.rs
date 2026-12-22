@@ -105,7 +105,7 @@ pub fn cursor_position_editor(
 }
 
 /// 按这次的布局跟着光标滚动之后，显示哪一部分。
-fn effective_viewport(
+pub fn effective_viewport(
     tab: &EditorTabState,
     layout: &EditorPaneLayout,
     config: &EditorConfig,

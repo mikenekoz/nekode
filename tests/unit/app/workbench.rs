@@ -2425,3 +2425,49 @@ fn the_function_header_stays_on_top_and_jumps_on_click() {
     assert_eq!(tab.buffer.cursor(), (0, 3));
     assert_eq!(tab.viewport.line_offset, 0);
 }
+
+#[test]
+fn pictures_take_rows_below_their_line_in_markdown() {
+    let dir = tempdir().unwrap();
+    let picture = image::RgbImage::from_pixel(100, 80, image::Rgb([200, 30, 30]));
+    picture.save(dir.path().join("a.png")).unwrap();
+    let (runtime, _rx) = create_test_runtime();
+    let mut workbench = Workbench::new(dir.path(), runtime).unwrap();
+    workbench.dispatch_editor(EditorAction::OpenFile {
+        pane: 0,
+        path: dir.path().join("a.md"),
+        content: "top\n![red](a.png)\nbelow\n![gone](b.png)\nend\n".to_string(),
+    });
+    render_once(&mut workbench, 100, 30);
+    let mut rows = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while find_on_screen(&rows, "▀").is_none() || find_on_screen(&rows, "Cannot show").is_none() {
+        assert!(Instant::now() < deadline, "{rows:#?}");
+        std::thread::sleep(Duration::from_millis(5));
+        workbench.poll_background();
+        rows = screen(&mut workbench, 100, 30);
+    }
+    let row_of = |text| find_on_screen(&rows, text).expect(text).1;
+    let caption = row_of("red");
+    // 100 × 80 像素放大一倍，每格 10 × 20 像素。
+    assert_eq!(row_of("▀"), caption + 1);
+    assert_eq!(row_of("below"), caption + 9);
+    assert_eq!(row_of("Cannot show"), row_of("gone") + 1);
+    assert_eq!(row_of("end"), row_of("gone") + 2);
+
+    // 点图片等于点它那一行，点下面的文字不会错位。
+    let (x, y) = find_on_screen(&rows, "below").unwrap();
+    click(&mut workbench, (x + 2, y));
+    assert_eq!(
+        workbench.active_editor_tab().unwrap().buffer.cursor(),
+        (2, 2)
+    );
+    click(&mut workbench, (x + 2, y - 3));
+    assert_eq!(
+        workbench.active_editor_tab().unwrap().buffer.cursor(),
+        (1, 0)
+    );
+    let rows = screen(&mut workbench, 100, 30);
+    let (_, source) = find_on_screen(&rows, "![red](a.png)").expect("source at the cursor");
+    assert_eq!(source, caption, "nothing moves when the cursor gets there");
+}
