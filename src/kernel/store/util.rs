@@ -45,3 +45,12 @@ pub(super) fn open_tabs_for_path(editor: &EditorState, path: &PathBuf) -> Vec<(u
     }
     out
 }
+
+/// 值不同才写入，返回是否写了。
+pub(super) fn update<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    let changed = *slot != value;
+    if changed {
+        *slot = value;
+    }
+    changed
+}

@@ -2,7 +2,7 @@ use crate::core::{perf, Command};
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::DiskState;
 use crate::kernel::services::ports::LspCompletionTriggerContext;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::state::{InputDialogState, Notice, PendingAction};
@@ -26,6 +26,7 @@ mod util;
 use intel::completion::should_close_completion_on_editor_action;
 pub use intel::completion_rank::CompletionRanker;
 use intel::signature_help::is_in_call;
+use util::update;
 
 /// 临时提示在状态栏上停留多久。
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
@@ -303,25 +304,17 @@ impl Store {
         self.state.active_tab()?.path.clone()
     }
 
-    fn sync_explorer_selection_to_path(&mut self, path: &std::path::Path) -> bool {
-        let Some(target_id) = self.state.explorer.node_id_for_path(path) else {
+    /// 在资源管理器里选中正在编辑的文件，前提是它所在的目录已经展开。
+    fn sync_explorer_selection_to_path(&mut self, path: &Path) -> bool {
+        let explorer = &mut self.state.explorer;
+        let Some(id) = explorer.node_id_for_path(path) else {
             return false;
         };
-        if self.state.explorer.selected() == Some(target_id) {
+        if explorer.selected() == Some(id) {
             return false;
         }
-
-        let Some(row) = self
-            .state
-            .explorer
-            .rows
-            .iter()
-            .position(|row| row.id == target_id)
-        else {
-            return false;
-        };
-
-        self.state.explorer.select_row(row)
+        let row = explorer.rows.iter().position(|row| row.id == id);
+        row.is_some_and(|row| explorer.select_row(row))
     }
 
     pub fn dispatch(&mut self, action: Action) -> DispatchResult {
@@ -335,83 +328,35 @@ impl Store {
                 result.state_changed |= completion_changed;
                 result
             }
-            Action::Editor(editor_action) => {
-                let prev_active_file = self.active_editor_file_path();
-                let completion_changed = if should_close_completion_on_editor_action(&editor_action)
-                {
-                    self.state.ui.completion.close()
-                } else {
-                    false
-                };
-
-                let saved = match &editor_action {
-                    EditorAction::Saved { path, success, .. } => Some((path.clone(), *success)),
-                    _ => None,
-                };
-                let mut result = match editor_action {
-                    EditorAction::OpenFile {
-                        pane,
-                        path,
-                        content,
-                    } => self.open_file(pane, path, content),
-                    other => self.state.editor.dispatch_action(other).into(),
-                };
-
-                result.state_changed |= completion_changed;
-
-                let next_active_file = self.active_editor_file_path();
-                if next_active_file != prev_active_file {
-                    if let Some(path) = next_active_file.as_deref() {
-                        result.state_changed |= self.sync_explorer_selection_to_path(path);
-                    }
-                }
-                result.state_changed |= self.reconcile_signature_help_visibility();
-                if let Some((path, success)) = saved {
-                    let next = self.finish_save(&path, success);
-                    result.effects.extend(next.effects);
-                    result.state_changed |= next.state_changed;
-                }
-                result
-            }
-            Action::OpenPath(path) => DispatchResult {
-                effects: vec![Effect::LoadFile(path)],
-                state_changed: false,
-            },
+            Action::Editor(action) => self.dispatch_editor_action(action),
+            Action::OpenPath(path) => Effect::LoadFile(path).into(),
             Action::EditorConfigUpdated { config } => {
-                if self.state.editor.config == config {
-                    DispatchResult::changed(false)
-                } else {
-                    self.state.editor.config = config;
-                    DispatchResult::changed(true)
-                }
+                DispatchResult::changed(update(&mut self.state.editor.config, config))
             }
-            action @ Action::InputDialogAppend(_)
-            | action @ Action::InputDialogBackspace
-            | action @ Action::InputDialogCursorLeft
-            | action @ Action::InputDialogCursorRight
-            | action @ Action::InputDialogAccept
-            | action @ Action::InputDialogCancel => self.reduce_input_dialog_action(action),
+            action @ (Action::InputDialogAppend(_)
+            | Action::InputDialogBackspace
+            | Action::InputDialogCursorLeft
+            | Action::InputDialogCursorRight
+            | Action::InputDialogAccept
+            | Action::InputDialogCancel) => self.reduce_input_dialog_action(action),
             Action::SidebarSetWidth { width } => {
-                let width = width.max(1);
-                let prev = self.state.ui.sidebar_width;
-                let next = Some(width);
-                self.state.ui.sidebar_width = next;
-                DispatchResult::changed(prev != next)
+                let width = Some(width.max(1));
+                DispatchResult::changed(update(&mut self.state.ui.sidebar_width, width))
             }
-            action @ Action::ContextMenuOpen { .. }
-            | action @ Action::ContextMenuClose
-            | action @ Action::ContextMenuMoveSelection { .. }
-            | action @ Action::ContextMenuSetSelected { .. }
-            | action @ Action::ContextMenuConfirm => self.reduce_context_menu_action(action),
-            action @ Action::ExplorerSetViewHeight { .. }
-            | action @ Action::ExplorerScroll { .. }
-            | action @ Action::ExplorerClickRow { .. }
-            | action @ Action::ExplorerMovePath { .. }
-            | action @ Action::DirLoaded { .. }
-            | action @ Action::DirLoadError { .. }
-            | action @ Action::ExplorerPathCreated { .. }
-            | action @ Action::ExplorerPathDeleted { .. }
-            | action @ Action::ExplorerPathRenamed { .. } => self.reduce_explorer_action(action),
+            action @ (Action::ContextMenuOpen { .. }
+            | Action::ContextMenuClose
+            | Action::ContextMenuMoveSelection { .. }
+            | Action::ContextMenuSetSelected { .. }
+            | Action::ContextMenuConfirm) => self.reduce_context_menu_action(action),
+            action @ (Action::ExplorerSetViewHeight { .. }
+            | Action::ExplorerScroll { .. }
+            | Action::ExplorerClickRow { .. }
+            | Action::ExplorerMovePath { .. }
+            | Action::DirLoaded { .. }
+            | Action::DirLoadError { .. }
+            | Action::ExplorerPathCreated { .. }
+            | Action::ExplorerPathDeleted { .. }
+            | Action::ExplorerPathRenamed { .. }) => self.reduce_explorer_action(action),
             Action::OverlayInput(text) => self.edit_overlay_query(|query| query.push_str(&text)),
             Action::FilesListed(files) => {
                 self.state.file_finder.set_files(files);
@@ -428,25 +373,25 @@ impl Store {
             Action::ListSetViewHeight { kind, height } => {
                 DispatchResult::changed(self.state.overlay_list_mut(kind).set_view_height(height))
             }
-            action @ Action::LspDiagnostics { .. }
-            | action @ Action::HoverProblemsAt { .. }
-            | action @ Action::LspHoverClear
-            | action @ Action::LspHover { .. }
-            | action @ Action::LspDefinition { .. }
-            | action @ Action::LspReferences { .. }
-            | action @ Action::LspCodeActions { .. }
-            | action @ Action::LspSymbols { .. }
-            | action @ Action::LspServerCapabilities { .. }
-            | action @ Action::LspInlayHints { .. }
-            | action @ Action::LspFoldingRanges { .. }
-            | action @ Action::LspCompletion { .. }
-            | action @ Action::LspCompletionResolved { .. }
-            | action @ Action::LspSignatureHelp { .. }
-            | action @ Action::LspAnswerOutdated { .. }
-            | action @ Action::LspApplyWorkspaceEdit { .. } => self.reduce_lsp_action(action),
-            Action::SetOutlineVisible(visible) => DispatchResult::changed(
-                std::mem::replace(&mut self.state.ui.outline_visible, visible) != visible,
-            ),
+            action @ (Action::LspDiagnostics { .. }
+            | Action::HoverProblemsAt { .. }
+            | Action::LspHoverClear
+            | Action::LspHover { .. }
+            | Action::LspDefinition { .. }
+            | Action::LspReferences { .. }
+            | Action::LspCodeActions { .. }
+            | Action::LspSymbols { .. }
+            | Action::LspServerCapabilities { .. }
+            | Action::LspInlayHints { .. }
+            | Action::LspFoldingRanges { .. }
+            | Action::LspCompletion { .. }
+            | Action::LspCompletionResolved { .. }
+            | Action::LspSignatureHelp { .. }
+            | Action::LspAnswerOutdated { .. }
+            | Action::LspApplyWorkspaceEdit { .. }) => self.reduce_lsp_action(action),
+            Action::SetOutlineVisible(visible) => {
+                DispatchResult::changed(update(&mut self.state.ui.outline_visible, visible))
+            }
             Action::LspServerPhase {
                 server,
                 root,
@@ -468,9 +413,9 @@ impl Store {
                     .server_status_mut(server, root)
                     .update_task(token, update),
             ),
-            action @ Action::CompletionClose
-            | action @ Action::CompletionMoveSelection { .. }
-            | action @ Action::CompletionConfirm => self.reduce_completion_action(action),
+            action @ (Action::CompletionClose
+            | Action::CompletionMoveSelection { .. }
+            | Action::CompletionConfirm) => self.reduce_completion_action(action),
             Action::ExplorerDirChanged { path } => {
                 let (state_changed, effects) = self.state.explorer.request_dir_reload(path);
                 DispatchResult {
@@ -503,6 +448,38 @@ impl Store {
             Action::ConfirmDialogCancel => self.answer_confirm_dialog(None),
             Action::ShowNotice(text) => self.show_notice(text),
         }
+    }
+
+    fn dispatch_editor_action(&mut self, action: EditorAction) -> DispatchResult {
+        let active_before = self.active_editor_file_path();
+        let completion_closed =
+            should_close_completion_on_editor_action(&action) && self.state.ui.completion.close();
+        let saved = match &action {
+            EditorAction::Saved { path, success, .. } => Some((path.clone(), *success)),
+            _ => None,
+        };
+
+        let mut result = match action {
+            EditorAction::OpenFile {
+                pane,
+                path,
+                content,
+            } => self.open_file(pane, path, content),
+            other => self.state.editor.dispatch_action(other).into(),
+        };
+        result.state_changed |= completion_closed;
+
+        let active = self.active_editor_file_path();
+        if let Some(path) = active.as_ref().filter(|_| active != active_before) {
+            result.state_changed |= self.sync_explorer_selection_to_path(path);
+        }
+        result.state_changed |= self.reconcile_signature_help_visibility();
+        if let Some((path, success)) = saved {
+            let next = self.finish_save(&path, success);
+            result.effects.extend(next.effects);
+            result.state_changed |= next.state_changed;
+        }
+        result
     }
 
     /// 从最上层开始，一次 Esc 只收起一样东西；都没有就什么也不做。

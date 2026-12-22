@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::util::{open_tabs_for_path, resolve_renamed_path};
+use super::super::util::{open_tabs_for_path, resolve_renamed_path, update};
 use super::super::DispatchResult;
 use super::completion::{chosen_item, filter_completion_items, sort_completion_items};
 use super::hover::hover_text;
@@ -115,15 +115,6 @@ fn end_line_exclusive_from_range(range: &LspRange) -> usize {
     } else {
         end_line.saturating_add(1)
     }
-}
-
-/// 值不同才写入，返回是否写了。
-fn update<T: PartialEq>(slot: &mut T, value: T) -> bool {
-    let changed = *slot != value;
-    if changed {
-        *slot = value;
-    }
-    changed
 }
 
 impl super::super::Store {
