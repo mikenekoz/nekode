@@ -165,10 +165,11 @@ struct LineInk {
 fn sample_lines(source: &TileSource, lines: Range<usize>) -> Vec<LineInk> {
     let end = lines.end.min(source.rope.len_lines());
     let start = lines.start.min(end);
-    let highlights = source
-        .syntax
-        .as_ref()
-        .map(|(language, trees)| highlight_lines(*language, trees, &source.rope, start..end));
+    // 只画每行开头的 TEXT_COLS 列，一列最多四个字节。
+    let part = |_| 0..TEXT_COLS * 4;
+    let highlights = source.syntax.as_ref();
+    let highlights = highlights
+        .map(|(language, trees)| highlight_lines(*language, trees, &source.rope, start..end, part));
     let spans: Vec<Vec<HighlightSpan>> = highlights.unwrap_or_default();
 
     let sample = |line: usize| LineInk {

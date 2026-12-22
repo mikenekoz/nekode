@@ -20,26 +20,49 @@ pub(super) struct AbsHighlightSpan {
     pub(super) depth: usize,
 }
 
-/// 第 `lines` 行各自的高亮，超出文件末尾的部分忽略。只看这些行涉及的节点，和文件多大无关。
+/// 超过这么多字节的行，每次只算看得见的那一段。
+const LONG_LINE: usize = 4096;
+
+/// 第 `lines` 行各自的高亮，超出文件末尾的部分忽略。很长的行只算 `part(行号)` 给出的那一段
+/// （行内的字节范围）。只看涉及的节点，和文件多大、一行多长都无关。
 pub fn highlight_lines(
     language: LanguageId,
     trees: &SyntaxTrees,
     rope: &Rope,
     lines: Range<usize>,
+    part: impl Fn(usize) -> Range<usize>,
 ) -> Vec<Vec<HighlightSpan>> {
     let _scope = perf::scope("syntax.highlight");
-    let end = lines.end.min(rope.len_lines());
-    let start = lines.start.min(end);
-    let bytes = rope.line_to_byte(start)..rope.line_to_byte(end);
-    let spans = collect_highlights(language, trees, rope, bytes);
-    project_abs_spans_to_lines(rope, start, end, &spans)
+    let is_long = |line: usize| rope.line(line).len_bytes() > LONG_LINE;
+    let lines: Vec<usize> = (lines.start..lines.end.min(rope.len_lines())).collect();
+    let mut highlights = Vec::with_capacity(lines.len());
+    // 连着的普通行一起算，长行单独算。
+    for run in lines.chunk_by(|line, next| !is_long(*line) && !is_long(*next)) {
+        let lines = run[0]..run[0] + run.len();
+        let start = rope.line_to_byte(lines.start);
+        let end = rope.line_to_byte(lines.end);
+        let bytes = match is_long(lines.start) {
+            true => {
+                let part = part(lines.start);
+                let at = |byte: usize| rope.char_to_byte(rope.byte_to_char(end.min(start + byte)));
+                at(part.start)..at(part.end.min(end))
+            }
+            false => start..end,
+        };
+        let spans = collect_highlights(language, trees, rope, bytes);
+        highlights.extend(spans_by_line(rope, lines, &spans));
+    }
+    highlights
 }
 
 /// 单独一段代码的逐行高亮，例如悬停说明里的代码块。
 pub fn highlight_snippet(language: LanguageId, text: &str) -> Vec<Vec<HighlightSpan>> {
     let rope = Rope::from_str(text);
     match SyntaxTrees::parse(language, &rope, None) {
-        Some(trees) => highlight_lines(language, &trees, &rope, 0..rope.len_lines()),
+        Some(trees) => {
+            let lines = 0..rope.len_lines();
+            highlight_lines(language, &trees, &rope, lines, |_| 0..usize::MAX)
+        }
         None => vec![Vec::new(); rope.len_lines()],
     }
 }
@@ -131,80 +154,31 @@ pub(super) fn visit_nodes<'a>(
     }
 }
 
-fn merge_adjacent_highlight_spans(spans: &mut Vec<HighlightSpan>) {
-    if spans.len() <= 1 {
-        return;
-    }
-
-    let mut out: Vec<HighlightSpan> = Vec::with_capacity(spans.len());
-    for span in spans.drain(..) {
-        if let Some(prev) = out.last_mut() {
-            if prev.kind == span.kind && span.start <= prev.end {
-                prev.end = prev.end.max(span.end);
-                continue;
-            }
-        }
-        out.push(span);
-    }
-    *spans = out;
-}
-
-fn project_abs_spans_to_lines(
+/// 把 `spans`（都在 `lines` 这些行里）按行分开，偏移改成从行首算起。
+fn spans_by_line(
     rope: &Rope,
-    start_line: usize,
-    end_line_exclusive: usize,
+    lines: Range<usize>,
     spans: &[AbsHighlightSpan],
 ) -> Vec<Vec<HighlightSpan>> {
-    if start_line >= end_line_exclusive {
-        return Vec::new();
-    }
-
-    let total_lines = rope.len_lines().max(1);
-    let start_line = start_line.min(total_lines);
-    let end_line_exclusive = end_line_exclusive.min(total_lines);
-    if start_line >= end_line_exclusive {
-        return Vec::new();
-    }
-
-    let range_start = rope.line_to_byte(start_line);
-    let range_end = rope.line_to_byte(end_line_exclusive);
-    let mut per_line = vec![Vec::new(); end_line_exclusive - start_line];
-
+    let mut by_line: Vec<Vec<HighlightSpan>> = vec![Vec::new(); lines.len()];
     for span in spans {
-        let span_start = span.start.max(range_start).min(range_end);
-        let span_end = span.end.max(range_start).min(range_end);
-        if span_start >= span_end {
-            continue;
-        }
-
-        let first_line = rope.byte_to_line(span_start);
-        let last_line = rope.byte_to_line(span_end.saturating_sub(1));
-        let line_lo = first_line.max(start_line);
-        let line_hi = last_line.min(end_line_exclusive.saturating_sub(1));
-
-        for line in line_lo..=line_hi {
+        for line in rope.byte_to_line(span.start)..=rope.byte_to_line(span.end - 1) {
             let line_start = rope.line_to_byte(line);
-            let line_end = rope.line_to_byte((line + 1).min(total_lines));
-
-            let s = span_start.max(line_start);
-            let e = span_end.min(line_end);
-            if s >= e {
-                continue;
+            let line_end = rope.line_to_byte(line + 1);
+            let start = span.start.max(line_start) - line_start;
+            let end = span.end.min(line_end) - line_start;
+            let spans = &mut by_line[line - lines.start];
+            match spans.last_mut() {
+                Some(last) if last.kind == span.kind && start <= last.end => last.end = end,
+                _ => spans.push(HighlightSpan {
+                    start,
+                    end,
+                    kind: span.kind,
+                }),
             }
-
-            per_line[line - start_line].push(HighlightSpan {
-                start: s - line_start,
-                end: e - line_start,
-                kind: span.kind,
-            });
         }
     }
-
-    for line_spans in &mut per_line {
-        merge_adjacent_highlight_spans(line_spans);
-    }
-
-    per_line
+    by_line
 }
 
 pub(super) fn normalize_overlapping_highlight_spans(

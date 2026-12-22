@@ -1,4 +1,4 @@
-use crate::core::text_window;
+use crate::core::text_window::{self, cells, column_of};
 use crate::kernel::editor::{highlight_snippet, HighlightKind, LanguageId};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
@@ -7,7 +7,6 @@ use crate::ui::core::theme::Theme;
 use crate::views::markdown::{self, MarkdownDocument, MdBlockKind, MdRenderedLine, MdSpanKind};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub const MAX_RENDER_LINES: usize = 2000;
@@ -30,6 +29,8 @@ pub enum DocSpanKind {
     Syntax(HighlightKind),
     Markdown(MdSpanKind),
     Selection,
+    /// 查找到的内容，`true` 是当前这一处。
+    Match(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +82,7 @@ pub fn natural_width_with_tab_size(markdown: &str, tab_size: u8) -> usize {
     markdown
         .lines()
         .filter(|line| !line.trim_start().starts_with("```"))
-        .map(|line| line_width_with_tabs(line.trim_end(), tab_size))
+        .map(|line| column_of(line.trim_end(), usize::MAX, tab_size) as usize)
         .max()
         .unwrap_or(0)
 }
@@ -154,79 +155,23 @@ pub fn paint_doc_line(painter: &mut Painter, pos: Pos, width: u16, params: DocPa
         return;
     }
 
-    let spans = line.spans.as_slice();
     let mut span_idx = 0usize;
-    let mut x = pos.x;
-    let mut byte_offset = 0usize;
-    let mut display_col = 0u32;
-    let tab_size = tab_size.max(1) as u32;
-
-    for g in line.text.graphemes(true) {
-        let g_start = byte_offset;
-        byte_offset = byte_offset.saturating_add(g.len());
-
-        let is_tab = g == "\t";
-        let g_width = if is_tab {
-            let rem = display_col % tab_size;
-            if rem == 0 {
-                tab_size
-            } else {
-                tab_size - rem
-            }
-        } else {
-            g.width() as u32
-        };
-        if g_width == 0 {
-            continue;
-        }
-
-        if display_col + g_width <= horiz_offset {
-            display_col = display_col.saturating_add(g_width);
-            continue;
-        }
-
-        if x >= right {
+    for cell in cells(&line.text, horiz_offset, tab_size) {
+        let x = u32::from(pos.x) + cell.column.saturating_sub(horiz_offset);
+        if x >= u32::from(right) {
             break;
         }
-
-        let style = style_for_doc_spans_at(spans, &mut span_idx, g_start, theme, base_style);
-
-        let w = g_width.min(u16::MAX as u32) as u16;
-        let visible_w = w.min(right.saturating_sub(x));
-        if visible_w == 0 {
-            break;
+        let style =
+            style_for_doc_spans_at(&line.spans, &mut span_idx, cell.byte, theme, base_style);
+        let x = x as u16;
+        // 露出来的部分；放不下的宽字符留空。
+        let width = (cell.end() - horiz_offset.max(cell.column)).min(u32::from(right - x)) as u16;
+        if cell.text == "\t" {
+            painter.fill_rect(Rect::new(x, pos.y, width, 1), style);
+        } else if u32::from(width) == cell.width && width > 0 {
+            painter.text_clipped(Pos::new(x, pos.y), cell.text, style, clip);
         }
-
-        if is_tab {
-            painter.fill_rect(Rect::new(x, pos.y, visible_w, 1), style);
-            x = x.saturating_add(visible_w);
-            display_col = display_col.saturating_add(g_width);
-            continue;
-        }
-
-        if x.saturating_add(w) > right {
-            break;
-        }
-
-        painter.text_clipped(Pos::new(x, pos.y), g, style, clip);
-        x = x.saturating_add(w);
-        display_col = display_col.saturating_add(g_width);
     }
-}
-
-pub fn line_width_with_tabs(line: &str, tab_size: u8) -> usize {
-    let tab_size = tab_size.max(1) as usize;
-    let mut col = 0usize;
-    let mut first = true;
-    for seg in line.split('\t') {
-        if !first {
-            let rem = col % tab_size;
-            col = col.saturating_add(if rem == 0 { tab_size } else { tab_size - rem });
-        }
-        first = false;
-        col = col.saturating_add(UnicodeWidthStr::width(seg));
-    }
-    col
 }
 
 fn style_for_doc_spans_at(
@@ -255,6 +200,14 @@ fn style_for_doc_spans_at(
                     style = Style::default()
                         .bg(theme.palette_selected_bg)
                         .fg(theme.palette_selected_fg);
+                }
+                DocSpanKind::Match(is_current) => {
+                    if !selected {
+                        style = style.bg(match is_current {
+                            true => theme.search_current_match_bg,
+                            false => theme.search_match_bg,
+                        });
+                    }
                 }
                 DocSpanKind::Syntax(kind) => {
                     if !selected {

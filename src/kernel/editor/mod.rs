@@ -34,4 +34,4 @@ pub use syntax::{
     highlight_lines, highlight_snippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax,
     SyntaxTrees,
 };
-pub use viewport::cursor_display_x_abs;
+pub use viewport::{clamp_and_follow, cursor_column};

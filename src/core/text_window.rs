@@ -3,6 +3,7 @@
 //! All indices are byte offsets into UTF-8 strings. The window boundaries always
 //! land on valid UTF-8 character boundaries.
 
+use crate::core::grapheme::graphemes;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn clamp_to_char_boundary(text: &str, idx: usize) -> usize {
@@ -125,6 +126,67 @@ pub fn keep_tail(text: &str, width: usize) -> String {
         }
     }
     format!("…{}", &text[cut..])
+}
+
+/// 一行里的一个字素，以及它在屏幕上占的格子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cell<'a> {
+    pub text: &'a str,
+    /// 第几个字素。
+    pub index: usize,
+    /// 在这一行里的字节偏移。
+    pub byte: usize,
+    /// 从行首数起的第几格。
+    pub column: u32,
+    pub width: u32,
+}
+
+impl Cell<'_> {
+    /// 后面一个字素的列。
+    pub fn end(&self) -> u32 {
+        self.column + self.width
+    }
+}
+
+/// 把一行拆成格子，从第一个露出第 `from` 列右边的字素开始。Tab 对齐到 `tab_size` 的倍数。
+pub fn cells(line: &str, from: u32, tab_size: u8) -> impl Iterator<Item = Cell<'_>> {
+    cells_near(line, from as usize, tab_size).skip_while(move |cell| cell.end() <= from)
+}
+
+/// 前 `index` 个字素一共占多少格。
+pub fn column_of(line: &str, index: usize, tab_size: u8) -> u32 {
+    let before = cells_near(line, index, tab_size).take_while(|cell| cell.index < index);
+    before.last().map_or(0, |cell| cell.end())
+}
+
+/// 从第 `skip` 个字素之前的某处开始。普通的 ASCII 一个字节就是一格，可以直接跳过去，
+/// 很长的行也不用从头数；前面有别的字符就只能从头数。
+fn cells_near(line: &str, skip: usize, tab_size: u8) -> impl Iterator<Item = Cell<'_>> {
+    // 前一个字符后面可能跟着组合字符，要从它开始才拆得对。
+    let skip = skip.min(line.len()).saturating_sub(1);
+    let is_plain = line.as_bytes()[..skip]
+        .iter()
+        .all(|byte| matches!(byte, b' '..=b'~'));
+    let start = if is_plain { skip } else { 0 };
+    let tab_size = u32::from(tab_size.max(1));
+    let (mut index, mut byte, mut column) = (start, start, start as u32);
+    graphemes(&line[start..]).map(move |text| {
+        let width = match text {
+            "\t" => tab_size - column % tab_size,
+            _ => text.width() as u32,
+        };
+        let cell = Cell {
+            text,
+            index,
+            byte,
+            column,
+            width,
+        };
+        index += 1;
+        byte += text.len();
+        column += width;
+        cell
+    })
 }
 
 #[cfg(test)]

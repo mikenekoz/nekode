@@ -10,7 +10,8 @@ fn highlight_lines(
     end_line_exclusive: usize,
 ) -> Vec<Vec<HighlightSpan>> {
     let lines = start_line..end_line_exclusive;
-    super::highlight_lines(doc.language(), doc.trees(), rope, lines)
+    let whole = |_| 0..usize::MAX;
+    super::highlight_lines(doc.language(), doc.trees(), rope, lines, whole)
 }
 
 fn insert(doc: &mut SyntaxDocument, rope: &mut Rope, start: usize, text: &str) {

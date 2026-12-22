@@ -1,7 +1,7 @@
 use super::super::state::is_picture;
 use super::super::Workbench;
 use super::highlight_matches;
-use crate::core::text_window::keep_tail;
+use crate::core::text_window::{column_of, keep_tail};
 use crate::kernel::{ListPanel, OverlayKind, SearchResultItem};
 use crate::ui::core::geom::{Pos, Rect as UiRect};
 use crate::ui::core::painter::{BorderKind, Painter};
@@ -689,8 +689,8 @@ fn paint_match(
     let (Some(before), Some(through)) = (text.get(..start), text.get(..end)) else {
         return;
     };
-    let x0 = doc::line_width_with_tabs(before, tab_size) as u16;
-    let x1 = doc::line_width_with_tabs(through, tab_size) as u16;
+    let x0 = column_of(before, usize::MAX, tab_size) as u16;
+    let x1 = column_of(through, usize::MAX, tab_size) as u16;
     let rect = UiRect::new(
         area.x.saturating_add(x0),
         area.y,

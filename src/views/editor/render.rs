@@ -1,21 +1,20 @@
-use crate::core::text_window;
+use crate::core::grapheme::graphemes;
+use crate::core::text_window::{self, cells, column_of, Cell};
 use crate::kernel::editor::{
-    cursor_display_x_abs, EditorPaneState, EditorTabState, HighlightKind, HighlightSpan,
+    clamp_and_follow, cursor_column, EditorPaneState, EditorTabState, HighlightSpan,
     SearchBarField, SearchBarMode, SearchBarState,
 };
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::cursor::selected_columns;
-use crate::models::slice_to_cow;
 use crate::models::Match;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
-use crate::ui::core::style::{Color, Mod, Style};
+use crate::ui::core::style::{Mod, Style};
 use crate::ui::core::theme::Theme;
-use crate::views::doc::{self, DocLine, DocSpan, DocSpanKind};
+use crate::views::doc::{self, DocSpan, DocSpanKind};
 use crate::views::markdown::{self, MarkdownDocument};
 use crate::views::severity_color;
-use memchr::memchr;
-use unicode_segmentation::UnicodeSegmentation;
+use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
@@ -86,7 +85,7 @@ pub fn cursor_position_editor(
     let visible_lines = tab.visible_lines_in_viewport(line_offset, height);
     let screen_row = visible_lines.iter().position(|&line| line == row)?;
 
-    let cursor_x_abs = cursor_display_x_abs(&tab.buffer, config.tab_size);
+    let cursor_x_abs = cursor_column(&tab.buffer, config.tab_size);
     let cursor_x_rel = cursor_x_abs.saturating_sub(horiz_offset);
 
     let x = layout
@@ -101,35 +100,19 @@ pub fn cursor_position_editor(
     Some((x, y))
 }
 
+/// 按这次的布局跟着光标滚动之后，从哪一行、哪一列开始显示。
 fn effective_viewport(
     tab: &EditorTabState,
     layout: &EditorPaneLayout,
     config: &EditorConfig,
 ) -> (usize, u32) {
-    let mut line_offset = tab.viewport.line_offset;
-    let mut horiz_offset = tab.viewport.horiz_offset;
-
-    if !tab.viewport.follow_cursor || layout.editor_area.h == 0 || layout.content_area.w == 0 {
-        return (line_offset, horiz_offset);
+    let mut viewport = tab.viewport;
+    if layout.editor_area.h > 0 && layout.content_area.w > 0 {
+        viewport.height = layout.editor_area.h as usize;
+        viewport.width = layout.content_area.w as usize;
+        clamp_and_follow(&mut viewport, &tab.buffer, config.tab_size);
     }
-
-    let (row, _) = tab.buffer.cursor();
-    let height = (layout.editor_area.h as usize).max(1);
-    if row < line_offset {
-        line_offset = row;
-    } else if row >= line_offset + height {
-        line_offset = row.saturating_sub(height.saturating_sub(1));
-    }
-
-    let cursor_x = cursor_display_x_abs(&tab.buffer, config.tab_size);
-    let width = layout.content_area.w.max(1) as u32;
-    if cursor_x < horiz_offset {
-        horiz_offset = cursor_x;
-    } else if cursor_x >= horiz_offset + width {
-        horiz_offset = cursor_x.saturating_sub(width.saturating_sub(1));
-    }
-
-    (line_offset, horiz_offset)
+    (viewport.line_offset, viewport.horiz_offset)
 }
 
 fn paint_search_bar(painter: &mut Painter, area: Rect, state: &SearchBarState, theme: &Theme) {
@@ -325,7 +308,8 @@ fn paint_editor_body(
         return;
     }
 
-    let highlight_lines = highlight_visible_lines(tab, &visible_lines);
+    let columns = horiz_offset..horiz_offset + u32::from(layout.content_area.w);
+    let highlight_lines = highlight_visible_lines(tab, &visible_lines, columns, config.tab_size);
 
     paint_content(
         painter,
@@ -335,14 +319,16 @@ fn paint_editor_body(
             visible_lines: &visible_lines,
             diagnostics: &diagnostics,
             horiz_offset,
-            highlight_lines: highlight_lines.as_deref(),
+            highlight_lines: highlight_lines.unwrap_or_default(),
             tab_size: config.tab_size,
             theme,
             show_indent_guides: config.show_indent_guides,
             search_matches: &pane.search_bar.matches,
             current_match_index: pane.search_bar.current_match_index,
-            markdown,
+            markdown: markdown.filter(|_| tab.is_markdown()),
             transient_row_highlight: options.transient_row_highlight,
+            brackets: tab.matching_bracket(),
+            tabstop: tab.active_tabstop(),
         },
     );
 
@@ -351,14 +337,24 @@ fn paint_editor_body(
     }
 }
 
-/// 每个可见行的高亮。折叠会让可见行不连续，连着的一起算。
+/// 每个可见行的高亮，很长的行只算露出来的那几列。折叠会让可见行不连续，连着的一起算。
 fn highlight_visible_lines(
     tab: &EditorTabState,
     visible_lines: &[usize],
+    columns: Range<u32>,
+    tab_size: u8,
 ) -> Option<Vec<Vec<HighlightSpan>>> {
+    let part = |row| {
+        let line = tab.buffer.line(row);
+        let byte_at = |column| {
+            let cell = cells(&line, column, tab_size).next();
+            cell.map_or(line.len(), |cell| cell.byte)
+        };
+        byte_at(columns.start)..byte_at(columns.end)
+    };
     let mut highlights = Vec::with_capacity(visible_lines.len());
     for run in visible_lines.chunk_by(|line, next| line + 1 == *next) {
-        highlights.extend(tab.highlight_lines(run[0]..run[0] + run.len())?);
+        highlights.extend(tab.highlight_lines(run[0]..run[0] + run.len(), part)?);
     }
     Some(highlights)
 }
@@ -445,40 +441,13 @@ fn paint_gutter(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct TextSegment {
-    start: usize,
-    end: usize,
-    x: u16,
-    style: Style,
-}
-
-fn flush_text_segment(
-    painter: &mut Painter,
-    line: &str,
-    y: u16,
-    clip: Rect,
-    seg: &mut Option<TextSegment>,
-) {
-    let Some(seg) = seg.take() else {
-        return;
-    };
-
-    let end = seg.end.min(line.len());
-    let start = seg.start.min(end);
-    if start >= end {
-        return;
-    }
-
-    painter.text_clipped(Pos::new(seg.x, y), &line[start..end], seg.style, clip);
-}
-
 struct ContentPaintCtx<'a> {
     area: Rect,
     visible_lines: &'a [usize],
     diagnostics: &'a LineDiagnostics<'a>,
     horiz_offset: u32,
-    highlight_lines: Option<&'a [Vec<HighlightSpan>]>,
+    /// 和 `visible_lines` 一一对应；没有语法时是空的。
+    highlight_lines: Vec<Vec<HighlightSpan>>,
     tab_size: u8,
     theme: &'a Theme,
     show_indent_guides: bool,
@@ -486,519 +455,292 @@ struct ContentPaintCtx<'a> {
     current_match_index: Option<usize>,
     markdown: Option<&'a MarkdownDocument>,
     transient_row_highlight: Option<TransientRowHighlight>,
+    /// 光标贴着的括号和与它配对的那个。
+    brackets: Option<[(usize, usize); 2]>,
+    /// 正在填写的片段占位符。
+    tabstop: Option<Range<(usize, usize)>>,
+}
+
+/// 屏幕上的一行，以及叠在文字上的各种标记。
+struct ContentRow<'a> {
+    row: usize,
+    area: Rect,
+    line: &'a str,
+    base: Style,
+    /// 选中的列。
+    selected: Vec<(usize, usize)>,
+    /// 查找到的内容在行内的字节范围，以及是不是当前这一处。
+    matches: Vec<(Range<usize>, bool)>,
+}
+
+impl ContentRow<'_> {
+    fn is_selected(&self, index: usize) -> bool {
+        let mut selected = self.selected.iter();
+        selected.any(|(start, end)| (*start..*end).contains(&index))
+    }
 }
 
 fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintCtx<'_>) {
-    let ContentPaintCtx {
-        area,
-        visible_lines,
-        diagnostics,
-        horiz_offset,
-        highlight_lines,
-        tab_size,
-        theme,
-        show_indent_guides,
-        search_matches,
-        current_match_index,
-        markdown,
-        transient_row_highlight,
-    } = ctx;
-    if area.is_empty() {
-        return;
-    }
+    let theme = ctx.theme;
+    let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
+    painter.fill_rect(ctx.area, base);
 
-    let base_style = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
-    painter.fill_rect(area, base_style);
-
-    let selection_style = Style::default()
-        .bg(theme.palette_selected_bg)
-        .fg(theme.palette_selected_fg);
-
-    let snippet_style = Style::default().bg(theme.palette_selected_bg);
-    let tabstop = tab.active_tabstop();
-    // 空的占位符也标出一格。
-    let in_tabstop = |pos| {
-        let tabstop = tabstop.as_ref();
-        tabstop.is_some_and(|stop| stop.start == pos || stop.contains(&pos))
-    };
-
-    // Indent guides should be subtle like VSCode/Helix (no "full bar" feeling).
-    let indent_guide_style = Style::default().fg(theme.indent_guide_fg).add_mod(Mod::DIM);
-
-    let tab_size_u8 = tab_size.max(1);
-    let tab_size = tab_size_u8 as u32;
-
-    let is_markdown = tab.is_markdown();
-    let cursor_row = tab.buffer.cursor().0;
-    // 光标贴着的括号与其配对括号——渲染成亮橙加粗，盖掉原本的语法色。
-    let bracket_match = tab.matching_bracket();
-    let mut match_cursor = visible_lines
-        .first()
-        .map(|first_line| search_matches.partition_point(|m| m.line < *first_line))
-        .unwrap_or(0);
-
-    let bottom = area.bottom();
-    for y in area.y..bottom {
-        let screen_row = (y - area.y) as usize;
-        let Some(&row) = visible_lines.get(screen_row) else {
-            continue;
-        };
-
-        while match_cursor < search_matches.len() && search_matches[match_cursor].line < row {
-            match_cursor += 1;
-        }
-        let line_match_start = match_cursor;
-        while match_cursor < search_matches.len() && search_matches[match_cursor].line == row {
-            match_cursor += 1;
-        }
-        let line_matches = &search_matches[line_match_start..match_cursor];
+    let rows = (ctx.area.y..ctx.area.bottom()).zip(ctx.visible_lines);
+    for (screen_row, (y, &row)) in rows.enumerate() {
+        let line = tab.buffer.line(row);
+        let first_match = ctx.search_matches.partition_point(|m| m.line < row);
+        let matches = ctx.search_matches[first_match..].iter().enumerate();
+        let matches = matches.take_while(|(_, found)| found.line == row);
         // 拖拽落点的临时行高亮（不做常驻当前行高亮）。
-        let row_bg = transient_row_bg(theme, transient_row_highlight, row);
-        let row_base_style = row_bg.map_or(base_style, |bg| base_style.bg(bg));
-
-        // For markdown non-cursor lines, use WYSIWYG rendering
-        if is_markdown && row != cursor_row {
-            if let Some(md) = markdown {
-                let rendered = md.render_line(row, tab.buffer.rope(), area.w as usize);
-                let mut doc_line = doc::from_markdown_rendered(rendered);
-                append_markdown_selection_spans(&mut doc_line, tab, row);
-                let row_clip = Rect::new(area.x, y, area.w, 1);
-                doc::paint_doc_line(
-                    painter,
-                    Pos::new(area.x, y),
-                    area.w,
-                    doc::DocPaintLineParams {
-                        line: &doc_line,
-                        theme,
-                        base_style: row_base_style,
-                        clip: row_clip,
-                        horiz_offset,
-                        tab_size: tab_size_u8,
-                    },
-                );
-                continue;
-            }
-        }
-
-        let selection_ranges = selected_columns(tab.selections(), row);
-        let has_selection = !selection_ranges.is_empty();
-        let mut selection_cursor: usize = 0;
-
-        // For markdown cursor lines, use markdown source highlighting if no tree-sitter
-        let highlight_spans = if is_markdown {
-            None // We'll use md_source_spans below
-        } else {
-            highlight_lines.and_then(|lines| lines.get(screen_row).map(Vec::as_slice))
+        let is_target = ctx.transient_row_highlight.is_some_and(|h| h.row == row);
+        let content = ContentRow {
+            row,
+            area: Rect::new(ctx.area.x, y, ctx.area.w, 1),
+            line: &line,
+            base: match is_target {
+                true => base.bg(theme.search_current_match_bg),
+                false => base,
+            },
+            selected: selected_columns(tab.selections(), row),
+            matches: matches
+                .map(|(index, found)| {
+                    let bytes = found.col..found.col + (found.end - found.start);
+                    (bytes, ctx.current_match_index == Some(first_match + index))
+                })
+                .collect(),
         };
 
-        let md_source_spans: Vec<HighlightSpan>;
-        let highlight_spans = if is_markdown && highlight_spans.is_none() {
-            if let Some(md) = markdown {
-                md_source_spans = md.highlight_source_line(row, tab.buffer.rope());
-                if md_source_spans.is_empty() {
-                    None
-                } else {
-                    Some(md_source_spans.as_slice())
-                }
-            } else {
-                highlight_spans
+        // Markdown 按排版后的样子显示，光标所在的行显示原文。
+        let is_cursor_row = row == tab.buffer.cursor().0;
+        if let Some(markdown) = ctx.markdown.filter(|_| !is_cursor_row) {
+            paint_markdown_row(painter, tab, &ctx, markdown, &content);
+            continue;
+        }
+        let end = match ctx.markdown {
+            Some(markdown) => {
+                let highlights = markdown.highlight_source_line(row, tab.buffer.rope());
+                paint_source_row(painter, tab, &ctx, &highlights, &content)
             }
-        } else {
-            highlight_spans
+            None => {
+                let highlights = ctx.highlight_lines.get(screen_row);
+                let highlights = highlights.map_or(&[][..], Vec::as_slice);
+                paint_source_row(painter, tab, &ctx, highlights, &content)
+            }
         };
-
-        let underlines = diagnostics.underlines(tab, row);
-
-        let line = tab
-            .buffer
-            .line_slice(row)
-            .map(slice_to_cow)
-            .unwrap_or_default();
-        let line = line.strip_suffix('\n').unwrap_or(&line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
-
-        let mut x = area.x;
-        let right = area.right();
-        let row_clip = Rect::new(area.x, y, area.w, 1);
-
-        let mut visible = line;
-        let mut g_idx_base: usize = 0;
-        let mut display_col: u32 = 0;
-        let mut byte_offset: usize = 0;
-        let has_syntax_spans = highlight_spans.is_some_and(|spans| !spans.is_empty());
-        let mut highlight_state = HighlightCacheState::default();
-        let mut line_match_cursor: usize = 0;
-        let has_line_matches = !line_matches.is_empty();
-
-        if horiz_offset > 0 {
-            let start = (horiz_offset as usize).min(line.len());
-            let prefix = &line.as_bytes()[..start];
-            if line.is_char_boundary(start) && prefix.is_ascii() && memchr(b'\t', prefix).is_none()
-            {
-                visible = &line[start..];
-                g_idx_base = start;
-                display_col = start.min(u32::MAX as usize) as u32;
-                byte_offset = start;
-            }
-        }
-
-        let mut seg: Option<TextSegment> = None;
-
-        for (g_rel_idx, g) in visible.graphemes(true).enumerate() {
-            let g_idx = g_idx_base + g_rel_idx;
-            let g_start = byte_offset;
-            byte_offset += g.len();
-
-            let width = if g == "\t" {
-                let rem = display_col % tab_size;
-                if rem == 0 {
-                    tab_size
-                } else {
-                    tab_size - rem
-                }
-            } else {
-                g.width() as u32
-            };
-
-            if width == 0 {
-                continue;
-            }
-
-            if display_col < horiz_offset {
-                display_col += width;
-                continue;
-            }
-
-            if x >= right {
-                flush_text_segment(painter, line, y, row_clip, &mut seg);
-                break;
-            }
-
-            let mut style = row_base_style;
-            let selected = if has_selection {
-                while selection_cursor < selection_ranges.len()
-                    && g_idx >= selection_ranges[selection_cursor].1
-                {
-                    selection_cursor += 1;
-                }
-                selection_cursor < selection_ranges.len()
-                    && g_idx >= selection_ranges[selection_cursor].0
-                    && g_idx < selection_ranges[selection_cursor].1
-            } else {
-                false
-            };
-
-            if selected {
-                style = selection_style;
-            } else {
-                let syntax_kind = if has_syntax_spans {
-                    highlight_kind_cached(highlight_spans, &mut highlight_state, g_start)
-                } else {
-                    None
-                };
-                if let Some(kind) = syntax_kind {
-                    style = row_base_style
-                        .patch(Style::default().fg(theme.syntax_fg(kind.color_group())));
-                }
-                if has_line_matches {
-                    if let Some(bg) = search_match_bg(
-                        line_matches,
-                        line_match_start,
-                        g_start,
-                        current_match_index,
-                        theme,
-                        &mut line_match_cursor,
-                    ) {
-                        style = style.bg(bg);
-                    }
-                }
-
-                if in_tabstop((row, g_idx)) {
-                    style = style.patch(snippet_style);
-                }
-
-                if let Some(cells) = bracket_match {
-                    if cells.iter().any(|&(br, bc)| br == row && bc == g_idx) {
-                        style = style.fg(theme.bracket_match_fg).add_mod(Mod::BOLD);
-                    }
-                }
-            }
-
-            let underline = underlines
-                .iter()
-                .filter(|mark| mark.start <= g_start && g_start < mark.end)
-                .map(|mark| mark.severity)
-                .min();
-            if let Some(severity) = underline {
-                style = style
-                    .underline(severity_color(theme, severity))
-                    .add_mod(Mod::UNDERCURL);
-            }
-
-            if g == "\t" {
-                flush_text_segment(painter, line, y, row_clip, &mut seg);
-
-                let w = width.min(u16::MAX as u32) as u16;
-                let visible_w = w.min(right.saturating_sub(x));
-                if visible_w == 0 {
-                    break;
-                }
-                if style != row_base_style {
-                    painter.style_rect(Rect::new(x, y, visible_w, 1), style);
-                }
-                x = x.saturating_add(visible_w);
-                display_col += width;
-                continue;
-            }
-
-            let w = width.min(u16::MAX as u32) as u16;
-            if x.saturating_add(w) > right {
-                flush_text_segment(painter, line, y, row_clip, &mut seg);
-                break;
-            }
-
-            if let Some(mut cur) = seg {
-                if cur.style == style {
-                    cur.end = byte_offset;
-                    seg = Some(cur);
-                } else {
-                    flush_text_segment(painter, line, y, row_clip, &mut seg);
-                    seg = Some(TextSegment {
-                        start: g_start,
-                        end: byte_offset,
-                        x,
-                        style,
-                    });
-                }
-            } else {
-                seg = Some(TextSegment {
-                    start: g_start,
-                    end: byte_offset,
-                    x,
-                    style,
-                });
-            }
-
-            x = x.saturating_add(w);
-            display_col += width;
-        }
-
-        flush_text_segment(painter, line, y, row_clip, &mut seg);
-
-        // Draw indent guides after the line has been rendered so we can overlay on whitespace.
-        if show_indent_guides {
-            let indent_len = line.len().saturating_sub(line.trim_start().len());
-            if indent_len > 0 {
-                let indent_prefix = &line[..indent_len];
-                let mut spans_vec: Vec<(u32, u32, usize)> = Vec::new();
-
-                let mut col: u32 = 0;
-                for (g_idx, ch) in indent_prefix.chars().enumerate() {
-                    let start = col;
-                    let w = if ch == '\t' {
-                        let rem = col % tab_size;
-                        if rem == 0 {
-                            tab_size
-                        } else {
-                            tab_size - rem
-                        }
-                    } else {
-                        1
-                    };
-
-                    if w == 0 {
-                        continue;
-                    }
-
-                    col = col.saturating_add(w);
-                    spans_vec.push((start, col, g_idx));
-                }
-
-                let indent_width = col;
-                let mut level_start_col: u32 = 0;
-                let mut guide_span_idx: usize = 0;
-                while level_start_col.saturating_add(tab_size) <= indent_width {
-                    let guide_col = level_start_col;
-                    level_start_col = level_start_col.saturating_add(tab_size);
-
-                    while guide_span_idx + 1 < spans_vec.len()
-                        && spans_vec[guide_span_idx].1 <= guide_col
-                    {
-                        guide_span_idx += 1;
-                    }
-
-                    if guide_col < horiz_offset {
-                        continue;
-                    }
-                    let rel = guide_col - horiz_offset;
-                    if rel >= area.w as u32 {
-                        continue;
-                    }
-                    let guide_x = area.x.saturating_add(rel as u16);
-                    if guide_x >= right {
-                        continue;
-                    }
-
-                    let guide_g_idx =
-                        spans_vec
-                            .get(guide_span_idx)
-                            .and_then(|(start, end, g_idx)| {
-                                (*start <= guide_col && guide_col < *end).then_some(*g_idx)
-                            });
-
-                    let selected = has_selection
-                        && guide_g_idx.is_some_and(|g_idx| {
-                            selection_ranges
-                                .iter()
-                                .any(|(start, end)| g_idx >= *start && g_idx < *end)
-                        });
-                    let style = if selected {
-                        indent_guide_style.bg(theme.palette_selected_bg)
-                    } else {
-                        indent_guide_style.bg(row_base_style.bg.unwrap_or(theme.editor_bg))
-                    };
-
-                    painter.text_clipped(
-                        Pos::new(guide_x, y),
-                        INDENT_GUIDE_SYMBOL,
-                        style,
-                        row_clip,
-                    );
-                }
-            }
+        if ctx.show_indent_guides {
+            paint_indent_guides(painter, &ctx, &content);
         }
 
         // 行尾只放一样东西：有诊断就让给诊断，免得它被类型提示挤出屏幕。
-        let tail = Rect::new(x, y, right.saturating_sub(x), 1);
-        if let Some((worst, more)) = diagnostics.shown_at(tab, row) {
-            paint_diagnostic_message(painter, tail, worst, more, row_base_style, theme);
+        let tail = Rect::new(end, y, ctx.area.right() - end, 1);
+        if let Some((worst, more)) = ctx.diagnostics.shown_at(tab, row) {
+            paint_diagnostic_message(painter, tail, worst, more, content.base, theme);
         } else if let Some(hints) = tab.inlay_hint_line(row) {
-            let style = row_base_style
-                .fg(theme.palette_muted_fg)
-                .add_mod(Mod::ITALIC);
+            let style = content.base.fg(theme.palette_muted_fg);
+            let style = style.add_mod(Mod::ITALIC);
             painter.text_clipped(Pos::new(tail.x + 1, tail.y), hints.join(" "), style, tail);
         }
-
-        if !tab.secondary_cursors.is_empty() {
-            let cursor_style = Style::default()
-                .bg(theme.palette_selected_fg)
-                .fg(theme.palette_selected_bg);
-            let secondary = tab.secondary_cursors.iter().map(|cursor| cursor.pos);
-            for (_, col) in secondary.filter(|pos| pos.0 == row) {
-                let x_abs = display_x_abs_for_grapheme_col(
-                    line,
-                    col.min(tab.buffer.line_grapheme_len(row)),
-                    tab_size,
-                );
-                if x_abs < horiz_offset {
-                    continue;
-                }
-                let rel = x_abs - horiz_offset;
-                let rel = if rel < area.w as u32 {
-                    rel
-                } else if rel == area.w as u32 && area.w > 0 {
-                    (area.w - 1) as u32
-                } else {
-                    continue;
-                };
-                let cursor_x = area.x.saturating_add(rel as u16);
-                if cursor_x >= right {
-                    continue;
-                }
-                painter.style_rect(Rect::new(cursor_x, y, 1, 1), cursor_style);
-            }
-        }
+        paint_secondary_cursors(painter, tab, &ctx, &content);
     }
 }
 
-fn transient_row_bg(
-    theme: &Theme,
-    transient_row_highlight: Option<TransientRowHighlight>,
-    row: usize,
-) -> Option<Color> {
-    let highlight = transient_row_highlight?;
-    (highlight.row == row).then_some(theme.search_current_match_bg)
-}
-
-fn append_markdown_selection_spans(line: &mut DocLine, tab: &EditorTabState, row: usize) {
-    let ranges = selected_columns(tab.selections(), row);
-    if ranges.is_empty() {
-        return;
+/// 画一行原文，返回文字后面那一格的横坐标。
+fn paint_source_row(
+    painter: &mut Painter,
+    tab: &EditorTabState,
+    ctx: &ContentPaintCtx<'_>,
+    highlights: &[HighlightSpan],
+    content: &ContentRow<'_>,
+) -> u16 {
+    let &ContentRow {
+        row,
+        area,
+        line,
+        base,
+        ..
+    } = content;
+    let theme = ctx.theme;
+    let is_bracket = |pos| ctx.brackets.is_some_and(|brackets| brackets.contains(&pos));
+    // 空的占位符也标出一格。
+    let in_tabstop = |pos| {
+        let tabstop = ctx.tabstop.as_ref();
+        tabstop.is_some_and(|stop| stop.start == pos || stop.contains(&pos))
     };
-
-    let Some(offset_map) = line.offset_map.as_deref() else {
-        return;
-    };
-    if offset_map.is_empty() || line.text.is_empty() {
-        return;
-    }
-
-    let rope = tab.buffer.rope();
-    let src_line_start_char = rope.line_to_char(row);
-    let mut byte_offset = 0usize;
-    let mut current_start: Option<usize> = None;
-    let mut range_cursor: usize = 0;
-
-    for g in line.text.graphemes(true) {
-        let g_start = byte_offset;
-        byte_offset = byte_offset.saturating_add(g.len());
-
-        let src_byte = markdown::display_to_source_byte(offset_map, g_start);
-        let selected = if src_byte < rope.len_bytes() {
-            let src_char = rope.byte_to_char(src_byte);
-            let col = src_char.saturating_sub(src_line_start_char);
-            while range_cursor < ranges.len() && col >= ranges[range_cursor].1 {
-                range_cursor += 1;
-            }
-            range_cursor < ranges.len()
-                && col >= ranges[range_cursor].0
-                && col < ranges[range_cursor].1
+    let underlines = ctx.diagnostics.underlines(tab, row);
+    let mut highlights = highlights.iter().peekable();
+    let mut matches = content.matches.iter().peekable();
+    let mut style_of = |cell: &Cell<'_>| {
+        while highlights.next_if(|span| span.end <= cell.byte).is_some() {}
+        while matches.next_if(|(m, _)| m.end <= cell.byte).is_some() {}
+        let mut style = base;
+        if content.is_selected(cell.index) {
+            style = Style::default()
+                .bg(theme.palette_selected_bg)
+                .fg(theme.palette_selected_fg);
         } else {
-            false
-        };
-
-        match (current_start, selected) {
-            (None, true) => current_start = Some(g_start),
-            (Some(start), false) => {
-                line.spans.push(DocSpan {
-                    start,
-                    end: g_start,
-                    kind: DocSpanKind::Selection,
-                });
-                current_start = None;
+            if let Some(span) = highlights.peek().filter(|span| span.start <= cell.byte) {
+                style = style.fg(theme.syntax_fg(span.kind.color_group()));
             }
-            _ => {}
+            if let Some((_, is_current)) = matches.peek().filter(|(m, _)| m.start <= cell.byte) {
+                style = style.bg(match is_current {
+                    true => theme.search_current_match_bg,
+                    false => theme.search_match_bg,
+                });
+            }
+            if in_tabstop((row, cell.index)) {
+                style = style.bg(theme.palette_selected_bg);
+            }
+            if is_bracket((row, cell.index)) {
+                style = style.fg(theme.bracket_match_fg).add_mod(Mod::BOLD);
+            }
         }
-    }
+        let marks = underlines.iter();
+        let marks = marks.filter(|mark| (mark.start..mark.end).contains(&cell.byte));
+        match marks.map(|mark| mark.severity).min() {
+            Some(severity) => style
+                .underline(severity_color(theme, severity))
+                .add_mod(Mod::UNDERCURL),
+            None => style,
+        }
+    };
 
-    if let Some(start) = current_start {
-        line.spans.push(DocSpan {
-            start,
-            end: line.text.len(),
-            kind: DocSpanKind::Selection,
-        });
-    }
-
-    if !line.spans.is_empty() {
-        line.spans.sort_by_key(|span| (span.start, span.end));
-    }
-}
-
-fn display_x_abs_for_grapheme_col(line: &str, col: usize, tab_size: u32) -> u32 {
-    let mut display_col: u32 = 0;
-    let tab_size = tab_size.max(1);
-    for (i, g) in line.graphemes(true).enumerate() {
-        if i >= col {
+    // 样式相同的连在一起画。
+    let mut run: Option<(u16, Range<usize>, Style)> = None;
+    let flush = |run: Option<(u16, Range<usize>, Style)>, painter: &mut Painter| {
+        if let Some((x, bytes, style)) = run {
+            painter.text_clipped(Pos::new(x, area.y), &line[bytes], style, area);
+        }
+    };
+    let mut end = area.x;
+    for cell in cells(line, ctx.horiz_offset, ctx.tab_size).filter(|cell| cell.width > 0) {
+        let left = cell.column.saturating_sub(ctx.horiz_offset);
+        if left >= u32::from(area.w) {
             break;
         }
-        if g == "\t" {
-            let rem = display_col % tab_size;
-            display_col += if rem == 0 { tab_size } else { tab_size - rem };
-        } else {
-            display_col = display_col.saturating_add(g.width() as u32);
+        let x = area.x + left as u16;
+        end = area.x + (cell.end() - ctx.horiz_offset).min(u32::from(area.w)) as u16;
+        let style = style_of(&cell);
+        // Tab 和只露出一部分的宽字符没有字可画，只铺底色。
+        if cell.text == "\t" || u32::from(end - x) < cell.width {
+            flush(run.take(), painter);
+            if style != base {
+                painter.style_rect(Rect::new(x, area.y, end - x, 1), style);
+            }
+            continue;
+        }
+        let bytes = cell.byte..cell.byte + cell.text.len();
+        match &mut run {
+            Some((_, run, same)) if *same == style && run.end == bytes.start => run.end = bytes.end,
+            _ => flush(run.replace((x, bytes, style)), painter),
         }
     }
-    display_col
+    flush(run, painter);
+    end
+}
+
+/// 缩进引导线要淡，像 VS Code 和 Helix 那样，不能抢眼。
+fn paint_indent_guides(painter: &mut Painter, ctx: &ContentPaintCtx<'_>, content: &ContentRow<'_>) {
+    let ContentRow { line, area, .. } = content;
+    let theme = ctx.theme;
+    let tab_size = u32::from(ctx.tab_size.max(1));
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let width = column_of(indent, usize::MAX, ctx.tab_size);
+    for cell in cells(indent, ctx.horiz_offset, ctx.tab_size) {
+        let is_level = cell.column % tab_size == 0 && cell.column + tab_size <= width;
+        let Some(x) = cell.column.checked_sub(ctx.horiz_offset) else {
+            continue;
+        };
+        if x >= u32::from(area.w) {
+            break;
+        }
+        if is_level {
+            let bg = match content.is_selected(cell.index) {
+                true => theme.palette_selected_bg,
+                false => content.base.bg.unwrap_or(theme.editor_bg),
+            };
+            let style = Style::default().fg(theme.indent_guide_fg).bg(bg);
+            let pos = Pos::new(area.x + x as u16, area.y);
+            painter.text_clipped(pos, INDENT_GUIDE_SYMBOL, style.add_mod(Mod::DIM), *area);
+        }
+    }
+}
+
+/// 终端只有一个光标，其余的自己画。
+fn paint_secondary_cursors(
+    painter: &mut Painter,
+    tab: &EditorTabState,
+    ctx: &ContentPaintCtx<'_>,
+    content: &ContentRow<'_>,
+) {
+    let area = content.area;
+    let style = Style::default()
+        .bg(ctx.theme.palette_selected_fg)
+        .fg(ctx.theme.palette_selected_bg);
+    let cursors = tab.secondary_cursors.iter().map(|cursor| cursor.pos);
+    for (_, col) in cursors.filter(|pos| pos.0 == content.row) {
+        let column = column_of(content.line, col, ctx.tab_size);
+        // 正好在右边界外时画在最后一格上。
+        let x = column.checked_sub(ctx.horiz_offset);
+        if let Some(x) = x.filter(|x| *x <= u32::from(area.w)) {
+            let x = area.x + (x as u16).min(area.w - 1);
+            painter.style_rect(Rect::new(x, area.y, 1, 1), style);
+        }
+    }
+}
+
+fn paint_markdown_row(
+    painter: &mut Painter,
+    tab: &EditorTabState,
+    ctx: &ContentPaintCtx<'_>,
+    markdown: &MarkdownDocument,
+    content: &ContentRow<'_>,
+) {
+    let area = content.area;
+    let rendered = markdown.render_line(content.row, tab.buffer.rope(), area.w as usize);
+    let mut line = doc::from_markdown_rendered(rendered);
+
+    // 选区和查找结果记的是原文的位置，换算到排版之后的文字上。
+    let byte_of = |col: usize| {
+        let before = graphemes(content.line).take(col);
+        before.map(str::len).sum::<usize>()
+    };
+    let selected = content.selected.iter();
+    let selected = selected.map(|(start, end)| {
+        let bytes = byte_of(*start)..byte_of(*end);
+        (bytes, DocSpanKind::Selection)
+    });
+    let matches = content.matches.iter();
+    let matches = matches.map(|(bytes, current)| (bytes.clone(), DocSpanKind::Match(*current)));
+    let offset_map = line.offset_map.as_deref().unwrap_or_default();
+    let mut marks: Vec<DocSpan> = Vec::new();
+    for (bytes, kind) in selected.chain(matches) {
+        for cell in cells(&line.text, 0, 1) {
+            if !bytes.contains(&markdown::display_to_source_byte(offset_map, cell.byte)) {
+                continue;
+            }
+            let end = cell.byte + cell.text.len();
+            match marks.last_mut() {
+                Some(last) if last.kind == kind && last.end == cell.byte => last.end = end,
+                _ => marks.push(DocSpan {
+                    start: cell.byte,
+                    end,
+                    kind,
+                }),
+            }
+        }
+    }
+    line.spans.extend(marks);
+    line.spans.sort_by_key(|span| (span.start, span.end));
+
+    let params = doc::DocPaintLineParams {
+        line: &line,
+        theme: ctx.theme,
+        base_style: content.base,
+        clip: area,
+        horiz_offset: ctx.horiz_offset,
+        tab_size: ctx.tab_size,
+    };
+    doc::paint_doc_line(painter, Pos::new(area.x, area.y), area.w, params);
 }
 
 fn paint_vertical_scrollbar(
@@ -1027,79 +769,6 @@ fn paint_vertical_scrollbar(
         V_SCROLL_THUMB_SYMBOL,
         thumb_style,
     );
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct HighlightCacheState {
-    idx: usize,
-    active_end: usize,
-    active_kind: Option<HighlightKind>,
-}
-
-#[inline]
-fn highlight_kind_cached(
-    highlight_spans: Option<&[HighlightSpan]>,
-    state: &mut HighlightCacheState,
-    byte_offset: usize,
-) -> Option<HighlightKind> {
-    let spans = highlight_spans?;
-
-    if state.active_kind.is_some() && byte_offset < state.active_end {
-        return state.active_kind;
-    }
-
-    while state.idx < spans.len() && spans[state.idx].end <= byte_offset {
-        state.idx += 1;
-    }
-
-    let span = spans.get(state.idx)?;
-    if byte_offset < span.start || byte_offset >= span.end {
-        state.active_end = 0;
-        state.active_kind = None;
-        return None;
-    }
-
-    state.active_end = span.end;
-    state.active_kind = Some(span.kind);
-    Some(span.kind)
-}
-
-fn search_match_bg(
-    line_matches: &[Match],
-    global_start_idx: usize,
-    byte_in_line: usize,
-    current_match_index: Option<usize>,
-    theme: &Theme,
-    cursor: &mut usize,
-) -> Option<Color> {
-    while *cursor < line_matches.len() {
-        let offset = *cursor;
-        let m = &line_matches[offset];
-        let len = m.end.saturating_sub(m.start);
-        if len == 0 {
-            *cursor += 1;
-            continue;
-        }
-
-        let start = m.col;
-        let end = start.saturating_add(len);
-        if byte_in_line >= end {
-            *cursor += 1;
-            continue;
-        }
-        if byte_in_line < start {
-            return None;
-        }
-
-        let idx = global_start_idx.saturating_add(offset);
-        return Some(if current_match_index == Some(idx) {
-            theme.search_current_match_bg
-        } else {
-            theme.search_match_bg
-        });
-    }
-
-    None
 }
 
 fn cursor_position_search_bar(area: Rect, state: &SearchBarState) -> Option<(u16, u16)> {

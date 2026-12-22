@@ -2,11 +2,11 @@
 
 use super::cursor::Pos;
 use super::{Selection, TextChange};
+use crate::core::grapheme::graphemes;
 use compact_str::CompactString;
 use ropey::{Rope, RopeSlice};
 use std::borrow::Cow;
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// 从 RopeSlice 获取字符串，优先零拷贝
 pub fn slice_to_cow(slice: RopeSlice<'_>) -> Cow<'_, str> {
@@ -38,7 +38,7 @@ pub(super) fn line_grapheme_len(rope: &Rope, row: usize) -> usize {
     let line = line_content(rope, row);
     match is_ascii(line) {
         true => line.len_chars(),
-        false => slice_to_cow(line).graphemes(true).count(),
+        false => graphemes(&slice_to_cow(line)).count(),
     }
 }
 
@@ -136,7 +136,7 @@ impl TextBuffer {
             true => col.min(line.len_chars()),
             false => {
                 let line = slice_to_cow(line);
-                let before = line.graphemes(true).take(col);
+                let before = graphemes(&line).take(col);
                 before.flat_map(str::chars).count()
             }
         };
@@ -154,7 +154,7 @@ impl TextBuffer {
         }
         let line = slice_to_cow(line);
         let mut end = 0;
-        let whole = line.graphemes(true).take_while(|grapheme| {
+        let whole = graphemes(&line).take_while(|grapheme| {
             end += grapheme.chars().count();
             end <= chars
         });

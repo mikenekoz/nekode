@@ -1,4 +1,5 @@
 use crate::core::escape::ImageTransport;
+use crate::core::grapheme::graphemes;
 use crate::ui::backend::cell_writer::{CellWriter, UNDERCURL};
 use crate::ui::backend::graphics::{ImageStore, PLACEHOLDER};
 use crate::ui::backend::Backend;
@@ -16,7 +17,6 @@ use ratatui::Terminal;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 struct RatatuiBackend<'a, 'f> {
@@ -437,7 +437,7 @@ fn draw_text(buf: &mut Buffer, pos: Pos, text: &str, style: Style, clip: Option<
     if y < clip.y || y >= clip.bottom() {
         return;
     }
-    for g in text.graphemes(true) {
+    for g in graphemes(text) {
         // 控制字符绝不能进 cell：cell 内容会原样写给终端，文件里的 ESC 序列就会被终端执行
         // （改标题、改写剪贴板……）。换行不占格；其余画成同为一格宽的可见符号，不影响列对齐。
         if matches!(g, "\n" | "\r" | "\r\n") {

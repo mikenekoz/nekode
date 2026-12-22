@@ -1,3 +1,4 @@
+use crate::core::text_window::column_of;
 use crate::core::Command;
 use crate::kernel::Effect;
 use crate::models::{Granularity, Revision};
@@ -454,7 +455,7 @@ impl EditorState {
             tab.visible_lines_in_viewport(tab.viewport.line_offset, tab.viewport.height.max(1));
         let max_visible_width = visible_lines
             .iter()
-            .map(|&row| viewport::line_display_width(&tab.buffer, row, self.config.tab_size))
+            .map(|&row| column_of(&tab.buffer.line(row), usize::MAX, self.config.tab_size))
             .max()
             .unwrap_or(0);
         let width = tab.viewport.width.max(1) as u32;

@@ -3,11 +3,10 @@
 //! All display-coordinate logic lives here, keeping the kernel free of
 //! screen/viewport concerns.
 
+use crate::core::text_window::{cells, Cell};
 use crate::kernel::editor::{EditorTabState, EditorViewportState};
-use crate::models::{slice_to_cow, TextBuffer};
+use crate::models::TextBuffer;
 use crate::views::markdown::{self, MarkdownDocument};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// Convert a screen x position to a source column for a regular (non-markdown) line.
 pub fn screen_to_col(
@@ -27,41 +26,19 @@ pub fn screen_to_col(
         return None;
     }
 
-    let slice = buffer.line_slice(row)?;
-    let line = slice_to_cow(slice);
-    let target_x = viewport.horiz_offset + x as u32;
-    let mut display_col = 0u32;
-    let mut col = 0usize;
+    let line = buffer.line(row);
+    let target = viewport.horiz_offset + x as u32;
+    let clicked = cells(&line, target, tab_size).next();
+    Some(match clicked {
+        Some(cell) if is_left_half(&cell, target) => cell.index,
+        Some(cell) => cell.index + 1,
+        None => buffer.line_grapheme_len(row),
+    })
+}
 
-    for (i, g) in line.graphemes(true).enumerate() {
-        if g == "\n" || g == "\r" {
-            break;
-        }
-        let w = if g == "\t" {
-            let tab = tab_size.max(1) as u32;
-            let rem = display_col % tab;
-            if rem == 0 {
-                tab
-            } else {
-                tab - rem
-            }
-        } else {
-            g.width() as u32
-        };
-
-        // 把点击的单元格按其“中心”归边：落在字形左半 → 光标在字形前，右半 → 字形后。
-        // 用 (w-1)/2 而非 w/2：宽字形（CJK 宽 2、Tab 宽 4）才能对称地按最近边界落点，
-        // 否则 w/2 会把右半也判成“前”，使光标恒偏到字形左侧一格。窄字符 (w=1) 阈值为 0，行为不变。
-        if display_col + w.saturating_sub(1) / 2 >= target_x {
-            col = i;
-            break;
-        }
-
-        display_col += w;
-        col = i + 1;
-    }
-
-    Some(col)
+/// 点在一个字的左半边，光标放到它前面；右半边放到后面。宽字符和 Tab 才分得出两半。
+fn is_left_half(cell: &Cell<'_>, target: u32) -> bool {
+    target.saturating_sub(cell.column) <= cell.width.saturating_sub(1) / 2
 }
 
 /// For a markdown WYSIWYG line, convert a screen x position to a source column.
@@ -75,19 +52,13 @@ fn screen_to_col_markdown(
 ) -> Option<usize> {
     let rendered = md.render_line(row, tab.buffer.rope(), viewport_width);
 
-    let target_x = horiz_offset + x as u32;
-    let mut display_col: u32 = 0;
-    let mut display_byte: usize = 0;
-
-    for g in rendered.text.graphemes(true) {
-        let w = g.width() as u32;
-        // 同 screen_to_col：按单元格中心归最近边界，(w-1)/2 消除宽字形的左偏一格。
-        if display_col + w.saturating_sub(1) / 2 >= target_x {
-            break;
-        }
-        display_col += w;
-        display_byte += g.len();
-    }
+    let target = horiz_offset + x as u32;
+    let clicked = cells(&rendered.text, target, 1).next();
+    let display_byte = match clicked {
+        Some(cell) if is_left_half(&cell, target) => cell.byte,
+        Some(cell) => cell.byte + cell.text.len(),
+        None => rendered.text.len(),
+    };
 
     let src_byte_in_line = markdown::display_to_source_byte(&rendered.offset_map, display_byte);
 

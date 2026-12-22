@@ -311,8 +311,12 @@ impl EditorTabState {
         })
     }
 
-    /// 第 `lines` 行各自的高亮；没有这种语言的语法时返回 `None`。
-    pub fn highlight_lines(&self, lines: Range<usize>) -> Option<Vec<Vec<HighlightSpan>>> {
+    /// 第 `lines` 行各自的高亮，很长的行只算 `part(行号)` 那一段；没有这种语言的语法时返回 `None`。
+    pub fn highlight_lines(
+        &self,
+        lines: Range<usize>,
+        part: impl Fn(usize) -> Range<usize>,
+    ) -> Option<Vec<Vec<HighlightSpan>>> {
         let syntax = self.syntax.as_ref()?;
         let rope = self.buffer.rope();
         Some(highlight_lines(
@@ -320,6 +324,7 @@ impl EditorTabState {
             syntax.trees(),
             rope,
             lines,
+            part,
         ))
     }
 

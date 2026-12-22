@@ -1,13 +1,12 @@
 use super::*;
-use crate::kernel::editor::{
-    EditorPaneState, EditorTabState, HighlightKind, HighlightSpan, SearchBarMode, Snippet, TabId,
-};
+use crate::kernel::editor::{EditorPaneState, EditorTabState, SearchBarMode, Snippet, TabId};
 use crate::kernel::services::ports::EditorConfig;
 use crate::models::Selection;
 use crate::ui::backend::test::TestBackend;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
 use crate::ui::core::painter::{PaintCmd, Painter};
+use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
 use std::path::PathBuf;
 
@@ -550,39 +549,113 @@ fn paint_editor_pane_vertical_scrollbar_thumb_moves_with_line_offset() {
 }
 
 #[test]
-fn highlight_kind_cached_matches_uncached_lookup() {
-    let spans = vec![
-        HighlightSpan {
-            start: 0,
-            end: 2,
-            kind: HighlightKind::Keyword,
-        },
-        HighlightSpan {
-            start: 4,
-            end: 7,
-            kind: HighlightKind::String,
-        },
-    ];
-
-    let mut state = HighlightCacheState::default();
-    for byte in 0..8 {
-        let expected = spans
-            .iter()
-            .find(|span| span.start <= byte && byte < span.end)
-            .map(|span| span.kind);
-        let actual = highlight_kind_cached(Some(&spans), &mut state, byte);
-        assert_eq!(actual, expected, "byte offset {byte}");
-    }
-}
-
-#[test]
 fn folded_lines_do_not_shift_the_highlights_below_them() {
     let config = EditorConfig::default();
     let text = "fn alpha() {}\n// hidden\n\nstruct Gamma;\n";
     let tab = EditorTabState::from_file(TabId::new(1), "test.rs".into(), text, &config);
 
-    let highlights = highlight_visible_lines(&tab, &[0, 3]).expect("syntax available");
-    let all = highlight_visible_lines(&tab, &[0, 1, 2, 3]).expect("syntax available");
+    let highlights = highlight_visible_lines(&tab, &[0, 3], 0..80, 4).expect("syntax available");
+    let all = highlight_visible_lines(&tab, &[0, 1, 2, 3], 0..80, 4).expect("syntax available");
     assert_eq!(highlights, [all[0].clone(), all[3].clone()]);
     assert!(!highlights[1].is_empty());
+}
+
+/// 画出 `tab`，返回每一行的文字和底色是 `bg` 的部分。
+fn painted(
+    tab: EditorTabState,
+    bg: Color,
+    setup: impl FnOnce(&mut EditorPaneState),
+) -> Vec<(String, String)> {
+    let config = EditorConfig::default();
+    let mut pane = EditorPaneState::new();
+    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+    pane.tabs.push(tab);
+    setup(&mut pane);
+    let area = Rect::new(0, 0, 24, 8);
+    let layout = crate::views::compute_editor_pane_layout(area, &pane, &config);
+    let mut painter = Painter::new();
+    let options = default_render_options(false);
+    let theme = Theme::default();
+    paint_editor_pane(
+        &mut painter,
+        &layout,
+        &pane,
+        &config,
+        &theme,
+        options,
+        Some(&markdown),
+    );
+    let mut backend = TestBackend::new(area.w, area.h);
+    backend.draw(area, painter.cmds());
+    let content = layout.content_area;
+    let rows = (content.y..content.bottom()).map(|y| {
+        let cells = (content.x..content.right()).map(|x| backend.buffer().cell(x, y).unwrap());
+        let text: String = cells.clone().map(|cell| cell.symbol.as_str()).collect();
+        let marked = cells.filter(|cell| cell.style.bg == Some(bg));
+        let marked: String = marked.map(|cell| cell.symbol.as_str()).collect();
+        (text.trim_end().to_string(), marked.trim_end().to_string())
+    });
+    rows.collect()
+}
+
+#[test]
+fn markdown_rows_show_the_selection_and_matches_where_the_text_is() {
+    let theme = Theme::default();
+    let open = || {
+        let text = "one\n**two** three\nfour\n";
+        let config = EditorConfig::default();
+        EditorTabState::from_file(TabId::new(1), "a.md".into(), text, &config)
+    };
+    let mut tab = open();
+    let selection = Selection::between((0, 1), (1, 9));
+    tab.buffer.set_selection(Some(selection));
+    tab.buffer.set_cursor(3, 0);
+    let rows = painted(tab, theme.palette_selected_bg, |_| {});
+    assert_eq!(rows[0], ("one".into(), "ne".into()));
+    assert_eq!(rows[1], ("two three".into(), "two t".into()));
+    assert_eq!(rows[2], ("four".into(), "".into()));
+
+    let mut tab = open();
+    tab.buffer.set_cursor(3, 0);
+    let rows = painted(tab, theme.search_match_bg, |pane| {
+        pane.search_bar.show(SearchBarMode::Search);
+        pane.search_bar.query.pattern = "three".into();
+        let matcher = pane.search_bar.query.compile().unwrap();
+        pane.search_bar.matches = matcher.find("one\n**two** three\nfour\n").collect();
+    });
+    assert!(
+        rows.contains(&("two three".into(), "three".into())),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn scrolling_sideways_keeps_text_in_its_column() {
+    let config = EditorConfig::default();
+    // 横向滚到一个 Tab 和一个宽字符中间，后面的字仍在原来的列上。
+    let text = "\tab\n中文字\n0123456789\n";
+    let mut tab = EditorTabState::from_file(TabId::new(1), "a.txt".into(), text, &config);
+    tab.viewport.horiz_offset = 1;
+    tab.viewport.follow_cursor = false;
+    let rows = painted(tab, Theme::default().palette_selected_bg, |_| {});
+    let texts: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts[0], "   ab");
+    assert!(texts[1].starts_with(" 文"), "{texts:?}");
+    assert_eq!(texts[2], "123456789");
+}
+
+#[test]
+fn a_very_long_line_is_highlighted_where_it_is_visible() {
+    let config = EditorConfig::default();
+    let text = format!("let a = [{}];\n", "\"s\", ".repeat(20_000));
+    let tab = EditorTabState::from_file(TabId::new(1), "a.js".into(), &text, &config);
+    let highlights = highlight_visible_lines(&tab, &[0], 50_000..50_080, 4).unwrap();
+    let spans = &highlights[0];
+    // 每 5 个字节一个字符串。
+    assert!((15..=17).contains(&spans.len()), "{spans:?}");
+    assert!(spans
+        .iter()
+        .all(|span| (50_000..=50_080).contains(&span.start)));
+    let first = spans.iter().find(|span| span.start > 50_000).unwrap();
+    assert_eq!(&text[first.start..first.end], "\"s\"");
 }

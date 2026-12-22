@@ -1,10 +1,10 @@
 //! Headless backend for tests and benchmarks.
 
+use crate::core::grapheme::graphemes;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::{BorderKind, PaintCmd};
 use crate::ui::core::style::Style;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,7 +177,7 @@ fn draw_text(buf: &mut TestBuffer, pos: Pos, text: &str, style: Style, clip: Opt
     if y < clip.y || y >= clip.bottom() {
         return;
     }
-    for g in text.graphemes(true) {
+    for g in graphemes(text) {
         let w = UnicodeWidthStr::width(g) as u16;
         if w == 0 {
             continue;

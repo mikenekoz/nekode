@@ -2,8 +2,8 @@
 
 use super::cursor::Pos;
 use super::text_buffer::{line_content, line_grapheme_len, slice_to_cow};
+use crate::core::grapheme::graphemes;
 use ropey::Rope;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_xid::UnicodeXID;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,7 @@ fn word_bounds_at(line: &str, col: usize) -> (usize, usize) {
         Some(ch) if ch.is_xid_continue() || ch == '_' => Kind::Identifier,
         _ => Kind::Other,
     };
-    let kinds: Vec<Kind> = line.graphemes(true).map(kind_of).collect();
+    let kinds: Vec<Kind> = graphemes(line).map(kind_of).collect();
     let Some(kind) = kinds.get(col) else {
         return (kinds.len(), kinds.len());
     };

@@ -4,10 +4,10 @@
 
 use super::state::EditorTabState;
 use super::viewport;
+use crate::core::grapheme::graphemes;
 use crate::core::Command;
 use crate::models::{Cursor, Granularity, Pos, Selection};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Motion {
@@ -178,14 +178,14 @@ impl EditorTabState {
             // 往左到前一个单词的开头，往右到后一个单词的开头。
             Motion::WordLeft => {
                 let line = self.buffer.line(row);
-                let before: Vec<&str> = line.graphemes(true).take(col).collect();
+                let before: Vec<&str> = graphemes(&line).take(col).collect();
                 let gap = before.iter().rev().take_while(|g| !is_word(g)).count();
                 let word = before.iter().rev().skip(gap).take_while(|g| is_word(g));
                 (row, before.len() - gap - word.count())
             }
             Motion::WordRight => {
                 let line = self.buffer.line(row);
-                let mut after = line.graphemes(true).skip(col).peekable();
+                let mut after = graphemes(&line).skip(col).peekable();
                 let mut skip = |word: bool| {
                     std::iter::from_fn(|| after.next_if(|g| is_word(g) == word)).count()
                 };
