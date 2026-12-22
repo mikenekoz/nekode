@@ -79,3 +79,10 @@ fn sizes_are_known_without_loading_the_picture() {
     assert_eq!(size(&path), Ok((20, 10)));
     assert!(size(&dir.path().join("missing.png")).is_err());
 }
+
+#[test]
+fn a_crash_while_decoding_counts_as_unreadable() {
+    let crash = || -> Result<(), String> { panic!("damaged") };
+    assert!(unless_broken(crash).is_err());
+    assert_eq!(unless_broken(|| Ok(1)), Ok(1));
+}

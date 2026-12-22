@@ -1,6 +1,7 @@
 //! 查看器、浮层预览和 Markdown 正文里的图片：在后台解码、缩放，好了再画。
 
 use super::Background;
+use crate::core::isolate::isolate;
 use crate::core::wakeup::WakeupSender;
 use crate::views::Picture;
 use image::metadata::Orientation;
@@ -127,7 +128,7 @@ impl PictureState {
             let modified = std::fs::metadata(&path).and_then(|meta| meta.modified());
             let file = PictureFile {
                 modified: modified.ok(),
-                size: read_size(&path),
+                size: unless_broken(|| read_size(&path)),
             };
             (path, file)
         });
@@ -153,8 +154,8 @@ impl PictureState {
                 }
                 self.loaded.push((key.clone(), None));
                 self.background.spawn(move || {
-                    let picture = decode(&key.path);
-                    let picture = picture.map(|p| Picture::fit(&p, space, cell_pixels));
+                    let load = || Ok(Picture::fit(&decode(&key.path)?, space, cell_pixels));
+                    let picture = unless_broken(load);
                     (key, picture)
                 });
             }
@@ -184,6 +185,11 @@ impl PictureState {
         }
         changed
     }
+}
+
+/// 损坏的图片可能让解码的库崩溃，那也算读不出来。
+fn unless_broken<T>(load: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    isolate(load).unwrap_or_else(|| Err("The picture is damaged".to_string()))
 }
 
 /// 打开图片，读出文件头和方向。手机拍的照片靠方向标记转正。

@@ -11,7 +11,7 @@ use nekode::app::{EventResult, Workbench};
 use nekode::core::env::flag;
 use nekode::core::escape::ImageTransport;
 use nekode::core::event::InputEvent;
-use nekode::core::isolate::is_isolated;
+use nekode::core::isolate::ends_program;
 use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
 use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
@@ -99,8 +99,9 @@ fn main() -> io::Result<()> {
     {
         let prev = std::panic::take_hook();
         let restorer = restorer.clone();
+        let main = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
-            if !is_isolated() {
+            if ends_program(main) {
                 let _ = restorer.restore();
             }
             prev(info);

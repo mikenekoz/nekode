@@ -4,6 +4,7 @@ mod selection;
 
 use self::selection::Selecting;
 use super::Background;
+use crate::core::isolate::isolate;
 use crate::core::wakeup::WakeupSender;
 use crate::kernel::editor::TabId;
 use crate::kernel::notes::Side;
@@ -93,7 +94,8 @@ pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) pending_revert: Option<Revert>,
     /// 撤回过的标签页，以及撤回之后有没有替用户保存。
     pub(in crate::app::workbench) reverted: Vec<(TabId, bool)>,
-    background: Background<Vec<Arc<ReadFile>>>,
+    /// `None` 表示读的时候崩溃了。
+    background: Background<Option<Vec<Arc<ReadFile>>>>,
 }
 
 impl ReviewState {
@@ -163,7 +165,7 @@ impl ReviewState {
         self.asked_at = Instant::now();
         let known = self.files.clone();
         self.background
-            .spawn(move || read_files(&repo, head, &workspace, open, &known));
+            .spawn(move || isolate(|| read_files(&repo, head, &workspace, open, &known)));
     }
 
     /// 读好了就换上，返回画面有没有变。
@@ -172,9 +174,9 @@ impl ReviewState {
             return false;
         };
         self.is_loading = false;
-        if !self.is_open {
+        let Some(files) = files.filter(|_| self.is_open) else {
             return false;
-        }
+        };
         let is_first = !std::mem::replace(&mut self.is_loaded, true);
         let is_same = files.len() == self.files.len()
             && files
