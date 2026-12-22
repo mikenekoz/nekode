@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod file_watcher;
+pub mod git;
 pub mod keybinding;
 pub mod lsp;
 pub mod recent_files;
@@ -11,6 +12,7 @@ pub mod settings;
 
 pub use clipboard::ClipboardService;
 pub use file_watcher::{FileWatchEvent, FileWatcherService};
+pub use git::{ChangedFile, FileChange, GitRepo, HeadStamp};
 pub use keybinding::{KeybindingContext, KeybindingService};
 pub use lsp::{LspLaunchSettings, LspServerSettings, LspService};
 pub use recent_files::RecentFiles;

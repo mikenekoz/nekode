@@ -6,6 +6,7 @@ pub mod file_tree;
 pub mod selection;
 pub mod text_buffer;
 pub mod text_change;
+pub mod text_diff;
 pub mod text_search;
 
 pub use cursor::{Cursor, Pos};
@@ -16,4 +17,5 @@ pub use file_tree::{
 pub use selection::{Granularity, Selection};
 pub use text_buffer::{slice_to_cow, TextBuffer};
 pub use text_change::TextChange;
+pub use text_diff::{diff_lines, diff_words, line_at, update_diff, Hunk};
 pub use text_search::{Match, Matcher, SearchQuery};

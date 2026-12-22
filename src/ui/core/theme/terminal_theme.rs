@@ -19,6 +19,8 @@ const BRIGHT_WHITE: u8 = 15;
 /// 终端没说调色板时，用来给底色着色的常见取值。
 const TYPICAL_YELLOW: Rgb = (0xd7, 0xa6, 0x3a);
 const TYPICAL_BLUE: Rgb = (0x5f, 0x8f, 0xd0);
+const TYPICAL_GREEN: Rgb = (0x5f, 0xa8, 0x4f);
+const TYPICAL_RED: Rgb = (0xd0, 0x50, 0x50);
 
 /// 掺入比例，千分比。
 const FRAME_MIX: u32 = 55;
@@ -27,6 +29,8 @@ const STATUS_MIX: u32 = 115;
 const CODE_MIX: u32 = 130;
 const GUIDE_MIX: u32 = 170;
 const SEPARATOR_MIX: u32 = 260;
+const CHANGED_LINE_MIX: u32 = 160;
+const CHANGED_WORD_MIX: u32 = 380;
 const MUTED_MIX: u32 = 580;
 
 /// 彩色文字与弱化文字对背景的最低对比度。
@@ -54,6 +58,10 @@ struct Roles {
     selected_fg: Color,
     match_bg: Color,
     current_match_bg: Color,
+    added_bg: Color,
+    deleted_bg: Color,
+    added_word_bg: Color,
+    deleted_word_bg: Color,
 }
 
 impl Default for Theme {
@@ -85,6 +93,10 @@ pub fn theme_for_terminal(palette: &TerminalPalette) -> Theme {
             selected_fg: Color::Indexed(BRIGHT_WHITE),
             match_bg: rgb((0x5a, 0x4a, 0x1e)),
             current_match_bg: rgb((0x80, 0x60, 0x10)),
+            added_bg: Color::Reset,
+            deleted_bg: Color::Reset,
+            added_word_bg: Color::Reset,
+            deleted_word_bg: Color::Reset,
         },
     })
 }
@@ -102,6 +114,8 @@ fn roles_on(background: Rgb, palette: &TerminalPalette) -> Roles {
     };
     let yellow = known(YELLOW).unwrap_or(TYPICAL_YELLOW);
     let blue = known(BLUE).unwrap_or(TYPICAL_BLUE);
+    let green = known(GREEN).unwrap_or(TYPICAL_GREEN);
+    let red = known(RED).unwrap_or(TYPICAL_RED);
     Roles {
         red: ansi(RED),
         green: ansi(GREEN),
@@ -124,6 +138,10 @@ fn roles_on(background: Rgb, palette: &TerminalPalette) -> Roles {
         selected_fg: Color::Reset,
         match_bg: rgb(mix(background, yellow, 220)),
         current_match_bg: rgb(mix(background, yellow, 400)),
+        added_bg: rgb(mix(background, green, CHANGED_LINE_MIX)),
+        deleted_bg: rgb(mix(background, red, CHANGED_LINE_MIX)),
+        added_word_bg: rgb(mix(background, green, CHANGED_WORD_MIX)),
+        deleted_word_bg: rgb(mix(background, red, CHANGED_WORD_MIX)),
     }
 }
 
@@ -155,6 +173,13 @@ fn theme_from_roles(roles: Roles) -> Theme {
         error_fg: roles.red,
         warning_fg: roles.yellow,
         info_fg: roles.blue,
+        added_fg: roles.green,
+        modified_fg: roles.blue,
+        deleted_fg: roles.red,
+        added_bg: roles.added_bg,
+        deleted_bg: roles.deleted_bg,
+        added_word_bg: roles.added_word_bg,
+        deleted_word_bg: roles.deleted_word_bg,
         header_fg: roles.cyan,
         palette_fg: foreground,
         palette_selected_bg: roles.selected_bg,

@@ -1,6 +1,7 @@
 //! 屏幕上的每一行是源码的哪里，以及怎样滚动。
 //!
-//! 一行源码不一定正好占屏幕上的一行：折叠起来的不占，下面跟着图片的要多占几行。
+//! 一行源码不一定正好占屏幕上的一行：折叠起来的不占，上面摊开了旧内容的、下面跟着图片的
+//! 要多占几行。
 
 use crate::core::text_window::column_of;
 use crate::models::TextBuffer;
@@ -8,15 +9,15 @@ use std::collections::BTreeMap;
 
 use super::state::{EditorTabState, EditorViewportState};
 
-/// 每一行源码下面另外空出几行，给图片之类的东西留地方；没有写的不空。
+/// 每一行源码下面另外空出几行，给图片留地方；没有写的不空。
 pub type ExtraRows = BTreeMap<usize, usize>;
 
 /// 屏幕上的一行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScreenRow {
     pub line: usize,
-    /// 0 是源码第 `line` 行的文字，往后是它下面空出来的第几行。
-    pub part: usize,
+    /// 0 是源码第 `line` 行的文字，负数是它上面的第几行，正数是它下面的第几行。
+    pub part: isize,
 }
 
 impl ScreenRow {
@@ -65,24 +66,32 @@ impl EditorTabState {
     }
 
     fn row_below(&self, row: ScreenRow) -> Option<ScreenRow> {
-        if row.part < self.extra_rows_below(row.line) {
+        if row.part < self.rows_around(row.line).1 as isize {
             let part = row.part + 1;
             return Some(ScreenRow { part, ..row });
         }
-        self.next_visible_row_after(row.line).map(ScreenRow::text)
-    }
-
-    fn row_above(&self, row: ScreenRow) -> Option<ScreenRow> {
-        if row.part > 0 {
-            let part = (row.part - 1).min(self.extra_rows_below(row.line));
-            return Some(ScreenRow { part, ..row });
-        }
-        let line = self.prev_visible_row_before(row.line)?;
-        let part = self.extra_rows_below(line);
+        let line = self.next_visible_row_after(row.line)?;
+        let part = -(self.rows_around(line).0 as isize);
         Some(ScreenRow { line, part })
     }
 
-    fn extra_rows_below(&self, line: usize) -> usize {
+    fn row_above(&self, row: ScreenRow) -> Option<ScreenRow> {
+        if row.part > -(self.rows_around(row.line).0 as isize) {
+            let part = row.part - 1;
+            return Some(ScreenRow { part, ..row });
+        }
+        let line = self.prev_visible_row_before(row.line)?;
+        let part = self.rows_around(line).1 as isize;
+        Some(ScreenRow { line, part })
+    }
+
+    /// 第 `line` 行上面和下面各多占几行。
+    fn rows_around(&self, line: usize) -> (usize, usize) {
+        let (above, below) = self.old_rows_around(line);
+        (above, below + self.extra_rows_below(line))
+    }
+
+    pub(super) fn extra_rows_below(&self, line: usize) -> usize {
         self.extra_rows.get(&line).copied().unwrap_or(0)
     }
 
@@ -90,9 +99,8 @@ impl EditorTabState {
     pub fn scroll_into_view(&self, view: &mut EditorViewportState, tab_size: u8) {
         let last = self.buffer.len_lines().saturating_sub(1);
         view.line_offset = view.line_offset.min(last);
-        view.part_offset = view
-            .part_offset
-            .min(self.extra_rows_below(view.line_offset));
+        let (above, below) = self.rows_around(view.line_offset);
+        view.part_offset = view.part_offset.clamp(-(above as isize), below as isize);
         if !view.follow_cursor {
             return;
         }

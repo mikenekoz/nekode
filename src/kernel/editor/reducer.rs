@@ -8,7 +8,7 @@ use super::state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, ReloadCause, ReloadRequest,
     SearchBarMode, SearchBarState, TabId,
 };
-use super::viewport::{ExtraRows, ScreenRow};
+use super::viewport::ScreenRow;
 use super::ParsedSyntax;
 
 impl EditorState {
@@ -29,6 +29,16 @@ impl EditorState {
                 height,
             } => self.set_viewport_size(pane, width, height),
             EditorAction::InsertText { pane, text } => self.insert_text(pane, &text),
+            EditorAction::SetCommittedText { tab_id, text } => self
+                .with_tab(tab_id, |tab, tab_size| {
+                    tab.set_committed_text(text, tab_size)
+                }),
+            EditorAction::ToggleChange { pane, line } => {
+                self.with_active_tab(pane, |tab, tab_size| tab.toggle_change(line, tab_size))
+            }
+            EditorAction::RevertChange { pane, line } => {
+                self.with_active_tab(pane, |tab, tab_size| tab.revert_change(line, tab_size))
+            }
             EditorAction::ReplaceRanges { tab_id, edits } => {
                 self.with_tab(tab_id, |tab, tab_size| tab.replace_ranges(edits, tab_size))
             }
@@ -55,7 +65,9 @@ impl EditorState {
             EditorAction::ScrollTo { pane, line } => self.scroll_view(pane, |tab| {
                 ScreenRow::text(line.min(tab.buffer.len_lines().saturating_sub(1)))
             }),
-            EditorAction::SetExtraRows { pane, rows } => self.set_extra_rows(pane, rows),
+            EditorAction::SetExtraRows { pane, rows } => {
+                self.with_active_tab(pane, |tab, tab_size| tab.set_extra_rows(rows, tab_size))
+            }
             EditorAction::ScrollHorizontal {
                 pane,
                 delta_columns,
@@ -430,11 +442,14 @@ impl EditorState {
         (moved, Vec::new())
     }
 
-    fn set_extra_rows(&mut self, pane: usize, rows: ExtraRows) -> (bool, Vec<Effect>) {
+    fn with_active_tab(
+        &mut self,
+        pane: usize,
+        run: impl FnOnce(&mut EditorTabState, u8) -> bool,
+    ) -> (bool, Vec<Effect>) {
         let tab_size = self.config.tab_size;
         let tab = self.panes.get_mut(pane).and_then(|p| p.active_tab_mut());
-        let changed = tab.is_some_and(|tab| tab.set_extra_rows(rows, tab_size));
-        (changed, Vec::new())
+        (tab.is_some_and(|tab| run(tab, tab_size)), Vec::new())
     }
 
     fn scroll_horizontal(&mut self, pane: usize, delta_columns: isize) -> (bool, Vec<Effect>) {

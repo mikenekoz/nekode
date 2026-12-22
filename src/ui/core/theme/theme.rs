@@ -11,6 +11,15 @@ pub struct Theme {
     pub error_fg: Color,
     pub warning_fg: Color,
     pub info_fg: Color,
+    /// 和上次提交相比加上、改过、去掉的行。
+    pub added_fg: Color,
+    pub modified_fg: Color,
+    pub deleted_fg: Color,
+    pub added_bg: Color,
+    pub deleted_bg: Color,
+    /// 改过的行里，具体加上和去掉的几个词。
+    pub added_word_bg: Color,
+    pub deleted_word_bg: Color,
     pub header_fg: Color,
     pub palette_fg: Color,
     pub palette_selected_bg: Color,

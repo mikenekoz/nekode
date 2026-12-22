@@ -5,11 +5,11 @@ use crate::app::EventResult;
 use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
-use crate::kernel::editor::{EditorTabState, ScreenRow, TabId};
+use crate::kernel::editor::{EditorTabState, OldRow, ScreenRow, TabId};
 use crate::kernel::state::ContextMenuRequest;
 use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::models::Granularity;
-use crate::ui::core::geom::Pos;
+use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::id::Id;
 use crate::ui::core::input::{DragPayload, UiEvent};
 use crate::ui::core::runtime::UiRuntimeOutput;
@@ -17,10 +17,10 @@ use crate::ui::core::tree::NodeKind;
 use crate::views::editor::coord;
 use crate::views::markdown::MarkdownDocument;
 use crate::views::{
-    compute_editor_pane_layout, hit_test_editor_mouse, hit_test_editor_mouse_drag,
-    hit_test_editor_vertical_scrollbar, hit_test_search_bar, vertical_scrollbar_metrics,
-    EditorPaneLayout, EditorVerticalScrollbarHitResult, ScreenLines, SearchBarHitResult, TabRowHit,
-    VerticalScrollbarMetrics,
+    change_button_at, compute_editor_pane_layout, hit_test_editor_mouse,
+    hit_test_editor_mouse_drag, hit_test_editor_vertical_scrollbar, hit_test_search_bar,
+    vertical_scrollbar_metrics, ChangeButton, EditorPaneLayout, EditorVerticalScrollbarHitResult,
+    ScreenLines, SearchBarHitResult, TabRowHit, VerticalScrollbarMetrics,
 };
 use std::time::Instant;
 
@@ -99,11 +99,11 @@ impl Workbench {
         Some(ScreenLines::new(tab, outline, &tab.viewport))
     }
 
-    /// 内容区第 `y` 行、第 `x` 列显示的是源码的哪个位置。在图片上时算它所在那行的开头。
+    /// 内容区第 `y` 行、第 `x` 列显示的是源码的哪个位置。在图片和旧内容上时算它所在那行的开头。
     fn source_pos(&self, x: u16, y: u16) -> Option<(usize, usize)> {
         let tab = self.active_editor_tab()?;
         let ScreenRow { line: row, part } = *self.screen_lines()?.rows.get(y as usize)?;
-        if part > 0 {
+        if part != 0 {
             return Some((row, 0));
         }
         let tab_size = self.store.state().editor.config.tab_size;
@@ -153,7 +153,10 @@ impl Workbench {
             }
             return true;
         }
-        if self.press_minimap(x, y) || self.press_scrollbar(layout, x, y) {
+        if self.press_minimap(x, y)
+            || self.press_scrollbar(layout, x, y)
+            || self.press_change(layout, x, y)
+        {
             return true;
         }
         let Some((x, y)) = hit_test_editor_mouse(layout, x, y) else {
@@ -162,6 +165,37 @@ impl Workbench {
         if let Some(pos) = self.source_pos(x, y) {
             self.press_in_text(pos, event);
         }
+        true
+    }
+
+    /// 点行号旁的改动标记摊开旧内容；点摊开之后的按钮撤回或收起。
+    fn press_change(&mut self, layout: &EditorPaneLayout, x: u16, y: u16) -> bool {
+        let in_gutter = layout.gutter_area.contains(Pos::new(x, y));
+        let in_text = layout.content_area.contains(Pos::new(x, y));
+        let row = y.checked_sub(layout.editor_area.y).map(usize::from);
+        let screen = self.screen_lines().filter(|_| in_gutter || in_text);
+        let (Some(tab), Some(row), Some(screen)) = (self.active_editor_tab(), row, screen) else {
+            return false;
+        };
+        let Some(row) = screen.rows.get(row).copied() else {
+            return false;
+        };
+        let pane = self.active_editor_pane();
+        let line = row.line;
+        let content = layout.content_area;
+        let content = Rect::new(content.x, y, content.w, 1);
+        let action = match tab.old_row(row) {
+            Some(OldRow::Header(_)) if in_text => match change_button_at(content, x) {
+                Some(ChangeButton::Revert) => EditorAction::RevertChange { pane, line },
+                Some(ChangeButton::Close) => EditorAction::ToggleChange { pane, line },
+                None => return true,
+            },
+            _ if in_gutter && tab.hunk_at(line).is_some() => {
+                EditorAction::ToggleChange { pane, line }
+            }
+            _ => return false,
+        };
+        self.dispatch_editor(action);
         true
     }
 

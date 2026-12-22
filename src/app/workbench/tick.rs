@@ -17,6 +17,8 @@ impl Workbench {
         changed |= self.poll_definition_jump_highlight();
         changed |= self.poll_outline();
         self.track_recent_file();
+        let panes = &self.store.state().editor.panes;
+        self.git.follow(panes.iter().flat_map(|pane| &pane.tabs));
         self.poll_completion_rank_save();
 
         changed
@@ -73,6 +75,16 @@ impl Workbench {
             | self.poll_global_search()
             | self.minimap.poll()
             | self.pictures.poll()
+            | self.poll_git()
+    }
+
+    fn poll_git(&mut self) -> bool {
+        let texts = self.git.poll();
+        let changed = !texts.is_empty();
+        for (tab_id, text) in texts {
+            self.dispatch_editor(EditorAction::SetCommittedText { tab_id, text });
+        }
+        changed
     }
 
     fn poll_kernel_bus(&mut self) -> bool {

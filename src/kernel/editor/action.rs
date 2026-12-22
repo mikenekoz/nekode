@@ -1,4 +1,5 @@
 use crate::models::{Granularity, Revision};
+use ropey::Rope;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -69,6 +70,21 @@ pub enum EditorAction {
     },
     /// 让第 `line` 行出现在最上面。
     ScrollTo {
+        pane: usize,
+        line: usize,
+    },
+    /// 上次提交里的内容；没提交过就是 `None`。
+    SetCommittedText {
+        tab_id: TabId,
+        text: Option<Rope>,
+    },
+    /// 摊开或收起第 `line` 行处的改动。
+    ToggleChange {
+        pane: usize,
+        line: usize,
+    },
+    /// 把第 `line` 行处的改动换回上次提交的样子。
+    RevertChange {
         pane: usize,
         line: usize,
     },

@@ -16,6 +16,7 @@ fn source(text: &str) -> TileSource {
         syntax: document.map(|doc| (doc.language(), doc.trees().clone())),
         rope,
         marks: BTreeMap::new(),
+        changes: BTreeMap::new(),
         ink: MinimapInk {
             text: TEXT,
             syntax,

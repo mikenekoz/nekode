@@ -1,5 +1,6 @@
 //! Editor UI: pure render + hit-test over kernel state.
 
+mod changes;
 pub mod coord;
 mod diagnostics;
 mod hit_test;
@@ -10,6 +11,7 @@ mod search_bar_layout;
 mod sticky;
 mod tab_row;
 
+pub use changes::{change_button_at, change_color, ChangeButton};
 pub use hit_test::{
     hit_test_editor_mouse, hit_test_editor_mouse_drag, hit_test_editor_vertical_scrollbar,
     hit_test_search_bar, DragHitResult, EditorVerticalScrollbarHitResult, SearchBarHitResult,

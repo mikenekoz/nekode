@@ -80,6 +80,9 @@ impl EditorTabState {
             Command::Paste => return (false, vec![Effect::RequestClipboardText { pane }]),
 
             Command::EditorFoldToggle => self.fold_toggle_at_cursor(tab_size),
+            Command::ToggleChange => self.toggle_change(self.buffer.cursor().0, tab_size),
+            Command::RevertChange => self.revert_change(self.buffer.cursor().0, tab_size),
+            Command::CloseChanges => self.close_changes(tab_size),
             Command::EditorFold => self.fold_close_at_cursor(tab_size),
             Command::EditorUnfold => self.fold_open_at_cursor(tab_size),
 
@@ -395,6 +398,7 @@ impl EditorTabState {
 
     fn finish_change(&mut self, changes: Vec<TextChange>, tab_size: u8) {
         self.follow_changes(&changes);
+        self.update_changes(&changes);
         self.last_changes = changes;
         self.edit_version += 1;
         self.dirty = self.history.is_dirty();
@@ -406,6 +410,8 @@ impl EditorTabState {
         self.history.mark_saved(written);
         self.dirty = self.history.is_dirty();
         self.disk_state = DiskState::InSync;
+        // 编辑时只看碰到的地方，攒久了分法可能不够好。
+        self.refresh_changes();
     }
 }
 

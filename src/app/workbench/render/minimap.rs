@@ -7,7 +7,9 @@ use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Style;
 use crate::ui::core::theme_adapter::color_to_rgb;
-use crate::views::{severity_color, EditorPaneLayout, MinimapInk, MinimapTile, MinimapView};
+use crate::views::{
+    change_color, severity_color, EditorPaneLayout, MinimapInk, MinimapTile, MinimapView,
+};
 use crate::views::{TileSource, MINIMAP_TILE_ROWS};
 use rustc_hash::FxHasher;
 use std::collections::BTreeMap;
@@ -35,6 +37,7 @@ impl Workbench {
 
         let ink = self.minimap_ink(editor.config.tab_size);
         let marks = self.minimap_marks(tab);
+        let changes = self.minimap_changes(tab);
         let lines_per_tile = MINIMAP_TILE_ROWS * lines_per_row;
         self.minimap.begin_frame(tab.id, tab.edit_version);
         for (index, first_row, area) in view.tiles() {
@@ -44,13 +47,16 @@ impl Workbench {
             }
             let marks = marks.range(first_line..first_line + lines_per_tile);
             let marks: BTreeMap<usize, Rgb> = marks.map(|(line, color)| (*line, *color)).collect();
+            let changes = changes.range(first_line..first_line + lines_per_tile);
+            let changes: BTreeMap<usize, Rgb> = changes.map(|(line, rgb)| (*line, *rgb)).collect();
             let mut stamp = FxHasher::default();
             let revision = (tab.edit_version, tab.syntax_revision());
-            (revision, &marks, &ink, cell_pixels).hash(&mut stamp);
+            (revision, &marks, &changes, &ink, cell_pixels).hash(&mut stamp);
             let source = || TileSource {
                 rope: tab.buffer.rope().clone(),
                 syntax: tab.syntax().map(|s| (s.language(), s.trees().clone())),
                 marks: marks.clone(),
+                changes: changes.clone(),
                 ink: ink.clone(),
             };
             let key = (tab.id, index);
@@ -97,6 +103,21 @@ impl Workbench {
             syntax,
             tab_size: tab_size.max(1).into(),
         }
+    }
+
+    /// 和上次提交不一样的行。
+    fn minimap_changes(&self, tab: &EditorTabState) -> BTreeMap<usize, Rgb> {
+        let hunks = tab.changes().map_or(&[][..], |changes| changes.hunks());
+        let last = tab.buffer.len_lines() - 1;
+        let lines = hunks.iter().flat_map(|hunk| {
+            let start = hunk.new.start.min(last);
+            start..hunk.new.end.max(start + 1)
+        });
+        let marks = lines.filter_map(|line| {
+            let color = change_color(&self.theme.core, tab.line_change(line)?);
+            Some((line, color_to_rgb(color, &self.theme.palette)))
+        });
+        marks.collect()
     }
 
     /// 有错误或警告的行；同一行取最严重的。

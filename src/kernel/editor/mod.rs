@@ -2,6 +2,7 @@
 
 mod action;
 mod bracket;
+mod changes;
 mod diagnostics;
 mod edit;
 mod lines;
@@ -21,6 +22,7 @@ mod marked;
 
 pub use crate::kernel::language::LanguageId;
 pub use action::EditorAction;
+pub use changes::{LineChange, OldRow, TabChanges};
 pub use diagnostics::{TabDiagnostic, TabDiagnostics};
 pub use outline::{
     outline_ancestors_at, outline_for_tab, outline_index_at, OutlineItem, OutlineKind,

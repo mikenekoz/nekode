@@ -127,6 +127,8 @@ fn perf_command_label(command: &Command) -> &'static str {
         Command::OpenDiagnostics => "kernel.command.open_diagnostics",
         Command::NextProblem => "kernel.command.next_problem",
         Command::PrevProblem => "kernel.command.prev_problem",
+        Command::NextChange => "kernel.command.next_change",
+        Command::PrevChange => "kernel.command.prev_change",
         Command::CloseOverlay => "kernel.command.close_overlay",
         Command::Escape => "kernel.command.escape",
         _ => "kernel.command.other",
@@ -502,6 +504,7 @@ impl Store {
             _ if search_bar_visible => Command::EditorSearchBarClose,
             Some(tab) if tab.is_multi_cursor() => Command::RemoveSecondaryCursors,
             Some(tab) if tab.buffer.selection().is_some() => Command::ClearSelection,
+            Some(tab) if tab.changes().is_some_and(|c| c.has_open()) => Command::CloseChanges,
             _ => return DispatchResult::changed(false),
         };
         self.state.editor.apply_command(pane, command).into()
@@ -558,6 +561,8 @@ impl Store {
             }
             Command::NextProblem => self.go_to_problem(true),
             Command::PrevProblem => self.go_to_problem(false),
+            Command::NextChange => self.go_to_change(true),
+            Command::PrevChange => self.go_to_change(false),
             Command::CloseOverlay => DispatchResult::changed(self.close_overlay()),
             Command::SaveAndQuit => {
                 let quit = Some(Box::new(PendingAction::Quit));

@@ -11,6 +11,7 @@ fn source(text: &str) -> TileSource {
         rope: Rope::from_str(text),
         syntax: None,
         marks: BTreeMap::new(),
+        changes: BTreeMap::new(),
         ink: MinimapInk {
             text: (1, 2, 3),
             syntax: [(1, 2, 3); SyntaxColorGroup::COUNT],

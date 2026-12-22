@@ -42,7 +42,7 @@ mod util;
 
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
-    is_picture, FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState,
+    is_picture, FrameLayout, GitState, InteractionState, LspSyncState, MinimapState, OutlineState,
     PictureState, PreviewState, RenderCache, ScrollAxis, SmoothScroll, ThemeState, UiDisplayState,
 };
 
@@ -126,6 +126,7 @@ pub struct Workbench {
     outline: OutlineState,
     minimap: MinimapState,
     pictures: PictureState,
+    git: GitState,
     preview: PreviewState,
     recent_files: RecentFiles,
 }
@@ -141,6 +142,7 @@ impl Workbench {
 
         let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
+        let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
         let _ = kernel_services.register(ClipboardService::new());
         let _ = kernel_services.register(KeybindingService::new());
@@ -208,6 +210,7 @@ impl Workbench {
             outline: OutlineState::default(),
             minimap,
             pictures,
+            git,
             preview: PreviewState::default(),
             recent_files,
         };

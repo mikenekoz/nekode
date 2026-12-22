@@ -5,6 +5,7 @@
 
 use compact_str::CompactString;
 use ropey::Rope;
+use std::ops::Range;
 
 /// 从 `start`（字符偏移）开始，把 `deleted` 换成 `inserted`。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,19 @@ impl TextChange {
             offset
         }
     }
+}
+
+/// 所有改动一共碰到了 `after` 里的哪些字符。
+pub fn changed_span(changes: &[TextChange]) -> Option<Range<usize>> {
+    changes.iter().fold(None, |span, change| {
+        let (start, end) = (change.start, change.new_end());
+        Some(match span {
+            Some(Range { start: s, end: e }) => {
+                change.shift(s).min(start)..change.shift(e).max(end)
+            }
+            None => start..end,
+        })
+    })
 }
 
 /// 依次看每处改动，连同改动时的正文。`after` 是全部改完的正文。

@@ -15,9 +15,10 @@ mod picture;
 mod severity;
 
 pub use editor::{
-    compute_editor_pane_layout, cursor_position_editor, effective_viewport, hit_test_editor_mouse,
-    hit_test_editor_mouse_drag, hit_test_editor_vertical_scrollbar, hit_test_search_bar,
-    paint_editor_pane, vertical_scrollbar_metrics, EditorPaneLayout, EditorPaneRenderOptions,
+    change_button_at, change_color, compute_editor_pane_layout, cursor_position_editor,
+    effective_viewport, hit_test_editor_mouse, hit_test_editor_mouse_drag,
+    hit_test_editor_vertical_scrollbar, hit_test_search_bar, paint_editor_pane,
+    vertical_scrollbar_metrics, ChangeButton, EditorPaneLayout, EditorPaneRenderOptions,
     EditorVerticalScrollbarHitResult, MinimapInk, MinimapTile, MinimapView, ScreenLines,
     SearchBarHitResult, TabRow, TabRowHit, TileSource, TransientRowHighlight,
     VerticalScrollbarMetrics, MINIMAP_COLS, MINIMAP_TILE_ROWS,

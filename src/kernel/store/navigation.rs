@@ -30,6 +30,17 @@ impl super::Store {
         }
     }
 
+    pub(super) fn go_to_change(&mut self, forward: bool) -> DispatchResult {
+        let next = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.next_change(tab.buffer.cursor().0, forward));
+        match next {
+            Some(line) => self.jump_to_line(line, None),
+            None => self.show_notice("No changes since the last commit".to_string()),
+        }
+    }
+
     pub(super) fn step_jump(&mut self, backward: bool) -> DispatchResult {
         let here = self.here();
         let Some(place) = self.state.jumps.step(backward, here) else {

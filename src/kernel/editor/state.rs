@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use unicode_xid::UnicodeXID;
 
+use super::changes::TabChanges;
 use super::diagnostics::TabDiagnostics;
 use super::search::SearchedText;
 use super::snippet::SnippetSession;
@@ -88,8 +89,8 @@ impl Default for SearchBarState {
 pub struct EditorViewportState {
     /// 屏幕最上面是源码的第几行。
     pub line_offset: usize,
-    /// 这一行自己和它下面空出来的行里，已经滚出屏幕的有几行。
-    pub part_offset: usize,
+    /// 从它的哪一行开始：0 是文字，负数是上面的旧内容，正数是下面的图片。
+    pub part_offset: isize,
     pub height: usize,
     pub horiz_offset: u32,
     pub width: usize,
@@ -143,6 +144,7 @@ pub struct EditorTabState {
     pub buffer: TextBuffer,
     pub viewport: EditorViewportState,
     pub extra_rows: ExtraRows,
+    pub(super) changes: Option<TabChanges>,
     pub history: EditHistory,
     pub dirty: bool,
     pub edit_version: u64,
@@ -193,6 +195,7 @@ impl EditorTabState {
                 ..EditorViewportState::default()
             },
             extra_rows: ExtraRows::new(),
+            changes: None,
             history: EditHistory::default(),
             dirty: false,
             edit_version: 0,
@@ -599,6 +602,7 @@ impl EditorTabState {
         self.inlay_hints = None;
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
+        self.refresh_changes();
         self.keep_cursor_in_view(config.tab_size);
     }
 }

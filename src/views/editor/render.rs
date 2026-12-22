@@ -17,6 +17,7 @@ use crate::views::severity_color;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
+use super::changes::{change_color, paint_change_mark, paint_old_rows};
 use super::diagnostics::{paint_diagnostic_message, LineDiagnostics};
 use super::layout::{vertical_scrollbar_metrics, EditorPaneLayout, VerticalScrollbarMetrics};
 use super::search_bar_layout::{
@@ -329,6 +330,9 @@ fn paint_editor_body(
         },
     );
 
+    let columns = (horiz_offset, config.tab_size);
+    paint_old_rows(painter, layout, tab, &rows, columns, theme);
+
     // 固定住的函数头换个底色，和下面滚动的正文分开。
     let header = Rect::new(
         layout.editor_area.x,
@@ -419,13 +423,20 @@ fn paint_gutter(
         // Reserve last column for the fold marker.
         if area.w >= 1 {
             let x = right.saturating_sub(1);
+            let change = tab.line_change(line);
             if let Some(marker) = tab.fold_marker_char(line.min(u32::MAX as usize) as u32) {
+                let style = match change {
+                    Some(change) => style.fg(change_color(theme, change)),
+                    None => style,
+                };
                 painter.text_clipped(
                     Pos::new(x, y),
                     marker.to_string(),
                     style,
                     Rect::new(x, y, 1, 1),
                 );
+            } else if let Some(change) = change {
+                paint_change_mark(painter, Rect::new(x, y, 1, 1), change, theme);
             }
         }
 
@@ -485,6 +496,8 @@ struct ContentRow<'a> {
     selected: Vec<(usize, usize)>,
     /// 查找到的内容在行内的字节范围，以及是不是当前这一处。
     matches: Vec<(Range<usize>, bool)>,
+    /// 摊开的改动里加上的字节。
+    added: Vec<Range<usize>>,
 }
 
 impl ContentRow<'_> {
@@ -510,13 +523,15 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         let matches = matches.take_while(|(_, found)| found.line == row);
         // 刚跳转到的那一行亮一下（不做常驻的当前行高亮）。
         let is_target = ctx.transient_row_highlight.is_some_and(|h| h.row == row);
+        let added = tab.added_words(row);
         let content = ContentRow {
             row,
             area: Rect::new(ctx.area.x, y, ctx.area.w, 1),
             line: &line,
-            base: match is_target {
-                true => base.bg(theme.search_current_match_bg),
-                false => base,
+            base: match (is_target, &added) {
+                (true, _) => base.bg(theme.search_current_match_bg),
+                (_, Some(_)) => base.bg(theme.added_bg),
+                _ => base,
             },
             selected: selected_columns(tab.selections(), row),
             matches: matches
@@ -525,8 +540,9 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
                     (bytes, ctx.current_match_index == Some(first_match + index))
                 })
                 .collect(),
+            added: added.unwrap_or_default(),
         };
-        if is_target {
+        if content.base != base {
             painter.fill_rect(content.area, content.base);
         }
 
@@ -606,6 +622,9 @@ fn paint_source_row(
             } else {
                 if let Some(span) = highlights.peek().filter(|span| span.start <= cell.byte) {
                     style = style.fg(theme.syntax_fg(span.kind.color_group()));
+                }
+                if content.added.iter().any(|added| added.contains(&cell.byte)) {
+                    style = style.bg(theme.added_word_bg);
                 }
                 if let Some((_, is_current)) = matches.peek().filter(|(m, _)| m.start <= cell.byte)
                 {

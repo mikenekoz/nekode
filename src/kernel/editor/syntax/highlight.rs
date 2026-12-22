@@ -56,6 +56,7 @@ pub fn highlight_lines(
 }
 
 /// 单独一段代码，例如 Markdown 里的代码块。
+#[derive(Debug)]
 pub struct CodeSnippet {
     language: LanguageId,
     text: Rope,

@@ -105,6 +105,8 @@ pub struct TileSource {
     pub syntax: Option<(LanguageId, SyntaxTrees)>,
     /// 有问题的行和标记颜色，以整行着色标出。
     pub marks: BTreeMap<usize, Rgb>,
+    /// 和上次提交不一样的行，在左边标一道。
+    pub changes: BTreeMap<usize, Rgb>,
     pub ink: MinimapInk,
 }
 
@@ -160,6 +162,7 @@ impl MinimapTile {
 struct LineInk {
     cols: [(Rgb, u8); TEXT_COLS],
     mark: Option<Rgb>,
+    change: Option<Rgb>,
 }
 
 fn sample_lines(source: &TileSource, lines: Range<usize>) -> Vec<LineInk> {
@@ -179,6 +182,7 @@ fn sample_lines(source: &TileSource, lines: Range<usize>) -> Vec<LineInk> {
             &source.ink,
         ),
         mark: source.marks.get(&line).copied(),
+        change: source.changes.get(&line).copied(),
     };
     (start..end).map(sample).collect()
 }
@@ -230,6 +234,7 @@ fn draw_pixels(lines: &[LineInk], (cell_w, cell_h): (u16, u16)) -> Image {
     let height = TILE_ROWS * cell_h as usize;
     let tile_lines = TILE_ROWS * MinimapTile::lines_per_row(true);
     let col_at = |x: usize| x * TEXT_COLS / width;
+    let change_width = (cell_w as usize / 3).max(2);
     let mut pixels = vec![0; width * height * 4];
 
     for (i, line) in lines.iter().enumerate() {
@@ -248,6 +253,10 @@ fn draw_pixels(lines: &[LineInk], (cell_w, cell_h): (u16, u16)) -> Image {
                 let (color, alpha) = match line.mark {
                     Some(mark) => (blend(mark, color, alpha), alpha.max(MARK_ALPHA)),
                     None => (color, alpha),
+                };
+                let (color, alpha) = match line.change {
+                    Some(change) if x < change_width => (change, 255),
+                    _ => (color, alpha),
                 };
                 pixel.copy_from_slice(&[color.0, color.1, color.2, alpha]);
             }
@@ -298,6 +307,11 @@ fn draw_dots(lines: &[LineInk], text: Rgb) -> Vec<DotCell> {
                         *colors.entry(color).or_default() += 1;
                     }
                 }
+            }
+            let change = rows.iter().find_map(|line| line.change);
+            if let Some(change) = change.filter(|_| cell == 0) {
+                cells.push(('▎', change));
+                continue;
             }
             let mark = rows.iter().find_map(|line| line.mark);
             let common = colors.into_iter().max_by_key(|(_, count)| *count);

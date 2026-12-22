@@ -39,6 +39,9 @@ pub enum DocSpanKind {
     /// 查找到的内容，`true` 是当前这一处。
     Match(bool),
     Selection,
+    /// 改过的行里去掉和加上的词。
+    Removed,
+    Added,
 }
 
 /// 从 `display` 起的文字对应原文的 `source`，一直到下一条为止。
@@ -176,6 +179,8 @@ impl DocSpanKind {
             Self::Syntax(kind) => style.fg(theme.syntax_fg(kind.color_group())),
             Self::Match(true) => style.bg(theme.search_current_match_bg),
             Self::Match(false) => style.bg(theme.search_match_bg),
+            Self::Removed => style.bg(theme.deleted_word_bg),
+            Self::Added => style.bg(theme.added_word_bg),
             Self::Selection => Style::default()
                 .bg(theme.palette_selected_bg)
                 .fg(theme.palette_selected_fg),

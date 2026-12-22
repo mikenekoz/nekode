@@ -6,6 +6,7 @@
 
 mod background;
 mod frame_layout;
+mod git;
 mod interaction;
 mod lsp_sync;
 mod minimap;
@@ -19,6 +20,7 @@ mod ui_display;
 
 use background::Background;
 pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
+pub(in crate::app::workbench) use git::GitState;
 pub(in crate::app::workbench) use interaction::InteractionState;
 pub(in crate::app::workbench) use lsp_sync::LspSyncState;
 pub(in crate::app::workbench) use minimap::MinimapState;

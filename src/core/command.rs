@@ -173,6 +173,15 @@ pub enum Command {
     OpenDiagnostics,
     NextProblem,
     PrevProblem,
+
+    // ==================== 和上次提交相比的改动 ====================
+    NextChange,
+    PrevChange,
+    /// 摊开或收起光标处改动之前的内容。
+    ToggleChange,
+    CloseChanges,
+    RevertChange,
+
     CloseOverlay,
     ReloadSettings,
     OpenSettings,
@@ -313,6 +322,11 @@ impl Command {
             "openDiagnostics" => Command::OpenDiagnostics,
             "nextProblem" => Command::NextProblem,
             "prevProblem" => Command::PrevProblem,
+            "nextChange" => Command::NextChange,
+            "prevChange" => Command::PrevChange,
+            "toggleChange" => Command::ToggleChange,
+            "closeChanges" => Command::CloseChanges,
+            "revertChange" => Command::RevertChange,
             "closeOverlay" => Command::CloseOverlay,
             "reloadSettings" => Command::ReloadSettings,
             "openSettings" => Command::OpenSettings,
