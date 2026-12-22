@@ -353,13 +353,12 @@ pub(super) fn definition_target(
 pub(super) fn completion_items(
     response: lsp_types::CompletionResponse,
 ) -> (Vec<LspCompletionItem>, bool) {
-    const MAX_ITEMS: usize = 200;
     let (items, is_incomplete) = match response {
         lsp_types::CompletionResponse::Array(items) => (items, false),
         lsp_types::CompletionResponse::List(list) => (list.items, list.is_incomplete),
     };
-    let is_incomplete = is_incomplete || items.len() > MAX_ITEMS;
-    let items = items.into_iter().take(MAX_ITEMS).filter_map(|mut item| {
+    // 有的服务器不看打了什么，全都给出来；这里不知道该留哪些，不能截断。
+    let items = items.into_iter().filter_map(|mut item| {
         let label = non_blank(std::mem::take(&mut item.label))?
             .trim()
             .to_string();
@@ -650,8 +649,41 @@ pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {
     let completion = lsp_types::CompletionClientCapabilities {
         completion_item: Some(lsp_types::CompletionItemCapability {
             snippet_support: Some(true),
+            // 说明和自动加的 import 可以晚点再给。`detail` 每一行都要显示，不能晚。
+            resolve_support: Some(lsp_types::CompletionItemCapabilityResolveSupport {
+                properties: vec!["documentation".into(), "additionalTextEdits".into()],
+            }),
             ..Default::default()
         }),
+        ..Default::default()
+    };
+    // 不声明的话，服务器只会给命令，rust-analyzer 干脆什么都不给。
+    let code_action = lsp_types::CodeActionClientCapabilities {
+        code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+            code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                value_set: [
+                    "quickfix",
+                    "refactor",
+                    "refactor.extract",
+                    "refactor.inline",
+                    "refactor.rewrite",
+                    "source",
+                    "source.organizeImports",
+                ]
+                .map(String::from)
+                .to_vec(),
+            },
+        }),
+        is_preferred_support: Some(true),
+        ..Default::default()
+    };
+    let workspace_edit = lsp_types::WorkspaceEditClientCapabilities {
+        document_changes: Some(true),
+        resource_operations: Some(vec![
+            lsp_types::ResourceOperationKind::Create,
+            lsp_types::ResourceOperationKind::Rename,
+            lsp_types::ResourceOperationKind::Delete,
+        ]),
         ..Default::default()
     };
 
@@ -690,6 +722,7 @@ pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {
     lsp_types::ClientCapabilities {
         workspace: Some(lsp_types::WorkspaceClientCapabilities {
             apply_edit: Some(true),
+            workspace_edit: Some(workspace_edit),
             configuration: Some(true),
             symbol: Some(workspace_symbol),
             ..Default::default()
@@ -699,6 +732,7 @@ pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {
             definition: Some(definition),
             implementation: Some(implementation),
             completion: Some(completion),
+            code_action: Some(code_action),
             signature_help: Some(signature_help),
             document_symbol: Some(document_symbol),
             inlay_hint: Some(inlay_hint),

@@ -326,7 +326,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 * **多语言语法高亮**：主要基于 tree-sitter，支持 Rust、Go、Python、JavaScript、TypeScript（含 JSX/TSX）、Java、C、C++、CUDA（`.cu`/`.cuh`）、JSON、YAML、TOML、HTML（含内嵌 CSS/JS）、XML、CSS、SQL、Bash、Lua、CMake、Makefile、Dockerfile（含内嵌的 shell 命令）。C、C++ 和 CUDA 里的内嵌汇编、`#pragma unroll`、导出宏不会再打乱后面的高亮。另有括号配对高亮和缩进引导线。
 * **Markdown 所见即所得**：非光标所在行按渲染效果显示（隐藏标记符号、应用格式），光标所在行显示源码，文件内容始终是原始 Markdown。写明语言的代码块按那种语言高亮，表格自动对齐。单独占一行的图片（`![说明](路径)` 或 `<img src="路径">`）直接显示在那一行下面，网上的图片不会下载。
 * **数学公式**：Markdown 里的 `$…$`、`$$…$$` 和 `math` 代码块按 LaTeX 排好版显示。Ghostty 和 kitty 里画成图片，其他终端用字符拼；夹在文字里、缩进一行后看不清的也用字符。光标进入公式时露出原文，排好的样子在下面边打字边更新；写错时标红并说明原因。支持 KaTeX 的常用命令，由 [RaTeX](https://crates.io/crates/ratex-parser) 排版。
-* **多语言 LSP 支持（可选）**：为 Rust、Go、Python、JS/TS、Java、C、C++ 提供诊断、悬停、补全（含代码片段）、签名帮助、跳转定义、查找引用、重命名、Code Action、格式化、文档 / 工作区符号、Inlay Hints 和代码折叠。
+* **多语言 LSP 支持（可选）**：为 Rust、Go、Python、JS/TS、Java、C、C++ 提供诊断、悬停、补全（含代码片段和自动导入）、签名帮助、跳转定义、查找引用、重命名、Code Action、格式化、文档 / 工作区符号、Inlay Hints 和代码折叠。
   * monorepo 友好：按语言“就近 marker”识别 root，并按 (language, root) 启动 / 复用 server。
   * server 自动发现：优先使用项目内 `node_modules/.bin` 与 Python 虚拟环境（如果存在）。
   * 补全排序会记住你常选的条目，保存在 `completion_rank.json`。

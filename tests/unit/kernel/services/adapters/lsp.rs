@@ -700,3 +700,36 @@ fn missing_server_is_looked_up_once_until_settings_are_reloaded() {
     service.reconfigure(LspLaunchSettings::default());
     assert!(service.client_for(&file).is_some());
 }
+
+#[test]
+fn long_completion_lists_are_kept_whole() {
+    let items = (0..1000).map(|index| json!({ "label": format!("item{index:04}") }));
+    let list = json!(items.collect::<Vec<_>>());
+    let action = action_for(LspRequestKind::Completion, list, UTF8);
+    let Some(Action::LspCompletion {
+        items,
+        is_incomplete,
+    }) = action
+    else {
+        panic!("expected a list");
+    };
+    assert_eq!((items.len(), is_incomplete), (1000, false));
+}
+
+#[test]
+fn servers_are_told_what_the_editor_can_apply() {
+    let can = json!(convert::client_capabilities());
+    let actions = &can["textDocument"]["codeAction"];
+    let kinds = &actions["codeActionLiteralSupport"]["codeActionKind"]["valueSet"];
+    assert!(kinds.as_array().unwrap().contains(&json!("quickfix")));
+    assert!(actions["resolveSupport"].is_null());
+    let edit = &can["workspace"]["workspaceEdit"];
+    assert_eq!(edit["documentChanges"], json!(true));
+    let operations = &edit["resourceOperations"];
+    assert_eq!(*operations, json!(["create", "rename", "delete"]));
+    let late = &can["textDocument"]["completion"]["completionItem"]["resolveSupport"];
+    assert_eq!(
+        late["properties"],
+        json!(["documentation", "additionalTextEdits"])
+    );
+}
