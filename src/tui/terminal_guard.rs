@@ -66,6 +66,46 @@ impl CrosstermTerminalOps {
     }
 }
 
+/// 把终端恢复成原来的样子，哪一步失败了都接着做后面的，返回第一个错误。
+///
+/// 先让终端不再报告鼠标，再退出原始模式（`leave_raw_mode`）：反过来的话，这中间送到的
+/// 报告会显示在命令行上，还会被当成用户打的字。
+fn give_back(
+    out: &mut impl Write,
+    keyboard: KeyboardProtocol,
+    leave_raw_mode: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    use crossterm::{
+        cursor,
+        event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture},
+        execute,
+        style::Print,
+        terminal::{EndSynchronizedUpdate, LeaveAlternateScreen},
+    };
+
+    let written = execute!(
+        out,
+        EndSynchronizedUpdate,
+        DisableMouseCapture,
+        DisableFocusChange,
+        // 键盘协议的状态按屏幕保存，必须在离开备用屏幕之前撤销。
+        Print(keyboard.disable_sequence()),
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Print(RESTORE_TITLE),
+        cursor::SetCursorStyle::DefaultUserShape
+    );
+    let left = leave_raw_mode();
+    written.and(left)
+}
+
+/// 还没读的输入也丢掉，那是退出之前的鼠标报告。
+fn leave_raw_mode() -> io::Result<()> {
+    // SAFETY: 只传标准输入的描述符；它不是终端时出错返回，没有别的影响。
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+    crossterm::terminal::disable_raw_mode()
+}
+
 impl TerminalOps for CrosstermTerminalOps {
     fn setup(&self) -> io::Result<()> {
         use crossterm::{
@@ -94,42 +134,10 @@ impl TerminalOps for CrosstermTerminalOps {
     }
 
     fn restore(&self) -> io::Result<()> {
-        use crossterm::{
-            cursor,
-            event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture},
-            execute,
-            style::Print,
-            terminal::{disable_raw_mode, EndSynchronizedUpdate, LeaveAlternateScreen},
-        };
-
-        // Best-effort restore: try all steps even if one fails.
-        let mut first_err: Option<io::Error> = None;
-
-        if let Err(err) = disable_raw_mode() {
-            first_err.get_or_insert(err);
-        }
-        // 键盘协议的状态按屏幕保存，必须在离开备用屏幕之前撤销。
         let keyboard = self.swap_keyboard(KeyboardProtocol::Legacy);
-        if let Err(err) = execute!(
-            io::stdout(),
-            EndSynchronizedUpdate,
-            Print(keyboard.disable_sequence()),
-            DisableFocusChange,
-            DisableBracketedPaste,
-            LeaveAlternateScreen,
-            DisableMouseCapture,
-            Print(RESTORE_TITLE),
-            cursor::SetCursorStyle::DefaultUserShape
-        ) {
-            first_err.get_or_insert(err);
-        }
-
+        let restored = give_back(&mut io::stdout(), keyboard, leave_raw_mode);
         self.stderr.lock().unwrap_or_else(|e| e.into_inner()).take();
-
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        restored
     }
 
     fn enable_keyboard(&self, protocol: KeyboardProtocol) -> io::Result<()> {
