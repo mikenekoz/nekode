@@ -117,18 +117,18 @@ impl Workbench {
     }
 
     /// 批注列表里的单键操作。返回有没有用上。
-    pub(super) fn handle_notes_list_key(&mut self, key: &str) -> bool {
+    pub(super) fn handle_notes_list_key(&mut self, key: char) -> bool {
         match key {
-            "e" => self.dispatch_note(NoteAction::EditSelected),
-            "d" => self.dispatch_note(NoteAction::DeleteSelected),
-            "D" => self.dispatch_note(NoteAction::ClearAll),
-            "y" => {
+            'e' => self.dispatch_note(NoteAction::EditSelected),
+            'd' => self.dispatch_note(NoteAction::DeleteSelected),
+            'D' => self.dispatch_note(NoteAction::ClearAll),
+            'y' => {
                 self.run_command(Command::CopyNotes);
             }
-            "j" => {
+            'j' => {
                 self.run_command(Command::SearchResultsMoveDown);
             }
-            "k" => {
+            'k' => {
                 self.run_command(Command::SearchResultsMoveUp);
             }
             _ => return false,

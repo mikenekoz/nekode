@@ -124,11 +124,7 @@ impl Workbench {
 
     /// 焦点在编辑区，上面也没有盖着弹窗。
     fn editor_in_front(&self) -> bool {
-        let ui = &self.store.state().ui;
-        ui.focus == FocusTarget::Editor
-            && !ui.command_line.active
-            && !ui.input_dialog.visible
-            && ui.confirm_dialog.is_none()
+        self.store.state().ui.focus == FocusTarget::Editor && self.top_layer().is_none()
     }
 
     pub(super) fn sync_lsp(&mut self) {

@@ -1,3 +1,4 @@
+use super::super::layer::Layer;
 use super::super::state::Step;
 use super::super::Workbench;
 use crate::app::EventResult;
@@ -21,28 +22,24 @@ impl Workbench {
     pub(in super::super) fn handle_paste(&mut self, text: &str) -> EventResult {
         let _scope = perf::scope("input.paste");
         self.vim.record(Step::Pasted(text.to_string()));
-        if self.store.state().ui.context_menu.visible {
+        if self.top_layer() == Some(Layer::ContextMenu) {
             self.dispatch_kernel(KernelAction::ContextMenuClose);
         }
-        let ui = &self.store.state().ui;
-        let is_asking = ui.input_dialog.visible || ui.confirm_dialog.is_some();
-        if self.is_writing_note() && !is_asking && self.pictures.viewing.is_none() {
-            self.paste_into_note(text);
-            return EventResult::Consumed;
-        }
-        if self.pictures.viewing.is_some() || self.review.is_open {
-            return EventResult::Ignored;
-        }
-        // 弹窗盖在编辑器上面：粘贴给弹窗里的输入框，绝不能漏进下面的文件。
-        let ui = &self.store.state().ui;
-        if ui.input_dialog.visible {
-            for ch in single_line_paste(text).chars() {
-                self.dispatch_kernel(KernelAction::InputDialogAppend(ch));
+        // 粘贴给最上面的那一个，绝不能漏进下面的文件。
+        match self.top_layer() {
+            Some(Layer::ConfirmDialog) => return EventResult::Consumed,
+            Some(Layer::InputDialog) => {
+                for ch in single_line_paste(text).chars() {
+                    self.dispatch_kernel(KernelAction::InputDialogAppend(ch));
+                }
+                return EventResult::Consumed;
             }
-            return EventResult::Consumed;
-        }
-        if ui.confirm_dialog.is_some() {
-            return EventResult::Consumed;
+            Some(Layer::Note) => {
+                self.paste_into_note(text);
+                return EventResult::Consumed;
+            }
+            Some(Layer::Picture | Layer::Review) => return EventResult::Ignored,
+            Some(Layer::CommandLine | Layer::Overlay | Layer::ContextMenu) | None => {}
         }
 
         self.leave_hovered_tree();

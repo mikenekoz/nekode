@@ -2680,6 +2680,35 @@ fn open_review(test: &crate::test_support::TestRepo) -> (Workbench, mpsc::Receiv
 }
 
 #[test]
+fn pasting_over_the_review_goes_to_what_is_on_top() {
+    let test = crate::test_support::TestRepo::with_files(&[("a.txt", "a\n")]);
+    test.write("a.txt", "b\n");
+    let (mut workbench, _rx) = open_review(&test);
+    paste(&mut workbench, "ignored");
+    workbench.run_command(Command::OpenCommandLine);
+    paste(&mut workbench, "reload\n");
+    assert_eq!(workbench.store.state().ui.command_line.input, "reload");
+    assert!(workbench.review.is_open);
+}
+
+#[test]
+fn the_cursor_is_hidden_while_a_question_is_asked() {
+    let (_dir, mut workbench) = workbench_with_file("text");
+    paste(&mut workbench, "new ");
+    let cursor = |workbench: &mut Workbench| {
+        let mut backend = TestBackend::new(80, 24);
+        workbench.render(&mut backend, Rect::new(0, 0, 80, 24));
+        backend.cursor()
+    };
+    assert!(cursor(&mut workbench).is_some());
+    workbench.run_command(Command::CloseTab);
+    assert!(workbench.store.state().ui.confirm_dialog.is_some());
+    assert_eq!(cursor(&mut workbench), None);
+    press(&mut workbench, KeyCode::Esc);
+    assert!(cursor(&mut workbench).is_some());
+}
+
+#[test]
 fn review_reverts_one_change_and_undoes_it() {
     use crate::test_support::TestRepo;
     let (old, new) = ("a\nb\nc\nd\ne\nf\ng\nh\ni\n", "a\nB\nc\nd\ne\nf\ng\nH\ni\n");

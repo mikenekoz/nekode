@@ -461,6 +461,26 @@ fn the_list_shows_every_note_and_jumps_to_old_code() {
 }
 
 #[test]
+fn pasted_text_is_not_a_key_in_the_notes_list() {
+    let mut screen = Screen::new(false, (100, 30));
+    screen
+        .open("src/main.rs")
+        .add()
+        .type_text("第一条")
+        .press(KeyCode::Enter);
+    screen.workbench.run_command(Command::ShowNotes);
+    for text in ["d", "D", "e"] {
+        screen.workbench.handle_paste(text);
+        assert_eq!(screen.notes().len(), 1, "{text}");
+        let overlay = &screen.workbench.store.state().ui.overlay;
+        assert!(overlay.is_visible(), "{text}");
+        assert!(screen.workbench.store.state().ui.confirm_dialog.is_none());
+    }
+    screen.type_text("d");
+    assert_eq!(screen.notes().len(), 0);
+}
+
+#[test]
 fn a_tiny_window_still_works() {
     for size in [(30, 10), (12, 6), (4, 3)] {
         let mut screen = Screen::new(false, size);

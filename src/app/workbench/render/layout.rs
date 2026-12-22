@@ -1,4 +1,5 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
+use super::super::layer::Layer;
 use super::super::Workbench;
 use crate::core::perf;
 use crate::core::vim::VimMode;
@@ -232,24 +233,12 @@ fn paint_drag_chip(painter: &mut Painter, screen: Rect, mouse: Pos, label: &str,
 }
 
 pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
-    if workbench.store.state().ui.input_dialog.visible {
-        return workbench.input_dialog_cursor();
-    }
-
-    if workbench.store.state().ui.context_menu.visible || workbench.pictures.viewing.is_some() {
-        return None;
-    }
-
-    if workbench.store.state().ui.command_line.active {
-        return workbench.command_line_cursor();
-    }
-
-    if workbench.is_writing_note() {
-        return workbench.note_bar_cursor();
-    }
-
-    if workbench.review.is_open {
-        return None;
+    match workbench.top_layer() {
+        Some(Layer::InputDialog) => return workbench.input_dialog_cursor(),
+        Some(Layer::CommandLine) => return workbench.command_line_cursor(),
+        Some(Layer::Note) => return workbench.note_bar_cursor(),
+        Some(_) => return None,
+        None => {}
     }
 
     match workbench.store.state().ui.focus {

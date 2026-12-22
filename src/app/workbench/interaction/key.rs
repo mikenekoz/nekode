@@ -146,11 +146,15 @@ impl Workbench {
         let Some(ch) = typed_char(event) else {
             return EventResult::Ignored;
         };
+        let list = self.store.state().ui.overlay.active;
         let handled = match (ch, context) {
             ('1'..='9', _) if self.open_recent_file(ch as usize - '1' as usize) => true,
             (_, KeybindingContext::Editor) => {
                 self.run_key_command(Command::InsertChar(ch));
                 true
+            }
+            (_, KeybindingContext::Overlay) if list == Some(OverlayKind::Notes) => {
+                self.handle_notes_list_key(ch)
             }
             _ => self.type_into_line(context, ch.encode_utf8(&mut [0; 4])),
         };
@@ -410,9 +414,6 @@ impl Workbench {
                 for ch in text.chars() {
                     self.dispatch_kernel(KernelAction::CommandLineAppend(ch));
                 }
-            }
-            KeybindingContext::Overlay if overlay == Some(OverlayKind::Notes) => {
-                return self.handle_notes_list_key(text);
             }
             KeybindingContext::Overlay if takes_input => {
                 self.dispatch_kernel(KernelAction::OverlayInput(text.to_string()));
