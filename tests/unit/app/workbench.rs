@@ -2856,6 +2856,29 @@ fn a_change_taller_than_the_screen_keeps_its_buttons() {
     assert!(!workbench.review.is_open);
 }
 
+#[test]
+fn dragging_out_of_the_text_still_ends_where_the_button_is_released() {
+    let code = "struct Alpha;\n\nimpl Alpha {\n    fn beta(&self) {}\n}\n".repeat(30);
+    let (_dir, mut workbench) = workbench_with_rust_file(&code);
+    let rows = screen(&mut workbench, 120, 30);
+    let (x, y) = find_on_screen(&rows, "fn beta").unwrap();
+    let outline = workbench.frame_layout.outline_list_area.unwrap();
+    assert!(outline.x < x && (outline.y..outline.bottom()).contains(&(y + 1)));
+    let left = MouseButton::Left;
+    workbench.handle_input(&mouse(MouseEventKind::Down(left), x + 3, y));
+    workbench.handle_input(&mouse(MouseEventKind::Drag(left), outline.x, y + 1));
+    let tab = workbench.active_editor_tab().unwrap();
+    let selection = tab.buffer.selection().expect("still selecting");
+    assert_eq!(selection.cursor(), (4, 0));
+    workbench.handle_input(&mouse(MouseEventKind::Up(left), outline.x, y + 1));
+    assert!(!workbench.interaction.is_dragging_in_editor());
+
+    // 滚动条也一样。
+    workbench.interaction.editor_scrollbar_drag = Some(0);
+    workbench.handle_input(&mouse(MouseEventKind::Up(left), outline.x, y + 1));
+    assert_eq!(workbench.interaction.editor_scrollbar_drag, None);
+}
+
 /// 打开着这些文件，最后一个在前面。
 fn with_files(dir: &Path, files: &[(&str, &str)]) -> (Workbench, mpsc::Receiver<AppMessage>) {
     let (runtime, rx) = create_test_runtime();

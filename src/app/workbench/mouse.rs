@@ -47,6 +47,11 @@ impl Workbench {
         if ui.overlay.is_visible() {
             return MouseTarget::Overlay;
         }
+        // 在编辑区里开始的拖动，经过哪里都归编辑区，松手也要让它知道。
+        let is_held = matches!(event.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
+        if is_held && !self.review.is_open && self.interaction.is_dragging_in_editor() {
+            return MouseTarget::Focused;
+        }
         // 从代码里拖出来的选区经过批注栏时，仍归代码那边管。
         let is_dragging = self.ui_runtime.capture().is_some() || self.review.is_dragging();
         let note_bar = self.frame_layout.note_bar.as_ref();

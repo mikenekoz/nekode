@@ -19,3 +19,12 @@ pub(in crate::app::workbench) struct InteractionState {
     /// 文件树的焦点是指针移过去带来的，没有点过。
     pub(in crate::app::workbench) tree_is_hovered: bool,
 }
+
+impl InteractionState {
+    /// 正在编辑区里拖着选字，或者拖滚动条、小地图。
+    pub(in crate::app::workbench) fn is_dragging_in_editor(&self) -> bool {
+        self.editor_mouse.dragging()
+            || self.editor_scrollbar_drag.is_some()
+            || self.minimap_drag.is_some()
+    }
+}
