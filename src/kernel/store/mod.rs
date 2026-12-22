@@ -333,6 +333,15 @@ impl Store {
 
     pub fn dispatch(&mut self, action: Action) -> DispatchResult {
         let _action_scope = perf::scope(perf_action_label(&action));
+        let mut result = self.reduce(action);
+        // 焦点去了别处，浮层就收起来，免得盖住正在用的地方。
+        if self.state.ui.focus != FocusTarget::Overlay {
+            result.state_changed |= self.state.ui.overlay.close();
+        }
+        result
+    }
+
+    fn reduce(&mut self, action: Action) -> DispatchResult {
         match action {
             Action::RunCommand(cmd) => {
                 let _command_scope = perf::scope(perf_command_label(&cmd));

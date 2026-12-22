@@ -1,7 +1,7 @@
 use crate::core::edit::Motion;
 use crate::core::Command;
-use crate::kernel::services::ports::EditorConfig;
-use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, Store};
+use crate::kernel::services::ports::{EditorConfig, LspCodeAction};
+use crate::kernel::{Action, AppState, EditorAction, Effect, FocusTarget, LocationItem, Store};
 use crate::models::FileTree;
 use std::path::PathBuf;
 
@@ -84,4 +84,57 @@ fn searching_with_a_selection_looks_for_it() {
     }));
     run(&mut store, Command::SelectAll);
     assert!(run(&mut store, Command::FocusSearch).is_empty());
+}
+
+#[test]
+fn a_list_closes_as_soon_as_something_else_has_the_focus() {
+    let mut store = store();
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: PathBuf::from("/ws/a.rs"),
+        content: "one\ntwo".to_string(),
+    }));
+    let actions = Action::LspCodeActions {
+        items: vec![LspCodeAction {
+            title: "Fix".to_string(),
+            kind: None,
+            is_preferred: false,
+            edit: None,
+            command: None,
+        }],
+    };
+    let places = Action::LspReferences {
+        items: vec![LocationItem {
+            path: PathBuf::from("/ws/a.rs"),
+            line: 1,
+            column: 0,
+        }],
+    };
+    let leaving = [
+        (
+            actions,
+            Command::SearchResultsOpenSelected,
+            FocusTarget::Editor,
+        ),
+        (
+            places.clone(),
+            Command::SearchResultsOpenSelected,
+            FocusTarget::Editor,
+        ),
+        (
+            places.clone(),
+            Command::OpenCommandLine,
+            FocusTarget::CommandLine,
+        ),
+        (places, Command::FocusEditor, FocusTarget::Editor),
+    ];
+    for (list, command, focus) in leaving {
+        let _ = store.dispatch(list);
+        assert!(store.state().ui.overlay.is_visible());
+        let name = format!("{command:?}");
+        run(&mut store, command);
+        assert!(!store.state().ui.overlay.is_visible(), "{name}");
+        assert_eq!(store.state().ui.focus, focus, "{name}");
+        run(&mut store, Command::Escape);
+    }
 }
