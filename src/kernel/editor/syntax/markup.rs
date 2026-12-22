@@ -1,32 +1,5 @@
-use crate::kernel::language::LanguageId;
-use ropey::Rope;
-use tree_sitter::Node;
-
+use super::util::NodePath;
 use super::HighlightKind;
-
-pub(super) fn classify_markup(
-    node: Node<'_>,
-    _rope: &Rope,
-    _lang: LanguageId,
-) -> Option<HighlightKind> {
-    classify_markup_node(node)
-}
-
-pub(super) fn classify_css(
-    node: Node<'_>,
-    _rope: &Rope,
-    _lang: LanguageId,
-) -> Option<HighlightKind> {
-    classify_css_node(node)
-}
-
-pub(super) fn classify_bash(
-    node: Node<'_>,
-    _rope: &Rope,
-    _lang: LanguageId,
-) -> Option<HighlightKind> {
-    classify_bash_node(node)
-}
 
 pub(super) fn is_bash_keyword(kind: &str) -> bool {
     matches!(
@@ -55,7 +28,7 @@ pub(super) fn is_bash_keyword(kind: &str) -> bool {
     )
 }
 
-fn classify_markup_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify_markup(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "tag_name" => Some(HighlightKind::Tag),
         "attribute_name" => Some(HighlightKind::TagAttribute),
@@ -67,7 +40,7 @@ fn classify_markup_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_xml_name_node(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_xml_name_node(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         // XML tag names inside start/end/empty tags.
@@ -78,7 +51,7 @@ fn classify_xml_name_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_css_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify_css(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "tag_name"
         | "class_name"
@@ -93,7 +66,7 @@ fn classify_css_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_bash_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify_bash(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "command_name" => Some(HighlightKind::Function),
         "variable_name" => Some(HighlightKind::Variable),

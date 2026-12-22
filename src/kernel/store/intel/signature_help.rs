@@ -17,12 +17,14 @@ pub(in crate::kernel::store) fn is_in_call(at: &CodeContext<'_>) -> bool {
     if at.in_string_or_comment {
         return false;
     }
-    let before = at.tab.buffer.rope().chars_at(at.cursor).reversed();
+    let rope = at.tab.buffer.rope();
+    let before = rope.chars_at(at.cursor).reversed();
+    let mut literals = at.tab.literals();
     let parens = before
         .take(MAX_CALL_CHARS)
         .enumerate()
         .filter(|(_, ch)| matches!(ch, '(' | ')'))
-        .filter(|(back, _)| !at.tab.is_in_string_or_comment_at_char(at.cursor - back - 1));
+        .filter(|(back, _)| !literals.contains(rope.char_to_byte(at.cursor - back - 1)));
     let mut closed = 0usize;
     for (_, ch) in parens {
         if ch == ')' {

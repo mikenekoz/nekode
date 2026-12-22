@@ -1,19 +1,7 @@
-use crate::kernel::language::LanguageId;
-use ropey::Rope;
-use tree_sitter::Node;
-
-use super::util::node_is_field;
+use super::util::{node_is_field, NodePath};
 use super::HighlightKind;
 
-pub(super) fn classify(node: Node<'_>, _rope: &Rope, _lang: LanguageId) -> Option<HighlightKind> {
-    classify_go_node(node)
-}
-
-pub(super) fn is_keyword(kind: &str) -> bool {
-    is_go_keyword(kind)
-}
-
-fn classify_go_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "package_identifier" | "label_name" => Some(HighlightKind::Attribute),
         "identifier" => classify_go_identifier(node),
@@ -26,7 +14,7 @@ fn classify_go_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_go_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_go_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "function_declaration" if node_is_field(parent, "name", node) => {
@@ -68,7 +56,7 @@ fn classify_go_identifier(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_go_field_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_go_field_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "method_declaration" | "method_spec" if node_is_field(parent, "name", node) => {
@@ -88,7 +76,7 @@ fn classify_go_field_identifier(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn is_go_keyword(kind: &str) -> bool {
+pub(super) fn is_keyword(kind: &str) -> bool {
     matches!(
         kind,
         "chan"

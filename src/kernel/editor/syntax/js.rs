@@ -1,19 +1,7 @@
-use crate::kernel::language::LanguageId;
-use ropey::Rope;
-use tree_sitter::Node;
-
-use super::util::node_is_field;
+use super::util::{node_is_field, NodePath};
 use super::HighlightKind;
 
-pub(super) fn classify(node: Node<'_>, _rope: &Rope, _lang: LanguageId) -> Option<HighlightKind> {
-    classify_js_node(node)
-}
-
-pub(super) fn is_keyword(kind: &str) -> bool {
-    is_js_ts_keyword(kind)
-}
-
-fn classify_js_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => classify_js_identifier(node),
         "property_identifier" => classify_js_property_identifier(node),
@@ -25,7 +13,7 @@ fn classify_js_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_js_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_js_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "function_declaration"
@@ -51,7 +39,7 @@ fn classify_js_identifier(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_js_property_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_js_property_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     if parent.kind() == "member_expression" {
         if parent.parent().is_some_and(|grand| {
@@ -64,7 +52,7 @@ fn classify_js_property_identifier(node: Node<'_>) -> Option<HighlightKind> {
     None
 }
 
-fn is_js_ts_keyword(kind: &str) -> bool {
+pub(super) fn is_keyword(kind: &str) -> bool {
     matches!(
         kind,
         "async"

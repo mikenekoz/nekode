@@ -1,19 +1,7 @@
-use crate::kernel::language::LanguageId;
-use ropey::Rope;
-use tree_sitter::Node;
-
-use super::util::node_is_field;
+use super::util::{node_is_field, NodePath};
 use super::HighlightKind;
 
-pub(super) fn classify(node: Node<'_>, _rope: &Rope, _lang: LanguageId) -> Option<HighlightKind> {
-    classify_rust_node(node)
-}
-
-pub(super) fn is_keyword(kind: &str) -> bool {
-    is_rust_keyword(kind)
-}
-
-fn classify_rust_node(node: Node<'_>) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     match node.kind() {
         "if" | "else" | "for" | "while" | "loop" | "match" | "return" | "break" | "continue" => {
             Some(HighlightKind::KeywordControl)
@@ -25,7 +13,7 @@ fn classify_rust_node(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_rust_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_rust_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "function_item" | "function_signature_item" if node_is_field(parent, "name", node) => {
@@ -60,7 +48,7 @@ fn classify_rust_identifier(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_rust_field_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_rust_field_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     if parent.kind() == "field_expression" {
         if parent.parent().is_some_and(|grand| {
@@ -76,7 +64,7 @@ fn classify_rust_field_identifier(node: Node<'_>) -> Option<HighlightKind> {
     None
 }
 
-fn is_rust_keyword(kind: &str) -> bool {
+pub(super) fn is_keyword(kind: &str) -> bool {
     matches!(
         kind,
         "as" | "async"

@@ -9,7 +9,7 @@ use unicode_xid::UnicodeXID;
 use super::diagnostics::TabDiagnostics;
 use super::search::SearchedText;
 use super::snippet::SnippetSession;
-use super::syntax::{highlight_lines, ParseJob, ParsedSyntax, SyntaxDocument};
+use super::syntax::{highlight_lines, LiteralScan, ParseJob, ParsedSyntax, SyntaxDocument};
 use super::{viewport, HighlightSpan, LanguageId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +298,11 @@ impl EditorTabState {
         let byte_offset = self.buffer.rope().char_to_byte(char_offset);
         self.syntax()
             .is_some_and(|syntax| syntax.is_in_string_or_comment(byte_offset))
+    }
+
+    /// 要连着问很多个字符时，用它代替上面的函数。
+    pub fn literals(&self) -> LiteralScan<'_> {
+        LiteralScan::new(self.syntax())
     }
 
     /// 在 `char_offset` 处打字会不会写进字符串或注释。和上面只差在单行注释的末尾：

@@ -6,10 +6,10 @@ use ropey::{Rope, RopeSlice};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use tree_sitter::{Node, Tree};
+use tree_sitter::Tree;
 
 use super::parse::SyntaxTrees;
-use super::util::{is_comment_kind, is_regex_kind, is_string_kind};
+use super::util::{is_comment_kind, is_regex_kind, is_string_kind, NodePath};
 use super::{c, data, go, js, markup, python, rust, sql, HighlightKind, HighlightSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub struct CodeSnippet {
 
 impl CodeSnippet {
     pub fn new(language: LanguageId, text: Rope) -> Self {
-        let trees = SyntaxTrees::parse(language, &text, None);
+        let trees = SyntaxTrees::parse(language, &text, None, None);
         Self {
             language,
             text,
@@ -127,7 +127,7 @@ fn classify_nodes(
     bytes: Range<usize>,
 ) -> Vec<AbsHighlightSpan> {
     let mut spans = Vec::new();
-    visit_nodes(tree, bytes, |node, depth| {
+    visit_nodes(tree, bytes, |node| {
         let Some(kind) = classify_node(language, node, rope) else {
             return true;
         };
@@ -135,7 +135,7 @@ fn classify_nodes(
             start: node.start_byte(),
             end: node.end_byte(),
             kind,
-            depth,
+            depth: node.depth(),
         });
         !kind.is_leaf()
     });
@@ -144,22 +144,22 @@ fn classify_nodes(
 
 /// 先根遍历与 `bytes` 有重叠的节点，`visit` 返回要不要进它的子节点。
 /// 用游标直接跳到范围内的第一个子节点，不逐个看前面的，大文件里也只花可见范围的时间。
-pub(super) fn visit_nodes<'a>(
-    tree: &'a Tree,
+pub(super) fn visit_nodes<'t>(
+    tree: &'t Tree,
     bytes: Range<usize>,
-    mut visit: impl FnMut(Node<'a>, usize) -> bool,
+    mut visit: impl FnMut(NodePath<'t, '_>) -> bool,
 ) {
     let mut cursor = tree.walk();
-    let mut depth = 0;
+    let mut ancestors = Vec::new();
     loop {
         let node = cursor.node();
         let is_past_end = node.start_byte() >= bytes.end;
         let is_inside = !is_past_end && node.end_byte() > bytes.start;
         if is_inside
-            && visit(node, depth)
+            && visit(NodePath::new(node, &ancestors))
             && cursor.goto_first_child_for_byte(bytes.start).is_some()
         {
-            depth += 1;
+            ancestors.push(node);
             continue;
         }
         let mut has_next = !is_past_end && cursor.goto_next_sibling();
@@ -167,7 +167,7 @@ pub(super) fn visit_nodes<'a>(
             if !cursor.goto_parent() {
                 return;
             }
-            depth -= 1;
+            ancestors.pop();
             has_next = cursor.goto_next_sibling();
         }
     }
@@ -350,102 +350,56 @@ fn merge_adjacent_abs_spans(spans: &mut Vec<AbsHighlightSpan>) {
     *spans = out;
 }
 
-fn classify_node(language: LanguageId, node: Node<'_>, rope: &Rope) -> Option<HighlightKind> {
+fn classify_node(
+    language: LanguageId,
+    node: NodePath<'_, '_>,
+    rope: &Rope,
+) -> Option<HighlightKind> {
     let kind = node.kind();
-
-    if is_comment_kind(kind) {
-        return Some(HighlightKind::Comment);
-    }
-    if is_regex_kind(kind) {
-        return Some(HighlightKind::Regex);
-    }
-    if language == LanguageId::Python && is_string_kind(kind) {
-        if let Some(kind) = python::classify(node, rope, language) {
-            return Some(kind);
+    let is_c = matches!(language, LanguageId::C | LanguageId::Cpp);
+    let shared = match kind {
+        _ if is_comment_kind(kind) => Some(HighlightKind::Comment),
+        _ if is_regex_kind(kind) => Some(HighlightKind::Regex),
+        // Python 的正则写在普通字符串里，要看它传给了谁。
+        _ if is_string_kind(kind) => match language {
+            LanguageId::Python => python::classify(node, rope).or(Some(HighlightKind::String)),
+            _ => Some(HighlightKind::String),
+        },
+        _ if ["integer", "float", "number"]
+            .iter()
+            .any(|word| kind.contains(word)) =>
+        {
+            Some(HighlightKind::Number)
         }
-    }
-    if is_string_kind(kind) {
-        return Some(HighlightKind::String);
-    }
-    if kind.contains("integer") || kind.contains("float") || kind.contains("number") {
-        return Some(HighlightKind::Number);
-    }
-    if kind.ends_with("_literal") && (kind.contains("int") || kind.contains("imaginary")) {
-        return Some(HighlightKind::Number);
-    }
-    if matches!(kind, "primitive_type" | "predefined_type") {
-        return Some(HighlightKind::TypeBuiltin);
-    }
-    if kind == "type_identifier" {
-        return Some(HighlightKind::Type);
-    }
-    if matches!(
-        kind,
-        "attribute_item" | "inner_attribute_item" | "decorator"
-    ) {
-        return Some(HighlightKind::Attribute);
-    }
-    if kind == "lifetime" {
-        return Some(HighlightKind::Lifetime);
-    }
-    if matches!(language, LanguageId::C | LanguageId::Cpp) {
-        if let Some(kind) = c::classify_preprocessor(kind) {
-            return Some(kind);
-        }
-    }
-    match language {
-        LanguageId::Rust => {
-            if let Some(kind) = rust::classify(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::Go => {
-            if let Some(kind) = go::classify(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::Python => {
-            if let Some(kind) = python::classify(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::C | LanguageId::Cpp => {
-            if let Some(kind) = c::classify(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::Java => {}
-        LanguageId::Sql => {
-            if let Some(kind) = sql::classify(kind) {
-                return Some(kind);
-            }
-        }
+        "int_literal" | "imaginary_literal" => Some(HighlightKind::Number),
+        "primitive_type" | "predefined_type" => Some(HighlightKind::TypeBuiltin),
+        "type_identifier" => Some(HighlightKind::Type),
+        "attribute_item" | "inner_attribute_item" | "decorator" => Some(HighlightKind::Attribute),
+        "lifetime" => Some(HighlightKind::Lifetime),
+        _ if is_c => c::classify_preprocessor(kind),
+        _ => None,
+    };
+    let special = || match language {
+        LanguageId::Rust => rust::classify(node),
+        LanguageId::Go => go::classify(node),
+        LanguageId::Python => python::classify(node, rope),
+        LanguageId::C | LanguageId::Cpp => c::classify(node, language),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Jsx | LanguageId::Tsx => {
-            if let Some(kind) = js::classify(node, rope, language) {
-                return Some(kind);
-            }
+            js::classify(node)
         }
-        LanguageId::Json | LanguageId::Yaml | LanguageId::Toml | LanguageId::Markdown => {}
-        LanguageId::Html | LanguageId::Xml => {
-            if let Some(kind) = markup::classify_markup(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::Css => {
-            if let Some(kind) = markup::classify_css(node, rope, language) {
-                return Some(kind);
-            }
-        }
-        LanguageId::Bash => {
-            if let Some(kind) = markup::classify_bash(node, rope, language) {
-                return Some(kind);
-            }
-        }
-    }
-    if is_keyword(language, kind) {
-        return Some(HighlightKind::Keyword);
-    }
-    None
+        LanguageId::Html | LanguageId::Xml => markup::classify_markup(node),
+        LanguageId::Css => markup::classify_css(node),
+        LanguageId::Bash => markup::classify_bash(node),
+        LanguageId::Sql => sql::classify(kind),
+        LanguageId::Java
+        | LanguageId::Json
+        | LanguageId::Yaml
+        | LanguageId::Toml
+        | LanguageId::Markdown => None,
+    };
+    shared
+        .or_else(special)
+        .or_else(|| is_keyword(language, kind).then_some(HighlightKind::Keyword))
 }
 
 fn is_keyword(language: LanguageId, kind: &str) -> bool {

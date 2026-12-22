@@ -18,73 +18,51 @@ impl EditorTabState {
     /// 先看光标所在格的字符，不是括号再看左邻一格——这样「导航到括号上」和「刚敲完
     /// 闭括号、光标已移到其右侧」两种情形都能高亮。两者都不是括号则返回 `None`。
     pub fn matching_bracket(&self) -> Option<[(usize, usize); 2]> {
-        let rope = self.buffer.rope();
-        let len = rope.len_chars();
         let cursor = self.buffer.pos_to_char(self.buffer.cursor());
+        let mut candidates = [Some(cursor), cursor.checked_sub(1)].into_iter().flatten();
+        let (bracket, other) = candidates.find_map(|at| Some((at, self.scan_matching(at)?)))?;
+        Some([
+            self.buffer.char_to_pos(bracket),
+            self.buffer.char_to_pos(other),
+        ])
+    }
 
-        for off in [Some(cursor), cursor.checked_sub(1)].into_iter().flatten() {
-            if off >= len || self.is_in_string_or_comment_at_char(off) {
+    /// 从 `from` 处的括号出发，按嵌套深度找配对的另一半，返回它的字符偏移。
+    /// 开括号往后找，闭括号往前找；字符串和注释里的括号不算。
+    fn scan_matching(&self, from: usize) -> Option<usize> {
+        let rope = self.buffer.rope();
+        let bracket = rope.get_char(from)?;
+        let (open, close) = BRACKETS
+            .into_iter()
+            .find(|&(open, close)| bracket == open || bracket == close)?;
+        let forward = bracket == open;
+
+        let mut literals = self.literals();
+        let mut chars = rope.chars_at(if forward { from } else { from + 1 });
+        if !forward {
+            chars.reverse();
+        }
+        let mut depth = 0usize;
+        for (step, ch) in chars.take(MAX_SCAN).enumerate() {
+            if ch != open && ch != close {
                 continue;
             }
-            let ch = rope.char(off);
-            if let Some(other) = self.scan_matching(off, ch) {
-                return Some([self.buffer.char_to_pos(off), self.buffer.char_to_pos(other)]);
+            let at = if forward { from + step } else { from - step };
+            if literals.contains(rope.char_to_byte(at)) {
+                // 光标处的括号自己就在字符串或注释里。
+                if step == 0 {
+                    return None;
+                }
+            } else if ch == bracket {
+                depth += 1;
+            } else {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
             }
         }
         None
-    }
-
-    /// 从 `off` 处的括号字符 `ch` 出发，深度计数找配对的另一半，返回其 char 偏移。
-    /// 开括号向后扫、闭括号向前扫；跳过字符串/注释里的同类括号。
-    fn scan_matching(&self, off: usize, ch: char) -> Option<usize> {
-        let rope = self.buffer.rope();
-        let len = rope.len_chars();
-
-        if let Some(&(open, close)) = BRACKETS.iter().find(|(o, _)| *o == ch) {
-            // 向后扫：起点即开括号，depth 从它开始记，归零处就是配对闭括号。
-            let mut depth = 0usize;
-            for (steps, i) in (off..len).enumerate() {
-                if steps > MAX_SCAN {
-                    return None;
-                }
-                let c = rope.char(i);
-                if c != open && c != close || self.is_in_string_or_comment_at_char(i) {
-                    continue;
-                }
-                if c == open {
-                    depth += 1;
-                } else if let Some(next) = depth.checked_sub(1) {
-                    depth = next;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-            }
-            None
-        } else if let Some(&(open, close)) = BRACKETS.iter().find(|(_, c)| *c == ch) {
-            // 向前扫：起点即闭括号，归零处就是配对开括号。
-            let mut depth = 0usize;
-            for (steps, i) in (0..=off).rev().enumerate() {
-                if steps > MAX_SCAN {
-                    return None;
-                }
-                let c = rope.char(i);
-                if c != open && c != close || self.is_in_string_or_comment_at_char(i) {
-                    continue;
-                }
-                if c == close {
-                    depth += 1;
-                } else if let Some(next) = depth.checked_sub(1) {
-                    depth = next;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-            }
-            None
-        } else {
-            None
-        }
     }
 }
 

@@ -1677,3 +1677,49 @@ fn large_files_are_parsed_in_the_background_and_catch_up_with_edits() {
     );
     assert!(doc.next_parse_job(&rope).is_none());
 }
+
+#[test]
+fn a_file_that_parses_slowly_goes_to_the_background_until_it_is_fast_again() {
+    let mut rope = Rope::from_str(&"fn name() { let value = 1; }\n".repeat(500));
+    let parse = |budget| SyntaxTrees::parse(LanguageId::Rust, &rope, None, budget);
+    assert!(parse(Some(Duration::from_micros(1))).is_none());
+    assert!(parse(None).is_some());
+
+    let mut doc = SyntaxDocument::for_path(Path::new("a.rs"), &rope).unwrap();
+    insert(&mut doc, &mut rope, 0, " ");
+    assert!(doc.next_parse_job(&rope).is_none(), "parsed in place");
+    doc.is_slow = true;
+    insert(&mut doc, &mut rope, 0, " ");
+    let job = doc.next_parse_job(&rope).expect("left to the background");
+    assert!(doc.accept(job.run().unwrap()));
+    insert(&mut doc, &mut rope, 0, " ");
+    assert!(doc.next_parse_job(&rope).is_none(), "in place again");
+}
+
+/// 第一个 `fn` 前面多了个字母，语法出错，纠错之后几乎每行深一层。
+#[test]
+fn a_tree_a_thousand_levels_deep_is_still_fast() {
+    let functions = (0..2000).map(|i| format!("fn f{i}(x: u32) -> u32 {{ x + {i} }} // (\n"));
+    let text = Rope::from_str(&format!("a{}", functions.collect::<String>()));
+    let doc = SyntaxDocument::for_path(Path::new("deep.rs"), &text).unwrap();
+    let mut depth = 0;
+    visit_nodes(&doc.trees().main, 0..text.len_bytes(), |node| {
+        depth = depth.max(node.depth());
+        true
+    });
+    assert!(depth > 500, "{depth}");
+
+    let started = Instant::now();
+    let middle = text.line_to_byte(1000);
+    let mut literals = LiteralScan::new(Some(&doc));
+    for byte in (middle - 500..middle + 500).rev() {
+        let line = text.byte_to_line(byte);
+        let comment = text.line_to_byte(line) + text.line(line).to_string().find("//").unwrap();
+        let is_comment = byte >= comment && text.byte(byte) != b'\n';
+        assert_eq!(doc.is_in_string_or_comment(byte), is_comment, "{byte}");
+        assert_eq!(literals.contains(byte), is_comment, "{byte}");
+    }
+    highlight_lines(&doc, &text, 1000, 1050);
+    // 只防平方级的写法，例如沿 `Node::parent` 一层层往上找。
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

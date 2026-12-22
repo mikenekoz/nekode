@@ -4,6 +4,7 @@ use crate::kernel::language::LanguageId;
 use crate::models::text_change::replay;
 use crate::models::TextChange;
 use ropey::Rope;
+use std::time::Duration;
 use tree_sitter::{InputEdit, Language as TsLanguage, Parser, Point, Tree};
 
 use super::highlight::visit_nodes;
@@ -17,11 +18,16 @@ pub struct SyntaxTrees {
 
 impl SyntaxTrees {
     /// `old` 是改动之前的树，并且已经用 [`Self::edit`] 告知过改动，有它就只解析变了的部分。
-    /// 没有这种语言的语法时返回 `None`。
-    pub(super) fn parse(language: LanguageId, rope: &Rope, old: Option<&Self>) -> Option<Self> {
-        let main = parse_ranges(language, rope, &[], old.map(|old| &old.main))?;
+    /// 没有这种语言的语法，或者花的时间超过 `budget` 时返回 `None`。
+    pub(super) fn parse(
+        language: LanguageId,
+        rope: &Rope,
+        old: Option<&Self>,
+        budget: Option<Duration>,
+    ) -> Option<Self> {
+        let main = parse_ranges(language, rope, &[], old.map(|old| &old.main), budget)?;
         let embedded = match language {
-            LanguageId::Html => parse_embedded(&main, rope, old),
+            LanguageId::Html => parse_embedded(&main, rope, old, budget)?,
             _ => Vec::new(),
         };
         Some(Self { main, embedded })
@@ -35,10 +41,15 @@ impl SyntaxTrees {
     }
 }
 
-fn parse_embedded(html: &Tree, rope: &Rope, old: Option<&SyntaxTrees>) -> Vec<(LanguageId, Tree)> {
+fn parse_embedded(
+    html: &Tree,
+    rope: &Rope,
+    old: Option<&SyntaxTrees>,
+    budget: Option<Duration>,
+) -> Option<Vec<(LanguageId, Tree)>> {
     let mut scripts = Vec::new();
     let mut styles = Vec::new();
-    visit_nodes(html, 0..rope.len_bytes(), |node, _| {
+    visit_nodes(html, 0..rope.len_bytes(), |node| {
         let ranges = match node.kind() {
             "script_element" => &mut scripts,
             "style_element" => &mut styles,
@@ -54,15 +65,14 @@ fn parse_embedded(html: &Tree, rope: &Rope, old: Option<&SyntaxTrees>) -> Vec<(L
     });
 
     let sources = [(LanguageId::JavaScript, scripts), (LanguageId::Css, styles)];
+    let sources = sources.into_iter().filter(|(_, ranges)| !ranges.is_empty());
     let parse = |(language, ranges): (LanguageId, Vec<tree_sitter::Range>)| {
-        if ranges.is_empty() {
-            return None;
-        }
         let mut old = old.into_iter().flat_map(|old| &old.embedded);
         let old = old.find(|(old, _)| *old == language).map(|(_, tree)| tree);
-        Some((language, parse_ranges(language, rope, &ranges, old)?))
+        let tree = parse_ranges(language, rope, &ranges, old, budget)?;
+        Some((language, tree))
     };
-    sources.into_iter().filter_map(parse).collect()
+    sources.map(parse).collect()
 }
 
 /// `ranges` 为空时解析全文。
@@ -71,8 +81,12 @@ fn parse_ranges(
     rope: &Rope,
     ranges: &[tree_sitter::Range],
     old: Option<&Tree>,
+    budget: Option<Duration>,
 ) -> Option<Tree> {
     let mut parser = Parser::new();
+    if let Some(budget) = budget {
+        parser.set_timeout_micros(budget.as_micros() as u64);
+    }
     parser.set_language(parser_language(language)?).ok()?;
     parser.set_included_ranges(ranges).ok()?;
     let mut chunks = RopeChunkCache::new(rope);

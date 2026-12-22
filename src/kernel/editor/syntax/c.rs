@@ -1,15 +1,10 @@
 use crate::kernel::language::LanguageId;
 use ropey::Rope;
-use tree_sitter::Node;
 
-use super::util::{node_contains, node_in_field_subtree, node_is_field, same_node};
+use super::util::{covers, node_in_field_subtree, node_is_field, same_node, NodePath};
 use super::{AbsHighlightSpan, HighlightKind};
 
-pub(super) fn classify(
-    node: Node<'_>,
-    _rope: &Rope,
-    language: LanguageId,
-) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>, language: LanguageId) -> Option<HighlightKind> {
     match node.kind() {
         "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "return" | "break"
         | "continue" | "goto" | "catch" | "throw" | "try" => Some(HighlightKind::KeywordControl),
@@ -309,16 +304,16 @@ pub(super) fn is_java_keyword(kind: &str) -> bool {
     )
 }
 
-fn classify_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     classify_identifier_in_expression(node).or_else(|| classify_declarator_name(node))
 }
 
-fn classify_field_identifier(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_field_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     classify_field_identifier_in_expression(node)
         .or_else(|| classify_field_identifier_in_declaration(node))
 }
 
-fn classify_identifier_in_expression(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_identifier_in_expression(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "call_expression" if node_is_field(parent, "function", node) => {
@@ -330,7 +325,7 @@ fn classify_identifier_in_expression(node: Node<'_>) -> Option<HighlightKind> {
         "template_function" if node_is_field(parent, "name", node) => {
             classify_name_container(parent)
         }
-        "qualified_identifier" if is_qualified_identifier_scope(parent, node) => {
+        "qualified_identifier" if node_is_field(parent, "scope", node) => {
             Some(HighlightKind::Namespace)
         }
         "qualified_identifier" if is_qualified_identifier_name(parent, node) => {
@@ -340,7 +335,7 @@ fn classify_identifier_in_expression(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_field_identifier_in_expression(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_field_identifier_in_expression(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "field_expression" if node_is_field(parent, "field", node) => {
@@ -353,7 +348,7 @@ fn classify_field_identifier_in_expression(node: Node<'_>) -> Option<HighlightKi
     }
 }
 
-fn classify_field_identifier_in_declaration(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_field_identifier_in_declaration(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     if parent.kind() == "field_declaration" {
         return Some(HighlightKind::Property);
@@ -361,7 +356,7 @@ fn classify_field_identifier_in_declaration(node: Node<'_>) -> Option<HighlightK
     None
 }
 
-fn classify_name_container(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_name_container(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let parent = node.parent()?;
     match parent.kind() {
         "call_expression" if node_is_field(parent, "function", node) => {
@@ -377,7 +372,7 @@ fn classify_name_container(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn classify_field_access(node: Node<'_>) -> HighlightKind {
+fn classify_field_access(node: NodePath<'_, '_>) -> HighlightKind {
     if node.parent().is_some_and(|parent| {
         parent.kind() == "call_expression" && node_is_field(parent, "function", node)
     }) {
@@ -387,7 +382,7 @@ fn classify_field_access(node: Node<'_>) -> HighlightKind {
     }
 }
 
-fn classify_declarator_name(node: Node<'_>) -> Option<HighlightKind> {
+fn classify_declarator_name(node: NodePath<'_, '_>) -> Option<HighlightKind> {
     let mut current = node;
     let mut saw_function_declarator = false;
 
@@ -441,25 +436,19 @@ fn classify_declarator_name(node: Node<'_>) -> Option<HighlightKind> {
     }
 }
 
-fn is_qualified_identifier_scope(parent: Node<'_>, node: Node<'_>) -> bool {
-    parent
-        .child_by_field_name("scope")
-        .is_some_and(|scope| same_node(scope, node))
-}
-
-fn is_qualified_identifier_name(parent: Node<'_>, node: Node<'_>) -> bool {
+fn is_qualified_identifier_name(parent: NodePath<'_, '_>, node: NodePath<'_, '_>) -> bool {
     parent
         .named_child(parent.named_child_count().saturating_sub(1))
-        .is_some_and(|name| same_node(name, node))
+        .is_some_and(|name| same_node(name, *node))
 }
 
-fn nested_declarator_contains(parent: Node<'_>, node: Node<'_>) -> bool {
+fn nested_declarator_contains(parent: NodePath<'_, '_>, node: NodePath<'_, '_>) -> bool {
     parent
         .child_by_field_name("declarator")
-        .is_some_and(|declarator| node_contains(declarator, node))
+        .is_some_and(|declarator| covers(declarator, *node))
         || parent
             .named_child(0)
-            .is_some_and(|declarator| node_contains(declarator, node))
+            .is_some_and(|declarator| covers(declarator, *node))
 }
 
 fn is_ident_start(byte: u8) -> bool {

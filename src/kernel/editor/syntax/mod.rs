@@ -16,12 +16,14 @@ use crate::core::color::SyntaxColorGroup;
 use crate::kernel::language::LanguageId;
 use crate::models::TextChange;
 use ropey::Rope;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tree_sitter::{InputEdit, Node, Tree};
+use std::time::{Duration, Instant};
+use tree_sitter::{InputEdit, Tree};
 
-use highlight::AbsHighlightSpan;
 pub use highlight::{highlight_lines, CodeSnippet};
+use highlight::{visit_nodes, AbsHighlightSpan};
 pub use parse::SyntaxTrees;
 use parse::{input_edits, whole_text_edit};
 pub(crate) use util::{is_comment_kind, is_string_kind};
@@ -99,9 +101,13 @@ pub struct HighlightSpan {
 /// 超过这么大就放到后台解析，输入时不等它；多数文件远小于此，当场解析只要不到一毫秒。
 const BACKGROUND_PARSE_BYTES: usize = 128 * 1024;
 
+/// 当场解析最多花这么久，超过也转到后台：打字打到一半语法不对时，解析可能慢上百倍。
+/// 测试要的是确定的结果，不受机器忙不忙影响。
+const PARSE_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 8 });
+
 /// 一个标签页的语法树，跟着编辑更新。
 ///
-/// 大文件的树可能暂时落后于文字：节点的位置随编辑移动，但新输入的部分还没重新归类。
+/// 在后台解析时，树可能暂时落后于文字：节点的位置随编辑移动，但新输入的部分还没重新归类。
 pub struct SyntaxDocument {
     language: LanguageId,
     trees: SyntaxTrees,
@@ -109,6 +115,8 @@ pub struct SyntaxDocument {
     revision: u64,
     /// 树还没跟上最近的编辑。
     is_stale: bool,
+    /// 上一次解析超过了 [`PARSE_BUDGET`]，下一次直接交给后台。
+    is_slow: bool,
     in_flight: Option<InFlightParse>,
 }
 
@@ -131,12 +139,18 @@ pub struct ParseJob {
 pub struct ParsedSyntax {
     id: u64,
     trees: SyntaxTrees,
+    took: Duration,
 }
 
 impl ParseJob {
     pub fn run(self) -> Option<ParsedSyntax> {
-        let trees = SyntaxTrees::parse(self.language, &self.rope, Some(&self.old))?;
-        Some(ParsedSyntax { id: self.id, trees })
+        let started = Instant::now();
+        let trees = SyntaxTrees::parse(self.language, &self.rope, Some(&self.old), None)?;
+        Some(ParsedSyntax {
+            id: self.id,
+            trees,
+            took: started.elapsed(),
+        })
     }
 }
 
@@ -149,18 +163,24 @@ impl SyntaxDocument {
     /// 没有对应的语法时返回 `None`。
     pub fn for_path(path: &Path, rope: &Rope) -> Option<Self> {
         let language = LanguageId::from_path(path)?;
-        let is_large = rope.len_bytes() > BACKGROUND_PARSE_BYTES;
-        let empty = Rope::new();
-        let source = if is_large { &empty } else { rope };
-        let mut trees = SyntaxTrees::parse(language, source, None)?;
-        if is_large {
-            trees.edit(&whole_text_edit(rope));
-        }
+        let is_small = rope.len_bytes() <= BACKGROUND_PARSE_BYTES;
+        let parse = || SyntaxTrees::parse(language, rope, None, Some(PARSE_BUDGET));
+        let parsed = is_small.then(parse).flatten();
+        let is_stale = parsed.is_none();
+        let trees = match parsed {
+            Some(trees) => trees,
+            None => {
+                let mut trees = SyntaxTrees::parse(language, &Rope::new(), None, None)?;
+                trees.edit(&whole_text_edit(rope));
+                trees
+            }
+        };
         Some(Self {
             language,
             trees,
             revision: next_id(),
-            is_stale: is_large,
+            is_stale,
+            is_slow: is_stale,
             in_flight: None,
         })
     }
@@ -192,12 +212,17 @@ impl SyntaxDocument {
         }
         self.revision = next_id();
         self.is_stale = true;
-        if rope.len_bytes() <= BACKGROUND_PARSE_BYTES {
-            if let Some(trees) = SyntaxTrees::parse(self.language, rope, Some(&self.trees)) {
+        if self.is_slow || rope.len_bytes() > BACKGROUND_PARSE_BYTES {
+            return;
+        }
+        let old = Some(&self.trees);
+        match SyntaxTrees::parse(self.language, rope, old, Some(PARSE_BUDGET)) {
+            Some(trees) => {
                 self.trees = trees;
                 self.is_stale = false;
                 self.in_flight = None;
             }
+            None => self.is_slow = true,
         }
     }
 
@@ -230,13 +255,28 @@ impl SyntaxDocument {
             self.trees.edit(edit);
         }
         self.is_stale = !in_flight.edits_since.is_empty();
+        self.is_slow = parsed.took > PARSE_BUDGET;
         self.revision = next_id();
         true
     }
 
     pub fn is_in_string_or_comment(&self, byte_offset: usize) -> bool {
-        self.ancestors_at(byte_offset)
-            .any(|node| is_comment_kind(node.kind()) || is_string_kind(node.kind()))
+        !self
+            .strings_and_comments(byte_offset..byte_offset + 1)
+            .is_empty()
+    }
+
+    /// 和 `bytes` 有重叠的字符串和注释，按位置排好。
+    fn strings_and_comments(&self, bytes: Range<usize>) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        visit_nodes(&self.trees.main, bytes, |node| {
+            let is_match = is_comment_kind(node.kind()) || is_string_kind(node.kind());
+            if is_match {
+                found.push(node.byte_range());
+            }
+            !is_match
+        });
+        found
     }
 
     /// `byte_offset` 是不是紧跟在一条单行注释的末尾，接着打的字还算注释。
@@ -248,21 +288,54 @@ impl SyntaxDocument {
         else {
             return false;
         };
-        let opens_with = |node: Node, mark: &str| {
-            let text = rope.bytes_at(node.start_byte());
-            text.take(mark.len()).eq(mark.bytes())
-        };
-        let is_block = |node| opens_with(node, "/*") || opens_with(node, "<!--");
-        self.ancestors_at(last)
-            .find(|node| is_comment_kind(node.kind()))
-            .is_some_and(|node| node.end_byte() == byte_offset && !is_block(node))
+        let mut comment = None;
+        visit_nodes(&self.trees.main, last..byte_offset, |node| {
+            if is_comment_kind(node.kind()) {
+                comment = Some(node.byte_range());
+            }
+            true
+        });
+        comment.is_some_and(|comment| {
+            let opens_with = |mark: &str| {
+                let text = rope.bytes_at(comment.start);
+                text.take(mark.len()).eq(mark.bytes())
+            };
+            comment.end == byte_offset && !opens_with("/*") && !opens_with("<!--")
+        })
+    }
+}
+
+/// 逐个字符地扫描时，判断它在不在字符串或注释里。一次查一小段，不必每个字符都从树根找起。
+pub struct LiteralScan<'a> {
+    syntax: Option<&'a SyntaxDocument>,
+    checked: Range<usize>,
+    literals: Vec<Range<usize>>,
+}
+
+impl<'a> LiteralScan<'a> {
+    const STEP: usize = 1024;
+
+    pub fn new(syntax: Option<&'a SyntaxDocument>) -> Self {
+        Self {
+            syntax,
+            checked: 0..0,
+            literals: Vec::new(),
+        }
     }
 
-    /// `byte_offset` 处的节点，从最里层到根。
-    fn ancestors_at(&self, byte_offset: usize) -> impl Iterator<Item = Node<'_>> {
-        let root = self.trees.main.root_node();
-        let innermost = root.descendant_for_byte_range(byte_offset, byte_offset);
-        std::iter::successors(innermost, Node::parent)
+    pub fn contains(&mut self, byte: usize) -> bool {
+        let Some(syntax) = self.syntax else {
+            return false;
+        };
+        if !self.checked.contains(&byte) {
+            let start = byte / Self::STEP * Self::STEP;
+            self.checked = start..start + Self::STEP;
+            self.literals = syntax.strings_and_comments(self.checked.clone());
+        }
+        let next = self.literals.partition_point(|literal| literal.end <= byte);
+        self.literals
+            .get(next)
+            .is_some_and(|literal| literal.start <= byte)
     }
 }
 

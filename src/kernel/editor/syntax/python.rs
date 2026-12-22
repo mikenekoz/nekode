@@ -1,13 +1,12 @@
-use crate::kernel::language::LanguageId;
 use ropey::Rope;
 use tree_sitter::Node;
 
 use super::util::{
-    is_string_kind, node_contains, node_in_field_subtree, node_is_field, node_text_trimmed,
+    covers, is_string_kind, node_in_field_subtree, node_is_field, node_text_trimmed, NodePath,
 };
 use super::HighlightKind;
 
-pub(super) fn classify(node: Node<'_>, rope: &Rope, _lang: LanguageId) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
     if is_string_kind(node.kind()) {
         if let Some(kind) = classify_python_string(node, rope) {
             return Some(kind);
@@ -16,11 +15,7 @@ pub(super) fn classify(node: Node<'_>, rope: &Rope, _lang: LanguageId) -> Option
     classify_python_node(node, rope)
 }
 
-pub(super) fn is_keyword(kind: &str) -> bool {
-    is_python_keyword(kind)
-}
-
-fn classify_python_node(node: Node<'_>, rope: &Rope) -> Option<HighlightKind> {
+fn classify_python_node(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
     match node.kind() {
         "identifier" => classify_python_identifier(node, rope),
         "True" | "False" | "true" | "false" => Some(HighlightKind::Boolean),
@@ -34,7 +29,7 @@ fn classify_python_node(node: Node<'_>, rope: &Rope) -> Option<HighlightKind> {
     }
 }
 
-fn classify_python_identifier(node: Node<'_>, rope: &Rope) -> Option<HighlightKind> {
+fn classify_python_identifier(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
     if let Some(kind) = classify_python_type_annotation_identifier(node, rope) {
         return Some(kind);
     }
@@ -89,8 +84,8 @@ fn classify_python_identifier(node: Node<'_>, rope: &Rope) -> Option<HighlightKi
     }
 }
 
-fn classify_python_type_identifier(node: Node<'_>, rope: &Rope) -> HighlightKind {
-    if node_text_trimmed(rope, node).is_some_and(|name| is_python_builtin_type_name(name.as_str()))
+fn classify_python_type_identifier(node: NodePath<'_, '_>, rope: &Rope) -> HighlightKind {
+    if node_text_trimmed(rope, *node).is_some_and(|name| is_python_builtin_type_name(name.as_str()))
     {
         HighlightKind::TypeBuiltin
     } else {
@@ -99,7 +94,7 @@ fn classify_python_type_identifier(node: Node<'_>, rope: &Rope) -> HighlightKind
 }
 
 fn classify_python_type_annotation_identifier(
-    node: Node<'_>,
+    node: NodePath<'_, '_>,
     rope: &Rope,
 ) -> Option<HighlightKind> {
     let mut current = Some(node);
@@ -139,7 +134,7 @@ fn is_python_builtin_type_name(name: &str) -> bool {
     )
 }
 
-fn classify_python_string(node: Node<'_>, rope: &Rope) -> Option<HighlightKind> {
+fn classify_python_string(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
     let mut current = Some(node);
     while let Some(cursor) = current {
         if cursor.kind() == "call" && node_in_field_subtree(cursor, "arguments", node) {
@@ -197,7 +192,7 @@ fn is_python_regex_callee(callee: &str) -> bool {
     )
 }
 
-fn is_first_python_call_argument(call: Node<'_>, node: Node<'_>) -> bool {
+fn is_first_python_call_argument(call: NodePath<'_, '_>, node: NodePath<'_, '_>) -> bool {
     let Some(arguments) = call.child_by_field_name("arguments") else {
         return false;
     };
@@ -206,19 +201,19 @@ fn is_first_python_call_argument(call: Node<'_>, node: Node<'_>) -> bool {
         return false;
     };
 
-    node_contains(first, node)
+    covers(first, *node)
 }
 
-fn classify_python_callable_identifier(node: Node<'_>, rope: &Rope) -> HighlightKind {
-    if node_text_trimmed(rope, node).is_some_and(|name| is_python_type_name(name.as_str())) {
+fn classify_python_callable_identifier(node: NodePath<'_, '_>, rope: &Rope) -> HighlightKind {
+    if node_text_trimmed(rope, *node).is_some_and(|name| is_python_type_name(name.as_str())) {
         HighlightKind::Type
     } else {
         HighlightKind::Function
     }
 }
 
-fn is_python_constant_identifier(node: Node<'_>, rope: &Rope) -> bool {
-    node_text_trimmed(rope, node).is_some_and(|name| is_python_constant_name(name.as_str()))
+fn is_python_constant_identifier(node: NodePath<'_, '_>, rope: &Rope) -> bool {
+    node_text_trimmed(rope, *node).is_some_and(|name| is_python_constant_name(name.as_str()))
 }
 
 fn is_python_type_name(name: &str) -> bool {
@@ -247,7 +242,7 @@ fn is_python_constant_name(name: &str) -> bool {
     has_uppercase
 }
 
-fn is_python_keyword(kind: &str) -> bool {
+pub(super) fn is_keyword(kind: &str) -> bool {
     matches!(
         kind,
         "False"
