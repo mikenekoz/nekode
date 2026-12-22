@@ -217,3 +217,28 @@ fn an_image_is_uploaded_before_the_cells_that_show_it() {
     drop(term);
     assert!(contains(&recorder.writes().concat(), b"\x1b_Ga=d,d=I"));
 }
+
+#[test]
+fn a_new_terminal_gets_the_image_again() {
+    let recorder = Recorder::default();
+    let mut term = terminal(&recorder);
+    let image = Image::from_rgba(2, 1, (1, 1), &[255, 0, 0, 255]);
+    let uploads = |term: &mut RatatuiTerminal| {
+        let before = recorder.writes().len();
+        let mut has_images = false;
+        term.draw(|backend, area| {
+            has_images = backend.cell_pixels().is_some();
+            backend.draw_image(area, &image, 0);
+        })
+        .unwrap();
+        let written = recorder.writes()[before..].concat();
+        (has_images, contains(&written, b"\x1b_Ga=T"))
+    };
+    assert_eq!(uploads(&mut term), (true, true));
+    assert_eq!(uploads(&mut term), (true, false));
+    term.set_images(Some(ImageTransport::TmuxPassthrough));
+    assert_eq!(uploads(&mut term), (true, true));
+    // 换成了不会显示图片的终端。
+    term.set_images(None);
+    assert_eq!(uploads(&mut term), (false, false));
+}

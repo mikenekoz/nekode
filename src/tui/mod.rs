@@ -4,9 +4,11 @@
 //! other frontends (e.g. Web) without depending on terminal crates.
 
 pub mod crossterm;
+pub mod host;
 pub mod input;
 pub mod osc52;
-pub mod probe;
+mod probe;
 mod stderr;
 pub mod terminal_guard;
+mod tmux;
 pub mod window;

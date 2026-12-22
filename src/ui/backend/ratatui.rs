@@ -203,18 +203,26 @@ impl RatatuiTerminal {
         sink: FrameSink,
         features: TerminalFeatures,
     ) -> Self {
-        let images = features.images.map(|transport| Images {
-            store: ImageStore::new(transport),
-            sink: sink.clone(),
-            cell_pixels: TYPICAL_CELL,
-        });
-        Self {
+        let mut this = Self {
             terminal,
             sink,
-            images,
+            images: None,
             is_remote: features.is_remote,
             area: Rect::default(),
-        }
+        };
+        this.set_images(features.images);
+        this
+    }
+
+    /// 换一种方式显示图片。以前传过的都不算数，下一帧会重新上传要用的。
+    pub fn set_images(&mut self, transport: Option<ImageTransport>) {
+        self.images = transport.map(|transport| Images {
+            store: ImageStore::new(transport),
+            sink: self.sink.clone(),
+            cell_pixels: TYPICAL_CELL,
+        });
+        // 让下一帧重新量格子有多大。
+        self.area = Rect::default();
     }
 
     pub fn draw<F>(&mut self, f: F) -> io::Result<()>

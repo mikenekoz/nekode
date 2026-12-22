@@ -99,30 +99,31 @@ fn tmux_counts_as_true_color_but_not_as_kitty_keyboard() {
 }
 
 #[test]
-fn keyboard_protocol_only_uses_encodings_we_can_parse() {
+fn keyboard_protocol_follows_what_the_terminal_and_tmux_support() {
     let kitty = TerminalCapabilities {
         kitty_keyboard: true,
         ..Default::default()
     };
     let plain = TerminalCapabilities::default();
-    let format = |value: &'static str| move || Some(value.to_string());
-
+    let on = TmuxStatus::parse("1|on|on||ghostty 1.3.1").unwrap();
+    let off = TmuxStatus::parse("1|on|off||ghostty 1.3.1").unwrap();
+    let protocol = select_keyboard_protocol;
+    assert_eq!(protocol(&kitty, None), KeyboardProtocol::Kitty);
     assert_eq!(
-        keyboard_protocol_for(&kitty, || None),
-        KeyboardProtocol::Kitty
-    );
-    assert_eq!(
-        keyboard_protocol_for(&plain, format("csi-u\n")),
+        protocol(&plain, Some(&on)),
         KeyboardProtocol::ModifyOtherKeys
     );
-    assert_eq!(
-        keyboard_protocol_for(&plain, format("xterm\n")),
-        KeyboardProtocol::Legacy
-    );
-    assert_eq!(
-        keyboard_protocol_for(&plain, || None),
-        KeyboardProtocol::Legacy
-    );
+    assert_eq!(protocol(&plain, Some(&off)), KeyboardProtocol::Legacy);
+    assert_eq!(protocol(&plain, None), KeyboardProtocol::Legacy);
+}
+
+#[test]
+fn only_terminals_that_will_answer_are_asked_past_tmux() {
+    let can_ask = |answer| can_ask_outer_terminal(&TmuxStatus::parse(answer).unwrap());
+    assert!(can_ask("1|on|on||ghostty 1.3.1"));
+    assert!(!can_ask("1|off|on||ghostty 1.3.1"));
+    assert!(!can_ask("1|on|on||tmux 3.4"));
+    assert!(!can_ask("1|on|on||"));
 }
 
 #[test]
@@ -145,8 +146,9 @@ fn images_need_a_terminal_that_draws_them_from_placeholders() {
         kitty_images,
         ..Default::default()
     };
-    let transport = |name, kitty_images, outer: Option<&str>| {
-        image_transport_for(&caps(name, kitty_images), || outer.map(String::from))
+    let transport = |name, kitty_images, tmux: Option<&str>| {
+        let tmux = tmux.map(|answer| TmuxStatus::parse(answer).unwrap());
+        select_image_transport(&caps(name, kitty_images), tmux.as_ref())
     };
     let direct = Some(ImageTransport::Direct);
     let through_tmux = Some(ImageTransport::TmuxPassthrough);
@@ -156,17 +158,20 @@ fn images_need_a_terminal_that_draws_them_from_placeholders() {
     assert_eq!(transport("WezTerm 20240203", true, None), None);
 
     assert_eq!(
-        transport("tmux 3.6a", false, Some("on ghostty 1.3.1\n")),
+        transport("tmux 3.6a", false, Some("1|on|||ghostty 1.3.1\n")),
         through_tmux
     );
     assert_eq!(
-        transport("tmux 3.6a", false, Some("all kitty(0.42.0)")),
+        transport("tmux 3.6a", false, Some("1|all|||kitty(0.42.0)")),
         through_tmux
     );
     assert_eq!(
-        transport("tmux 3.6a", false, Some("off ghostty 1.3.1")),
+        transport("tmux 3.6a", false, Some("1|off|||ghostty 1.3.1")),
         None
     );
-    assert_eq!(transport("tmux 3.6a", false, Some("on iTerm2 3.5")), None);
+    assert_eq!(
+        transport("tmux 3.6a", false, Some("1|on|||iTerm2 3.5")),
+        None
+    );
     assert_eq!(transport("tmux 3.6a", false, None), None);
 }

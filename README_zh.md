@@ -429,20 +429,19 @@ nekode 只读取 git，不会暂存、提交或切换分支。
   keybind = ctrl+shift+tab=unbind
   ```
 
-* **tmux**（3.5 及以上）：默认不转发 `Ctrl + Shift + F` 这类组合键，也不转发复制请求。请在 `~/.tmux.conf` 中加入：
+* **tmux**（在 3.4 和 3.8 上测过）：复制、小地图、图片和公式不用配置就能用。nekode 会给自己所在的窗格打开 `allow-passthrough`，退出时还原。其余几项要在 `~/.tmux.conf` 中加入：
 
   ```tmux
   set -s extended-keys on
-  set -s extended-keys-format csi-u
-  set -s set-clipboard on
-  set -as terminal-features 'xterm*:extkeys:clipboard'
+  set -sq extended-keys-format csi-u
+  set -s escape-time 10
+  set -g focus-events on
+  set -as terminal-features 'xterm*:extkeys:RGB:usstyle:sync'
   ```
 
-  想让小地图、图片和公式在 tmux 里也用真像素绘制（外层终端得是 Ghostty 或 kitty），再加一行，然后重启 nekode：
+  依次是：转发 `Ctrl + Shift + F` 这类组合键；按 `Esc` 不用等半秒；重新连上会话时马上补画图片；真彩色、错误下面的波浪线和不闪烁的画面。加好后运行 `tmux kill-server` 重启 tmux，它会关掉所有会话，先保存好里面的东西。
 
-  ```tmux
-  set -g allow-passthrough on
-  ```
+* **SSH**：网络慢的话，在自己电脑的 `~/.ssh/config` 里给这台服务器加一行 `Compression yes`，滚动会更跟手。
 
 ### LSP server 找不到
 

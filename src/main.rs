@@ -9,10 +9,12 @@ mod logging;
 
 use nekode::app::{EventResult, Workbench};
 use nekode::core::env::flag;
+use nekode::core::escape::ImageTransport;
 use nekode::core::isolate::is_isolated;
 use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
 use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
+use nekode::tui::host::HostTerminal;
 use nekode::tui::input::{read_pending_input, wait_for_input};
 use nekode::tui::osc52::Osc52Env;
 use nekode::tui::window::WindowStatus;
@@ -100,42 +102,30 @@ fn main() -> io::Result<()> {
         let _ = term_tx;
     }
 
-    let capabilities = if flag("NEKODE_DISABLE_TERM_PROBE") {
-        Default::default()
-    } else {
-        tui::probe::probe_terminal()
-    };
-    let keyboard = tui::probe::select_keyboard_protocol(&capabilities);
-    tracing::info!(?capabilities, ?keyboard, "terminal capabilities");
+    let mut host = HostTerminal::discover(!flag("NEKODE_DISABLE_TERM_PROBE"));
+    let (capabilities, keyboard) = (&host.capabilities, host.keyboard);
+    let images = image_transport(&host);
+    tracing::info!(?capabilities, ?keyboard, ?images, "terminal capabilities");
     if let Err(e) = guard.enable_keyboard(keyboard) {
         tracing::warn!(error = ?e, "keyboard protocol setup failed");
     }
 
-    let images = tui::probe::select_image_transport(&capabilities);
     let features = TerminalFeatures {
         styled_underline: capabilities.styled_underline,
-        images: images.filter(|_| !flag("NEKODE_DISABLE_IMAGES")),
+        images,
         is_remote: Osc52Env::detect().is_ssh,
     };
     let mut terminal = RatatuiTerminal::new(io::stdout(), features)
         .inspect_err(|e| tracing::error!(error = ?e, "terminal init failed"))?;
     let mut window = WindowStatus::new(capabilities.native_progress);
-    let result = run_app(
-        &mut terminal,
-        &mut window,
-        startup,
-        &term_rx,
-        TerminalColors {
-            support: resolve_terminal_color_support(capabilities.true_color),
-            palette: capabilities.palette,
-        },
-    );
+    let result = run_app(&mut terminal, &mut host, &mut window, startup, &term_rx);
     drop(terminal);
     let _ = window.update(&mut io::stdout(), "", None);
     let _ = restorer
         .restore()
         .inspect_err(|e| tracing::error!(error = ?e, "terminal restore failed"));
     drop(guard);
+    drop(host);
     if let Err(e) = result {
         tracing::error!(error = ?e, "application error");
         if let Some(guard) = &logging_guard {
@@ -145,6 +135,10 @@ fn main() -> io::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn image_transport(host: &HostTerminal) -> Option<ImageTransport> {
+    host.images().filter(|_| !flag("NEKODE_DISABLE_IMAGES"))
 }
 
 /// 打开的工作区，以及换工作区时要沿用的东西。
@@ -168,8 +162,8 @@ impl Session {
         })
     }
 
-    fn restart(&mut self, root: &Path) -> io::Result<()> {
-        self.refresh_colors();
+    fn restart(&mut self, root: &Path, host: &HostTerminal) -> io::Result<()> {
+        self.refresh_colors(host);
         self.workbench.save_for_next_time();
         let restores_session = self.workbench.remembers_session();
         *self = Self::open(root, self.colors, self.wakeup.clone())?;
@@ -180,23 +174,22 @@ impl Session {
         Ok(())
     }
 
-    /// 终端可能换了主题，或随系统切换了深浅色。启动时没答过的终端不再问。
-    fn refresh_colors(&mut self) {
-        if self.colors.palette.background.is_some() {
-            if let Some(palette) = tui::probe::probe_palette() {
-                self.colors.palette = palette;
-            }
+    /// 终端可能换了主题，或随系统切换了深浅色。
+    fn refresh_colors(&mut self, host: &HostTerminal) {
+        if let Some(palette) = host.ask_palette() {
+            self.colors.palette = palette;
         }
     }
 
     /// 处理积压的输入和后台消息。要求退出或重启时立刻返回，剩下的不再处理。
-    fn process(&mut self, woken: bool) -> io::Result<EventResult> {
+    fn process(&mut self, woken: bool, host: &mut HostTerminal) -> io::Result<EventResult> {
         let mut changed = false;
         loop {
             let events = read_pending_input()?;
             if events.is_empty() {
                 break;
             }
+            host.on_input();
             for event in &events {
                 match self.workbench.handle_input(event) {
                     EventResult::Ignored => {}
@@ -210,7 +203,7 @@ impl Session {
             changed |= self.workbench.poll_background();
         }
         if self.workbench.take_palette_refresh_request() {
-            self.refresh_colors();
+            self.refresh_colors(host);
             self.workbench.set_terminal_colors(self.colors);
             changed = true;
         }
@@ -232,18 +225,22 @@ impl Session {
 
 fn run_app(
     terminal: &mut RatatuiTerminal,
+    host: &mut HostTerminal,
     window: &mut WindowStatus,
     startup: StartupPaths,
     term_rx: &mpsc::Receiver<TerminationSignal>,
-    colors: TerminalColors,
 ) -> io::Result<()> {
     let (wakeup_tx, wakeup_rx) = wakeup_pipe()?;
+    let colors = TerminalColors {
+        support: resolve_terminal_color_support(host.capabilities.true_color),
+        palette: host.capabilities.palette,
+    };
     let mut session = Session::open(&startup.root, colors, wakeup_tx)?;
     match startup.open_file {
         Some(path) => session.workbench.open_file(path),
         None => session.workbench.restore_session(),
     }
-    let result = run_session(&mut session, terminal, window, term_rx, &wakeup_rx);
+    let result = run_session(&mut session, terminal, host, window, term_rx, &wakeup_rx);
     // 正常退出、收到信号、终端窗口被关掉，都会走到这里。
     session.workbench.save_for_next_time();
     result
@@ -252,6 +249,7 @@ fn run_app(
 fn run_session(
     session: &mut Session,
     terminal: &mut RatatuiTerminal,
+    host: &mut HostTerminal,
     window: &mut WindowStatus,
     term_rx: &mpsc::Receiver<TerminationSignal>,
     wakeup_rx: &WakeupReceiver,
@@ -265,6 +263,10 @@ fn run_session(
             return Ok(());
         }
 
+        if host.was_swapped() {
+            terminal.set_images(image_transport(host));
+            dirty = true;
+        }
         if dirty {
             let workbench = &mut session.workbench;
             terminal.draw(|backend, area| workbench.render(backend, area))?;
@@ -285,7 +287,7 @@ fn run_session(
             wakeup_rx.drain();
         }
 
-        let outcome = match session.process(woken) {
+        let outcome = match session.process(woken, host) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 tracing::info!("terminal is gone");
                 return Ok(());
@@ -295,7 +297,7 @@ fn run_session(
         match outcome {
             EventResult::Quit => return Ok(()),
             EventResult::Restart(root) => {
-                session.restart(&root)?;
+                session.restart(&root, host)?;
                 dirty = true;
                 last_tick = Instant::now();
             }

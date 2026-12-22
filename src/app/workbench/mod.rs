@@ -147,7 +147,8 @@ impl Workbench {
             palette: Default::default(),
         };
 
-        let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
+        let is_remote = Osc52Env::detect().is_ssh;
+        let minimap = MinimapState::new(is_remote, runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let formulas = FormulaState::new(runtime.tokio_handle(), runtime.wakeup());
         let mascot = MascotState::new(runtime.tokio_handle(), runtime.wakeup());
@@ -215,7 +216,7 @@ impl Workbench {
                 }
             },
             tab_row: TabRow::default(),
-            smooth_scroll: SmoothScroll::new(Osc52Env::detect().is_ssh),
+            smooth_scroll: SmoothScroll::new(is_remote),
             scroll_axis: ScrollAxis::default(),
             outline: OutlineState::default(),
             minimap,

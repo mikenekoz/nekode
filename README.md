@@ -429,20 +429,19 @@ Install one of the following:
   keybind = ctrl+shift+tab=unbind
   ```
 
-* **tmux** (3.5 or later) does not forward combinations such as `Ctrl + Shift + F`, or copy requests, by default. Add this to `~/.tmux.conf`:
+* **tmux** (tested with 3.4 and 3.8): copying, the minimap, pictures, and formulas work without any setup. nekode turns on `allow-passthrough` for its own pane and restores it on exit. For the rest, add this to `~/.tmux.conf`:
 
   ```tmux
   set -s extended-keys on
-  set -s extended-keys-format csi-u
-  set -s set-clipboard on
-  set -as terminal-features 'xterm*:extkeys:clipboard'
+  set -sq extended-keys-format csi-u
+  set -s escape-time 10
+  set -g focus-events on
+  set -as terminal-features 'xterm*:extkeys:RGB:usstyle:sync'
   ```
 
-  To have the minimap, pictures, and formulas drawn with real pixels inside tmux too (the outer terminal must be Ghostty or kitty), also add this line and restart nekode:
+  In order: forward combinations such as `Ctrl + Shift + F`; no half-second wait after `Esc`; redraw pictures as soon as you reattach; true color, wavy underlines below errors, and flicker-free frames. Then restart tmux with `tmux kill-server`, which closes all of its sessions, so save your work in them first.
 
-  ```tmux
-  set -g allow-passthrough on
-  ```
+* **SSH**: on a slow connection, add `Compression yes` for that server to `~/.ssh/config` on your own computer to make scrolling more responsive.
 
 ### LSP server not found
 

@@ -39,7 +39,7 @@ fn first_cell(tile: Option<&MinimapTile>) -> Option<char> {
 #[test]
 fn the_old_tile_stays_until_typing_stops_and_the_new_one_is_ready() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut state = MinimapState::new(runtime.handle().clone(), None);
+    let mut state = MinimapState::new(false, runtime.handle().clone(), None);
     state.begin_frame(KEY.0, 1);
     // 第一次不用等停止输入。
     assert!(state.tile(KEY, 1, None, || source("xxxx")).is_none());
@@ -51,7 +51,7 @@ fn the_old_tile_stays_until_typing_stops_and_the_new_one_is_ready() {
     let shown = first_cell(state.tile(KEY, 2, None, || unreachable!()));
     assert_eq!(shown, old);
     assert!(!state.poll());
-    std::thread::sleep(SETTLE_TIME);
+    std::thread::sleep(LOCAL_SETTLE_TIME);
     assert!(state.poll(), "asks for another frame once typing stops");
 
     state.begin_frame(KEY.0, 2);
@@ -65,7 +65,7 @@ fn the_old_tile_stays_until_typing_stops_and_the_new_one_is_ready() {
 #[test]
 fn tiles_not_shown_for_long_are_dropped() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut state = MinimapState::new(runtime.handle().clone(), None);
+    let mut state = MinimapState::new(false, runtime.handle().clone(), None);
     for index in 0..MAX_TILES + 5 {
         state.begin_frame(KEY.0, 1);
         state.tile((KEY.0, index), 1, None, || source("x"));
@@ -74,4 +74,17 @@ fn tiles_not_shown_for_long_are_dropped() {
     assert!(state.tiles.len() <= MAX_TILES);
     assert!(state.tiles.contains_key(&(KEY.0, MAX_TILES + 4)));
     assert!(!state.tiles.contains_key(&KEY));
+}
+
+#[test]
+fn over_a_network_the_picture_waits_longer_for_typing_to_stop() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut state = MinimapState::new(true, runtime.handle().clone(), None);
+    state.begin_frame(KEY.0, 1);
+    state.tile(KEY, 1, None, || source("xxxx"));
+    wait(&mut state);
+    state.begin_frame(KEY.0, 2);
+    std::thread::sleep(LOCAL_SETTLE_TIME);
+    state.tile(KEY, 2, None, || unreachable!("still typing"));
+    assert!(!state.poll());
 }

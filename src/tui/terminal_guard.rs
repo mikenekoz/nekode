@@ -23,7 +23,7 @@ pub enum KeyboardProtocol {
 }
 
 impl KeyboardProtocol {
-    fn enable_sequence(self) -> &'static str {
+    pub(super) fn enable_sequence(self) -> &'static str {
         match self {
             Self::Legacy => "",
             Self::Kitty => "\x1b[>1u",
@@ -31,7 +31,7 @@ impl KeyboardProtocol {
         }
     }
 
-    fn disable_sequence(self) -> &'static str {
+    pub(super) fn disable_sequence(self) -> &'static str {
         match self {
             Self::Legacy => "",
             Self::Kitty => "\x1b[<1u",
@@ -70,7 +70,7 @@ impl TerminalOps for CrosstermTerminalOps {
     fn setup(&self) -> io::Result<()> {
         use crossterm::{
             cursor,
-            event::{EnableBracketedPaste, EnableMouseCapture},
+            event::{EnableBracketedPaste, EnableFocusChange, EnableMouseCapture},
             execute,
             style::Print,
             terminal::{enable_raw_mode, EnterAlternateScreen},
@@ -83,6 +83,7 @@ impl TerminalOps for CrosstermTerminalOps {
             EnterAlternateScreen,
             EnableMouseCapture,
             EnableBracketedPaste,
+            EnableFocusChange,
             cursor::SetCursorStyle::BlinkingBar
         )?;
         let diverted = DivertedStderr::to(self.stderr_log.as_deref());
@@ -95,7 +96,7 @@ impl TerminalOps for CrosstermTerminalOps {
     fn restore(&self) -> io::Result<()> {
         use crossterm::{
             cursor,
-            event::{DisableBracketedPaste, DisableMouseCapture},
+            event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture},
             execute,
             style::Print,
             terminal::{disable_raw_mode, EndSynchronizedUpdate, LeaveAlternateScreen},
@@ -113,6 +114,7 @@ impl TerminalOps for CrosstermTerminalOps {
             io::stdout(),
             EndSynchronizedUpdate,
             Print(keyboard.disable_sequence()),
+            DisableFocusChange,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             DisableMouseCapture,

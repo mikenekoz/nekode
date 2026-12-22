@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
 /// 停止输入这么久才重画，连续打字时不必每个字都生成一遍。
-const SETTLE_TIME: Duration = Duration::from_millis(150);
+const LOCAL_SETTLE_TIME: Duration = Duration::from_millis(150);
+/// 隔着网络时，一张新图有十几 KB，等到真的停下来再传。
+const REMOTE_SETTLE_TIME: Duration = Duration::from_secs(1);
 /// 最多留多少块，超过就丢掉最久没显示的。
 const MAX_TILES: usize = 40;
 
 type TileKey = (TabId, usize);
 
 pub(in crate::app::workbench) struct MinimapState {
+    settle_time: Duration,
     tiles: FxHashMap<TileKey, Tile>,
     background: Background<FinishedTile>,
     /// 上次看到的标签页与编辑版本，以及它是什么时候变的。
@@ -41,8 +44,16 @@ struct FinishedTile {
 }
 
 impl MinimapState {
-    pub(in crate::app::workbench) fn new(executor: Handle, wakeup: Option<WakeupSender>) -> Self {
+    pub(in crate::app::workbench) fn new(
+        is_remote: bool,
+        executor: Handle,
+        wakeup: Option<WakeupSender>,
+    ) -> Self {
         Self {
+            settle_time: match is_remote {
+                true => REMOTE_SETTLE_TIME,
+                false => LOCAL_SETTLE_TIME,
+            },
             tiles: FxHashMap::default(),
             background: Background::new(executor, wakeup),
             edited: None,
@@ -71,7 +82,7 @@ impl MinimapState {
     ) -> Option<&MinimapTile> {
         let is_settled = self
             .edited
-            .is_none_or(|(_, _, at)| at.elapsed() >= SETTLE_TIME);
+            .is_none_or(|(_, _, at)| at.elapsed() >= self.settle_time);
         let tile = self.tiles.entry(key).or_default();
         tile.last_shown = self.clock;
         let is_stale = tile.content.is_none() || tile.stamp != stamp;
@@ -110,7 +121,7 @@ impl MinimapState {
         }
         self.drop_unused();
 
-        let settled_at = self.edited.map(|(_, _, at)| at + SETTLE_TIME);
+        let settled_at = self.edited.map(|(_, _, at)| at + self.settle_time);
         if self.is_waiting && settled_at.is_some_and(|at| at <= Instant::now()) {
             self.is_waiting = false;
             changed = true;

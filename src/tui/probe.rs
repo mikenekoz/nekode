@@ -7,8 +7,9 @@
 //! 前面不会再有别的应答，不支持的查询也不必等超时。
 
 use super::terminal_guard::KeyboardProtocol;
+use super::tmux::TmuxStatus;
 use crate::core::color::{Rgb, TerminalPalette};
-use crate::core::escape::ImageTransport;
+use crate::core::escape::{tmux_passthrough, ImageTransport};
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
@@ -44,57 +45,100 @@ pub struct TerminalCapabilities {
 }
 
 /// 查询当前终端。要求已进入 raw mode；stdin/stdout 不是终端时返回默认值。
-pub fn probe_terminal() -> TerminalCapabilities {
+pub(super) fn probe_terminal(tmux: Option<&TmuxStatus>) -> TerminalCapabilities {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return TerminalCapabilities::default();
     }
     // tmux 会把这种序列当成窗格标题，不能对它问。
     let in_tmux = std::env::var_os("TMUX").is_some();
     let image_query = if in_tmux { "" } else { IMAGE_QUERY };
-    query_terminal(&format!(
+    let queries = format!(
         "{FEATURE_QUERIES}{image_query}{}{DA1_QUERY}",
         palette_queries()
-    ))
-    .and_then(|caps| {
-        // 不认识某条查询的终端可能把它当文本显示出来。
-        let mut stdout = io::stdout();
-        stdout.write_all(b"\x1b[0m\x1b[2J\x1b[H")?;
-        stdout.flush()?;
-        Ok(caps)
-    })
-    .unwrap_or_else(|err| {
-        tracing::warn!(error = ?err, "terminal probe failed");
-        TerminalCapabilities::default()
-    })
+    );
+    query_terminal(&queries, |caps| caps.complete)
+        .and_then(|mut caps| {
+            // 不认识某条查询的终端可能把它当文本显示出来。
+            let mut stdout = io::stdout();
+            stdout.write_all(b"\x1b[0m\x1b[2J\x1b[H")?;
+            stdout.flush()?;
+            fill_missing_ansi(&mut caps.palette, tmux)?;
+            Ok(caps)
+        })
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = ?err, "terminal probe failed");
+            TerminalCapabilities::default()
+        })
 }
 
-/// 重新问一次配色（终端可能已换主题或随系统切换深浅色）。只该对启动时答过的终端调用，
-/// 否则会白等超时；等待期间收到的按键会被丢弃。
-pub fn probe_palette() -> Option<TerminalPalette> {
-    let caps = query_terminal(&format!("{}{DA1_QUERY}", palette_queries())).ok()?;
-    caps.palette.background.is_some().then_some(caps.palette)
-}
-
-/// 前景（OSC 10）、背景（OSC 11）与 16 个调色板颜色（OSC 4）。调色板逐个问：有的终端只认
-/// 一条序列里的第一个编号。
-fn palette_queries() -> String {
-    let mut queries = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
-    for index in 0..16 {
-        queries.push_str(&format!("\x1b]4;{index};?\x1b\\"));
+/// 重新问一次配色（终端可能已换主题或随系统切换深浅色）。
+pub(super) fn probe_palette(
+    tmux: Option<&TmuxStatus>,
+    keyboard: KeyboardProtocol,
+) -> Option<TerminalPalette> {
+    let ask = || {
+        let queries = format!("{}{DA1_QUERY}", palette_queries());
+        let mut palette = query_terminal(&queries, |caps| caps.complete)?.palette;
+        fill_missing_ansi(&mut palette, tmux)?;
+        io::Result::Ok(palette)
+    };
+    if tmux.is_none() {
+        return ask().ok().filter(|palette| palette.background.is_some());
     }
-    queries
+    // 增强按键开着时，tmux 会把外面终端的回答也当成组合键，重新编码后再送进来。
+    write_now(keyboard.disable_sequence()).ok()?;
+    let palette = ask();
+    write_now(keyboard.enable_sequence()).ok()?;
+    palette.ok().filter(|palette| palette.background.is_some())
 }
 
-fn query_terminal(queries: &str) -> io::Result<TerminalCapabilities> {
+/// 3.4 以前的 tmux 不回答 16 个调色板颜色，要越过它直接问外面的终端。
+fn fill_missing_ansi(palette: &mut TerminalPalette, tmux: Option<&TmuxStatus>) -> io::Result<()> {
+    let is_missing = palette.ansi.iter().all(Option::is_none);
+    if is_missing && tmux.is_some_and(can_ask_outer_terminal) {
+        // 收尾用的 DA1 会被 tmux 截下，所以等到 16 个都答完为止。
+        let queries = tmux_passthrough(&ansi_queries());
+        let has_all = |caps: &TerminalCapabilities| caps.palette.ansi.iter().all(Option::is_some);
+        palette.ansi = query_terminal(&queries, has_all)?.palette.ansi;
+    }
+    Ok(())
+}
+
+/// 只问确定会回答的终端，否则要白等到超时。
+fn can_ask_outer_terminal(tmux: &TmuxStatus) -> bool {
+    let name = &tmux.outer_name;
+    tmux.lets_through() && is_modern_terminal(name) && !name.starts_with("tmux")
+}
+
+fn write_now(sequence: &str) -> io::Result<()> {
     let mut stdout = io::stdout();
-    stdout.write_all(queries.as_bytes())?;
-    stdout.flush()?;
+    stdout.write_all(sequence.as_bytes())?;
+    stdout.flush()
+}
+
+/// 前景（OSC 10）、背景（OSC 11）与 16 个调色板颜色。
+fn palette_queries() -> String {
+    format!("\x1b]10;?\x1b\\\x1b]11;?\x1b\\{}", ansi_queries())
+}
+
+/// 16 个调色板颜色（OSC 4）。逐个问：有的终端只认一条序列里的第一个编号。
+fn ansi_queries() -> String {
+    let queries = (0..16).map(|index| format!("\x1b]4;{index};?\x1b\\"));
+    queries.collect()
+}
+
+/// 发出查询，收到 `is_done` 满意为止；终端一直不答就到超时为止。
+fn query_terminal(
+    queries: &str,
+    is_done: impl Fn(&TerminalCapabilities) -> bool,
+) -> io::Result<TerminalCapabilities> {
+    write_now(queries)?;
 
     let started = Instant::now();
     let mut last_data = started;
     let mut replies = Vec::new();
     let mut caps = TerminalCapabilities::default();
-    while !caps.complete {
+    while !is_done(&caps) {
         let remaining = IDLE_TIMEOUT
             .saturating_sub(last_data.elapsed())
             .min(TOTAL_TIMEOUT.saturating_sub(started.elapsed()));
@@ -270,36 +314,28 @@ fn is_modern_terminal(name: &str) -> bool {
 
 /// 选择键盘协议。
 ///
-/// tmux 不支持 kitty 协议，只有 modifyOtherKeys；而它默认的 `xterm` 编码 crossterm 解析不了，
-/// 硬开会让 `Ctrl+S` 这类键整个失灵，所以只在确认编码是 `csi-u` 时才开。
-pub fn select_keyboard_protocol(caps: &TerminalCapabilities) -> KeyboardProtocol {
-    keyboard_protocol_for(caps, tmux_extended_keys_format)
-}
-
-fn keyboard_protocol_for(
+/// tmux 不支持 kitty 协议，只有 modifyOtherKeys；它送来的编码 crossterm 解析不了时，硬开会让
+/// `Ctrl+S` 这类键整个失灵，所以只在确认编码是 csi-u 时才开。
+pub(super) fn select_keyboard_protocol(
     caps: &TerminalCapabilities,
-    tmux_format: impl FnOnce() -> Option<String>,
+    tmux: Option<&TmuxStatus>,
 ) -> KeyboardProtocol {
     if caps.kitty_keyboard {
-        return KeyboardProtocol::Kitty;
+        KeyboardProtocol::Kitty
+    } else if tmux.is_some_and(TmuxStatus::sends_csi_u) {
+        KeyboardProtocol::ModifyOtherKeys
+    } else {
+        KeyboardProtocol::Legacy
     }
-    if tmux_format().is_some_and(|format| format.trim() == "csi-u") {
-        return KeyboardProtocol::ModifyOtherKeys;
-    }
-    KeyboardProtocol::Legacy
 }
 
 /// 能不能显示图片，以及怎么把图片送过去。
 ///
 /// 只认会用占位符显示图片的终端：别的终端支持图形协议，也只能把图画在固定位置，滚动和浮层
 /// 都会错乱。
-pub fn select_image_transport(caps: &TerminalCapabilities) -> Option<ImageTransport> {
-    image_transport_for(caps, tmux_outer_terminal)
-}
-
-fn image_transport_for(
+pub(super) fn select_image_transport(
     caps: &TerminalCapabilities,
-    tmux_outer: impl FnOnce() -> Option<String>,
+    tmux: Option<&TmuxStatus>,
 ) -> Option<ImageTransport> {
     let has_placeholders = |name: &str| {
         let name = name.to_ascii_lowercase();
@@ -309,39 +345,9 @@ fn image_transport_for(
     if has_placeholders(name) {
         return caps.kitty_images.then_some(ImageTransport::Direct);
     }
-    if !name.starts_with("tmux") {
-        return None;
-    }
-    let outer = tmux_outer()?;
-    let (passthrough, outer_name) = outer.trim().split_once(' ')?;
-    let gets_through = matches!(passthrough, "on" | "all") && has_placeholders(outer_name);
+    let tmux = tmux.filter(|_| name.starts_with("tmux"))?;
+    let gets_through = tmux.lets_through() && has_placeholders(&tmux.outer_name);
     gets_through.then_some(ImageTransport::TmuxPassthrough)
-}
-
-/// `allow-passthrough` 的取值，和 tmux 外面那个终端自报的名字。
-fn tmux_outer_terminal() -> Option<String> {
-    ask_tmux(&[
-        "display-message",
-        "-p",
-        "#{allow-passthrough} #{client_termtype}",
-    ])
-}
-
-fn tmux_extended_keys_format() -> Option<String> {
-    ask_tmux(&["show-options", "-sv", "extended-keys-format"])
-}
-
-fn ask_tmux(args: &[&str]) -> Option<String> {
-    std::env::var_os("TMUX")?;
-    let output = std::process::Command::new("tmux")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
