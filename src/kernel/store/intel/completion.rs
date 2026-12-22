@@ -9,17 +9,27 @@ use crate::kernel::state::CompletionPopupState;
 use crate::kernel::{EditorAction, Effect};
 use std::cmp::Reverse;
 use std::ops::Range;
+use std::path::Path;
 use unicode_xid::UnicodeXID;
 
 use super::completion_rank::CompletionRanker;
 
+/// 后台送来的消息不收起候选列表；正在编辑的文件（`active`）重新加载了除外。
 pub(in crate::kernel::store) fn should_close_completion_on_editor_action(
     action: &EditorAction,
+    active: Option<&Path>,
 ) -> bool {
-    !matches!(
-        action,
-        EditorAction::SetViewportSize { .. } | EditorAction::SyntaxParsed { .. }
-    )
+    match action {
+        EditorAction::FileReloaded { request, .. } => active == Some(&request.path),
+        EditorAction::SetViewportSize { .. }
+        | EditorAction::SyntaxParsed { .. }
+        | EditorAction::SetCommittedText { .. }
+        | EditorAction::Saved { .. }
+        | EditorAction::ReloadFailed { .. }
+        | EditorAction::FileExternallyModified { .. }
+        | EditorAction::FileExternallyDeleted { .. } => false,
+        _ => true,
+    }
 }
 
 /// 最近用过的排在前面，其余按服务器给的顺序。

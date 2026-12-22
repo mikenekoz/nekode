@@ -1,7 +1,8 @@
 use super::super::Store;
-use crate::kernel::services::ports::EditorConfig;
-use crate::kernel::{Action, AppState, EditorAction};
-use crate::models::FileTree;
+use crate::core::Command;
+use crate::kernel::services::ports::{DirEntryInfo, EditorConfig};
+use crate::kernel::{Action, AppState, EditorAction, Effect};
+use crate::models::{FileTree, NodeKind};
 use std::path::{Path, PathBuf};
 
 fn store_with(files: &[(&str, &str)]) -> Store {
@@ -58,3 +59,54 @@ fn an_unsaved_file_is_in_the_way_of_a_rename() {
     let left = [pair("b.rs", "new"), pair("b.rs", "xold")];
     assert_eq!(rename(&mut store, "a.rs", "b.rs"), left);
 }
+
+/// `names` 都是工作区里的文件，已经列在文件树里。
+fn listed(names: &[&str]) -> Store {
+    let root = PathBuf::from("/ws");
+    let mut tree = FileTree::new(root.clone());
+    for name in names {
+        tree.insert_child(tree.root(), name.into(), NodeKind::File);
+    }
+    Store::new(AppState::new(root, tree, EditorConfig::default()))
+}
+
+fn open(store: &mut Store, name: &str) {
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: Path::new("/ws").join(name),
+        content: String::new(),
+    }));
+}
+
+#[test]
+fn the_tree_follows_the_file_being_edited_however_it_was_reached() {
+    let mut store = listed(&["a.rs", "b.rs"]);
+    open(&mut store, "a.rs");
+    open(&mut store, "b.rs");
+    let is_selected = |store: &Store, name: &str| {
+        let explorer = &store.state().explorer;
+        explorer.selected() == explorer.node_id_for_path(&Path::new("/ws").join(name))
+    };
+    assert!(is_selected(&store, "b.rs"));
+    let _ = store.dispatch(Action::RunCommand(Command::NextTab));
+    assert!(is_selected(&store, "a.rs"));
+    let path = PathBuf::from("/ws/b.rs");
+    let _ = store.dispatch(Action::OpenAt { path, line: 0 });
+    assert!(is_selected(&store, "b.rs"));
+
+    // 只是改了名，编辑的还是同一个，选中的不动。
+    let a = store
+        .state()
+        .explorer
+        .node_id_for_path(Path::new("/ws/a.rs"));
+    let row = store
+        .state()
+        .explorer
+        .rows
+        .iter()
+        .position(|row| Some(row.id) == a);
+    store.state.explorer.select_row(row.unwrap());
+    rename(&mut store, "b.rs", "c.rs");
+    assert!(is_selected(&store, "a.rs"));
+}
+

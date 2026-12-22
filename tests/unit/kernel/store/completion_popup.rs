@@ -230,3 +230,36 @@ fn directives_show_up_when_the_server_has_nothing() {
     assert_eq!(tab(&store).buffer.text(), "#include <>");
     assert_eq!(tab(&store).buffer.cursor(), (0, 10));
 }
+
+#[test]
+fn what_happens_to_other_files_leaves_the_popup_open() {
+    use crate::kernel::editor::{ReloadCause, ReloadRequest};
+    let mut store = editing("a.rs", "foo.|");
+    complete_labels(&mut store, &["len", "push"]);
+    let [here, other] = ["a.rs", "b.rs"].map(|name| std::env::temp_dir().join(name));
+    let reloaded = |path: &std::path::Path| EditorAction::FileReloaded {
+        content: "foo.\n".to_string(),
+        request: ReloadRequest {
+            pane: 0,
+            path: path.to_path_buf(),
+            cause: ReloadCause::ExternalSync,
+            request_id: 0,
+        },
+    };
+    let tab_id = tab(&store).id;
+    for action in [
+        EditorAction::FileExternallyModified {
+            path: other.clone(),
+        },
+        EditorAction::FileExternallyDeleted {
+            path: other.clone(),
+        },
+        EditorAction::SetCommittedText { tab_id, text: None },
+        reloaded(&other),
+    ] {
+        let _ = store.dispatch(Action::Editor(action));
+        assert_eq!(shown(&store), ["len", "push"]);
+    }
+    let _ = store.dispatch(Action::Editor(reloaded(&here)));
+    assert_eq!(shown(&store), [""; 0]);
+}

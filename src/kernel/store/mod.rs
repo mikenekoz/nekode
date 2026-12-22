@@ -3,7 +3,7 @@ use crate::core::{perf, Command};
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::DiskState;
 use crate::kernel::services::ports::LspCompletionTriggerContext;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::state::{EditorTarget, InputDialogState, Notice, PendingAction};
@@ -314,14 +314,12 @@ impl Store {
         !keep_open && self.state.ui.signature_help.close()
     }
 
-    fn active_editor_file_path(&self) -> Option<PathBuf> {
-        self.state.active_tab()?.path.clone()
-    }
-
     /// 在资源管理器里选中正在编辑的文件，前提是它所在的目录已经展开。
-    fn sync_explorer_selection_to_path(&mut self, path: &Path) -> bool {
+    fn select_active_file_in_explorer(&mut self) -> bool {
+        let path = self.state.active_tab().and_then(|tab| tab.path.as_deref());
+        let id = path.and_then(|path| self.state.explorer.node_id_for_path(path));
         let explorer = &mut self.state.explorer;
-        let Some(id) = explorer.node_id_for_path(path) else {
+        let Some(id) = id else {
             return false;
         };
         if explorer.selected() == Some(id) {
@@ -333,7 +331,11 @@ impl Store {
 
     pub fn dispatch(&mut self, action: Action) -> DispatchResult {
         let _action_scope = perf::scope(perf_action_label(&action));
+        let active_before = self.state.active_tab().map(|tab| tab.id);
         let mut result = self.reduce(action);
+        if self.state.active_tab().map(|tab| tab.id) != active_before {
+            result.state_changed |= self.select_active_file_in_explorer();
+        }
         // 焦点去了别处，浮层就收起来，免得盖住正在用的地方。
         if self.state.ui.focus != FocusTarget::Overlay {
             result.state_changed |= self.state.ui.overlay.close();
@@ -488,9 +490,9 @@ impl Store {
     }
 
     fn dispatch_editor_action(&mut self, action: EditorAction) -> DispatchResult {
-        let active_before = self.active_editor_file_path();
-        let completion_closed =
-            should_close_completion_on_editor_action(&action) && self.state.ui.completion.close();
+        let active = self.state.active_tab().and_then(|tab| tab.path.as_deref());
+        let completion_closed = should_close_completion_on_editor_action(&action, active)
+            && self.state.ui.completion.close();
         let saved = match &action {
             EditorAction::Saved { path, success, .. } => Some((path.clone(), *success)),
             _ => None,
@@ -506,10 +508,6 @@ impl Store {
         };
         result.state_changed |= completion_closed;
 
-        let active = self.active_editor_file_path();
-        if let Some(path) = active.as_ref().filter(|_| active != active_before) {
-            result.state_changed |= self.sync_explorer_selection_to_path(path);
-        }
         result.state_changed |= self.reconcile_signature_help_visibility();
         if let Some((path, success)) = saved {
             let next = self.finish_save(&path, success);
