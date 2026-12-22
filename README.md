@@ -229,7 +229,7 @@ Available commands include: open, save, close, and reload from disk; back, forwa
 * **Editor**:
   * Click to place the cursor, double-click to select a word, triple-click to select a line, drag to select text.
   * `Alt + Click` adds a cursor.
-  * Scroll with the wheel (horizontal scrolling is supported), or drag the scrollbar.
+  * Scroll with the wheel (horizontal scrolling is supported); steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Resting the mouse on a symbol shows the LSP hover.
   * Right-click menu: Cut, Copy, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
@@ -297,7 +297,7 @@ A default file is created on first launch. Press `Ctrl + ,` to open it in the ed
 | `minimap` | `true` | Show the minimap on the right; `View: Toggle Minimap` in the command line toggles it for the session |
 | `auto_indent` | `true` | Auto-indent on newline |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
-| `scroll_lines` | `1` | Lines scrolled per mouse-wheel step |
+| `scroll_lines` | `1` | Lines scrolled per wheel event. Trackpads usually send one event per line of finger travel: `1` follows the finger, larger values scroll faster |
 
 ### UI configuration
 

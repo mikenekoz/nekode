@@ -246,7 +246,10 @@ fn run_app(
             dirty = workbench.flush_post_render_sync();
         }
 
-        let timeout = TICK_INTERVAL.saturating_sub(last_tick.elapsed());
+        let mut timeout = TICK_INTERVAL.saturating_sub(last_tick.elapsed());
+        if let Some(at) = session.workbench.next_scroll_at() {
+            timeout = timeout.min(at.saturating_duration_since(Instant::now()));
+        }
         let woken = wait_for_input(timeout, wakeup_rx.raw_fd())?;
         if woken {
             wakeup_rx.drain();
@@ -262,6 +265,7 @@ fn run_app(
             EventResult::Consumed => dirty = true,
             EventResult::Ignored => {}
         }
+        dirty |= session.workbench.advance_scroll();
 
         if last_tick.elapsed() >= TICK_INTERVAL {
             last_tick = Instant::now();

@@ -13,7 +13,8 @@ pub fn wait_for_input(timeout: Duration, wakeup_fd: RawFd) -> io::Result<bool> {
         events: libc::POLLIN,
         revents: 0,
     });
-    let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // 往上取整：不足一毫秒时取零会变成空转。
+    let timeout_ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
     // SAFETY: `fds` 是长度为 2 的有效数组。
     if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) } < 0 {
         let err = io::Error::last_os_error();

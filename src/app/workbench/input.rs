@@ -32,6 +32,13 @@ pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> Eve
 fn dispatch_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
     let popup_closed = match event {
         InputEvent::Key(_) | InputEvent::Mouse(_) | InputEvent::Paste(_) => {
+            let is_scrolling_on = matches!(
+                event,
+                InputEvent::Mouse(mouse) if !matches!(mouse.kind, MouseEventKind::Down(_))
+            );
+            if !is_scrolling_on {
+                workbench.smooth_scroll.stop();
+            }
             workbench.record_user_input()
         }
         InputEvent::Resize => return EventResult::Consumed,

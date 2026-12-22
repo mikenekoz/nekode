@@ -66,10 +66,7 @@ impl Workbench {
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
             | MouseEventKind::ScrollLeft
-            | MouseEventKind::ScrollRight => {
-                self.scroll_by_wheel(&layout, event);
-                true
-            }
+            | MouseEventKind::ScrollRight => self.scroll_by_wheel(&layout, event),
             _ => false,
         };
         if handled {
@@ -367,7 +364,7 @@ impl Workbench {
             });
     }
 
-    fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) {
+    fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
         let config = &self.store.state().editor.config;
         let lines = config.scroll_step().max(1) as isize;
         let columns = lines * config.tab_size.max(1) as isize;
@@ -381,20 +378,45 @@ impl Workbench {
 
         if layout.tab_area.contains(Pos::from(event)) {
             self.tab_row.scroll_by((lines + columns).signum());
-            return;
+            return true;
+        }
+        let now = Instant::now();
+        let is_deliberate = event.modifiers.contains(KeyModifiers::SHIFT);
+        if !is_deliberate && !self.scroll_axis.accepts(lines == 0, now) {
+            return false;
         }
         // 指针在补全说明上时滚的是说明，编辑器不能在它下面跟着动。
         let doc = &mut self.ui.completion_doc.viewport;
         if self.store.state().ui.completion.visible && doc.contains(event.column, event.row) {
             doc.scroll_by(lines);
+            true
         } else if lines != 0 {
-            self.scroll_editor_by(lines);
+            self.smooth_scroll.push(lines, now);
+            self.advance_scroll()
         } else {
             self.dispatch_editor(EditorAction::ScrollHorizontal {
                 pane: self.active_editor_pane(),
                 delta_columns: columns,
-            });
+            })
         }
+    }
+
+    /// 滚轮的下一步该在什么时候走；没在滚动时是 `None`。
+    pub fn next_scroll_at(&self) -> Option<Instant> {
+        self.smooth_scroll.next_step_at()
+    }
+
+    /// 到时间了就走一步，返回画面有没有变。
+    pub fn advance_scroll(&mut self) -> bool {
+        let lines = self.smooth_scroll.step(Instant::now());
+        if lines == 0 {
+            return false;
+        }
+        let moved = self.scroll_editor_by(lines);
+        if !moved {
+            self.smooth_scroll.stop();
+        }
+        moved
     }
 
     pub(super) fn scroll_editor_to(&mut self, line_offset: usize) {
@@ -403,11 +425,13 @@ impl Workbench {
         }
     }
 
-    fn scroll_editor_by(&mut self, delta_lines: isize) {
+    fn scroll_editor_by(&mut self, delta_lines: isize) -> bool {
         let pane = self.active_editor_pane();
-        if self.dispatch_editor(EditorAction::Scroll { pane, delta_lines }) {
+        let moved = self.dispatch_editor(EditorAction::Scroll { pane, delta_lines });
+        if moved {
             self.schedule_lsp_refresh(&Command::ScrollDown);
         }
+        moved
     }
 }
 

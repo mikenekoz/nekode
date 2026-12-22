@@ -13,6 +13,7 @@ use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
+use crate::tui::osc52::Osc52Env;
 use crate::tui::window::Progress;
 use crate::ui::backend::Backend;
 use crate::ui::core::color_support::{detect_terminal_color_support, TerminalColors};
@@ -42,7 +43,7 @@ mod util;
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FrameLayout, InteractionState, LspSyncState, MinimapState, OutlineState,
-    PictureState, PreviewState, RenderCache, ThemeState, UiDisplayState,
+    PictureState, PreviewState, RenderCache, ScrollAxis, SmoothScroll, ThemeState, UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -120,6 +121,8 @@ pub struct Workbench {
     pending_completion_rank_save_deadline: Option<Instant>,
     file_watcher: Option<FileWatcherService>,
     tab_row: TabRow,
+    smooth_scroll: SmoothScroll,
+    scroll_axis: ScrollAxis,
     outline: OutlineState,
     minimap: MinimapState,
     pictures: PictureState,
@@ -200,6 +203,8 @@ impl Workbench {
                 }
             },
             tab_row: TabRow::default(),
+            smooth_scroll: SmoothScroll::new(Osc52Env::detect().is_ssh),
+            scroll_axis: ScrollAxis::default(),
             outline: OutlineState::default(),
             minimap,
             pictures,
