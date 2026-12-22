@@ -133,3 +133,28 @@ fn only_the_replaced_words_stand_out() {
     tab.toggle_change(0, 4);
     assert_eq!(tab.added_words(0), Some(vec![]), "nothing in common");
 }
+
+#[test]
+fn changes_in_some_lines_are_the_same_as_in_the_whole_file() {
+    let old: String = (0..40).map(|n| format!("line {n}\n")).collect();
+    // 改过的、加上的、删掉的都有，最后一处删在文件末尾。
+    let now = (0..38).filter(|n| !(20..23).contains(n)).map(|n| match n {
+        3..=8 => format!("new {n}\n"),
+        12 => "line 12\nmore\nmore\n".to_string(),
+        37 => "line 37".to_string(),
+        n => format!("line {n}\n"),
+    });
+    let tab = open(&old, &now.collect::<String>());
+    let len = tab.buffer.len_lines();
+    let all = |lines: Range<usize>| -> Vec<(usize, LineChange)> {
+        let marks = lines.filter_map(|line| Some((line, tab.line_change(line)?)));
+        marks.collect()
+    };
+    assert!(all(0..len).len() > 9);
+    assert!(all(len - 1..len).len() == 1);
+    for start in 0..len {
+        for end in start..=len + 2 {
+            assert_eq!(tab.line_changes(start..end), all(start..end.min(len)));
+        }
+    }
+}

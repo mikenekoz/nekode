@@ -166,6 +166,22 @@ impl EditorTabState {
         })
     }
 
+    /// `lines` 里改过的行，只看涉及的几处改动。
+    pub fn line_changes(&self, lines: Range<usize>) -> Vec<(usize, LineChange)> {
+        let hunks = self.changes().map_or(&[][..], TabChanges::hunks);
+        let marked = |hunk: &Hunk| {
+            let start = self.marked_line(hunk);
+            start..hunk.new.end.max(start + 1)
+        };
+        let first = hunks.partition_point(|hunk| marked(hunk).end <= lines.start);
+        let marked = hunks[first..].iter().map(marked);
+        marked
+            .take_while(|marked| marked.start < lines.end)
+            .flat_map(|marked| marked.start.max(lines.start)..marked.end.min(lines.end))
+            .filter_map(|line| Some((line, self.line_change(line)?)))
+            .collect()
+    }
+
     /// 第 `line` 行属于摊开的改动时，它的哪些字节是加上的；整行都是新的就是空的。
     pub fn added_words(&self, line: usize) -> Option<Vec<Range<usize>>> {
         let changes = self.changes.as_ref().filter(|changes| changes.has_open())?;
