@@ -1,0 +1,5 @@
+-Iinclude
+-Isrc
+-std=c11
+-include
+stddef.h
