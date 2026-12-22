@@ -67,3 +67,16 @@ fn a_picture_of_your_own_replaces_the_character() {
     state.set_source(MascotSource::File(path));
     assert!(load(&mut state).is_err());
 }
+
+#[test]
+fn nothing_is_drawn_while_a_file_is_being_opened() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut state = state(&runtime, MascotSource::BuiltIn);
+    state.hold(true);
+    assert!(state.get((20, 10), None, GREEN).is_none());
+    assert!(!state.is_drawing());
+
+    // 打不开的话还是要看到启动页。
+    state.hold(false);
+    assert!(load(&mut state).is_ok());
+}

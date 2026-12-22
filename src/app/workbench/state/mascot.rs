@@ -68,6 +68,8 @@ struct MascotKey {
 
 pub(in crate::app::workbench) struct MascotState {
     source: MascotSource,
+    /// 正在打开文件，启动页马上就看不到了，先不画：画一张要占几十 MB 内存。
+    is_on_hold: bool,
     /// `None` 表示还在画。
     current: Option<(MascotKey, Option<LoadedPicture>)>,
     background: Background<(MascotKey, LoadedPicture)>,
@@ -77,6 +79,7 @@ impl MascotState {
     pub(in crate::app::workbench) fn new(executor: Handle, wakeup: Option<WakeupSender>) -> Self {
         Self {
             source: MascotSource::default(),
+            is_on_hold: false,
             current: None,
             background: Background::new(executor, wakeup),
         }
@@ -86,6 +89,10 @@ impl MascotState {
         self.source = source;
         // 同一个路径下的图可能换过，重新读。
         self.current = None;
+    }
+
+    pub(in crate::app::workbench) fn hold(&mut self, is_on_hold: bool) {
+        self.is_on_hold = is_on_hold;
     }
 
     pub(in crate::app::workbench) fn is_hidden(&self) -> bool {
@@ -111,6 +118,9 @@ impl MascotState {
             cell_pixels,
         };
         if self.current.as_ref().is_none_or(|(known, _)| *known != key) {
+            if self.is_on_hold {
+                return None;
+            }
             self.current = Some((key.clone(), None));
             self.background.spawn(move || {
                 let picture = key.source.load(key.accent);

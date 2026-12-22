@@ -272,6 +272,7 @@ impl Workbench {
         if is_picture(&path) {
             self.pictures.view(path);
         } else {
+            self.mascot.hold(true);
             self.runtime.load_file(path);
         }
     }
@@ -287,6 +288,7 @@ impl Workbench {
                 self.dispatch_kernel(KernelAction::DirLoadError { path });
             }
             AppMessage::FileLoaded { path, content } => {
+                self.mascot.hold(false);
                 let pane = self
                     .store
                     .state()
@@ -349,6 +351,7 @@ impl Workbench {
                 self.dispatch_kernel(KernelAction::ExplorerPathRenamed { from, to });
             }
             AppMessage::FileOpFailed { op, path, error } => {
+                self.mascot.hold(false);
                 tracing::warn!(?op, path = %path.display(), %error, "file operation failed");
                 let verb = match op {
                     FileOp::Open => "open",
