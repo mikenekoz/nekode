@@ -31,7 +31,18 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: test (debug)
-        run: cargo test --all-targets --all-features
+        shell: bash
+        run: cargo test --all-targets --all-features 2>&1 | tee test.log
 
       - name: test (release)
-        run: cargo test --release --all-targets --all-features
+        shell: bash
+        run: cargo test --release --all-targets --all-features 2>&1 | tee test.log
+
+      # 日志要登录才能看，没过的测试另外标在结果页上。
+      - name: name the failed tests
+        if: failure()
+        shell: bash
+        run: |
+          touch test.log
+          text=$(grep -E -A3 'FAILED$|panicked at|^error' test.log | head -60 | awk '{printf "%s%%0A", $0}')
+          echo "::error title=failed tests::$text"
