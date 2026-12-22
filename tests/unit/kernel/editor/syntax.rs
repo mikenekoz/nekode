@@ -1723,3 +1723,31 @@ fn a_tree_a_thousand_levels_deep_is_still_fast() {
     // 只防平方级的写法，例如沿 `Node::parent` 一层层往上找。
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn code_inside_a_rust_macro_is_coloured_like_any_other_code() {
+    let kinds = |text: &str| -> Vec<(String, HighlightKind)> {
+        let spans = highlight_snippet(LanguageId::Rust, text);
+        let spans = spans[0].iter();
+        spans
+            .map(|span| (text[span.start..span.end].to_string(), span.kind))
+            .collect()
+    };
+    let code = "a.len(), b.c, f(x), 0..y, Some(3)";
+    let in_function = kinds(&format!("fn f() {{ g({code}) }}"));
+    let in_macro = kinds(&format!("fn f() {{ g!({code}) }}"));
+    // 除了开头的 `g` 和 `g!`，其余每一段都一样。
+    let at = in_function
+        .iter()
+        .position(|(text, _)| text == "g")
+        .unwrap();
+    assert_eq!(in_macro[at], ("g!".to_string(), HighlightKind::Macro));
+    assert_eq!(in_macro[at + 1..], in_function[at + 1..]);
+
+    let nested = kinds("std::write!(out, format!(\"{}\", a != b));");
+    assert_eq!(nested[0], ("std::write!".to_string(), HighlightKind::Macro));
+    assert_eq!(nested[1], ("format!".to_string(), HighlightKind::Macro));
+    assert!(nested.iter().all(|(text, _)| text != "a"), "{nested:?}");
+    let negated = kinds("assert!(!(a));");
+    assert_eq!(negated, [("assert!".to_string(), HighlightKind::Macro)]);
+}

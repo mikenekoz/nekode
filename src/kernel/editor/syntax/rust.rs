@@ -1,16 +1,47 @@
 use super::util::{node_is_field, NodePath};
 use super::HighlightKind;
+use ropey::Rope;
 
-pub(super) fn classify(node: NodePath<'_, '_>) -> Option<HighlightKind> {
+pub(super) fn classify(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
+    let parent = node.parent().map_or("", |parent| parent.kind());
     match node.kind() {
+        // 只有名字和感叹号是宏的颜色，括号里是普通代码。
+        "identifier" | "scoped_identifier" | "!" if parent == "macro_invocation" => {
+            Some(HighlightKind::Macro)
+        }
+        "identifier" if parent == "token_tree" => classify_macro_token(node, rope),
+        "!" if parent == "token_tree" => {
+            let after_name = byte_before(node, rope, 1).is_some_and(is_name_byte);
+            after_name.then_some(HighlightKind::Macro)
+        }
         "if" | "else" | "for" | "while" | "loop" | "match" | "return" | "break" | "continue" => {
             Some(HighlightKind::KeywordControl)
         }
         "identifier" => classify_rust_identifier(node),
         "field_identifier" => classify_rust_field_identifier(node),
-        "macro_invocation" => Some(HighlightKind::Macro),
         _ => None,
     }
+}
+
+/// 宏的参数没有解析成语法，只是一串记号，靠紧挨着的字符看出是什么。
+fn classify_macro_token(node: NodePath<'_, '_>, rope: &Rope) -> Option<HighlightKind> {
+    let after = |offset| rope.get_byte(node.end_byte() + offset);
+    let is_field =
+        byte_before(node, rope, 1) == Some(b'.') && byte_before(node, rope, 2) != Some(b'.');
+    match after(0) {
+        Some(b'!') if after(1) != Some(b'=') => Some(HighlightKind::Macro),
+        Some(b'(') if is_field => Some(HighlightKind::Method),
+        Some(b'(') => Some(HighlightKind::Function),
+        _ => is_field.then_some(HighlightKind::Property),
+    }
+}
+
+fn byte_before(node: NodePath<'_, '_>, rope: &Rope, count: usize) -> Option<u8> {
+    rope.get_byte(node.start_byte().checked_sub(count)?)
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 fn classify_rust_identifier(node: NodePath<'_, '_>) -> Option<HighlightKind> {

@@ -380,7 +380,7 @@ fn classify_node(
         _ => None,
     };
     let special = || match language {
-        LanguageId::Rust => rust::classify(node),
+        LanguageId::Rust => rust::classify(node, rope),
         LanguageId::Go => go::classify(node),
         LanguageId::Python => python::classify(node, rope),
         LanguageId::C | LanguageId::Cpp => c::classify(node, language),
