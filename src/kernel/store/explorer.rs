@@ -1,4 +1,7 @@
-use crate::kernel::{Action, Effect};
+use crate::kernel::editor::{EditorTabState, TabId};
+use crate::kernel::state::renamed_path;
+use crate::kernel::{Action, EditorAction, Effect};
+use std::path::PathBuf;
 
 use super::DispatchResult;
 
@@ -64,22 +67,33 @@ impl super::Store {
                     .explorer
                     .apply_path_renamed(from.clone(), to.clone());
                 self.state.notes.rename(&from, &to);
-                let mut open_paths_changed = false;
+                let renamed = |tab: &EditorTabState| renamed_path(tab.path.as_deref()?, &from, &to);
+                let mut effects = Vec::new();
+                for pane in 0..self.state.editor.panes.len() {
+                    let tabs = &self.state.editor.panes[pane].tabs;
+                    let taken: Vec<PathBuf> = tabs.iter().filter_map(renamed).collect();
+                    // 原来的文件被盖掉了，它的标签页也没用了；没保存过的留着。
+                    let is_replaced = |tab: &&EditorTabState| {
+                        let path = tab.path.as_ref();
+                        !tab.dirty
+                            && renamed(tab).is_none()
+                            && path.is_some_and(|path| taken.contains(path))
+                    };
+                    let replaced = tabs.iter().filter(is_replaced).map(|tab| tab.id);
+                    let tab_ids: Vec<TabId> = replaced.collect();
+                    if !tab_ids.is_empty() {
+                        let close = EditorAction::CloseTabs { pane, tab_ids };
+                        effects.extend(self.state.editor.dispatch_action(close).1);
+                    }
+                }
 
+                let mut open_paths_changed = false;
                 for pane in &mut self.state.editor.panes {
                     for tab in &mut pane.tabs {
-                        let path = tab.path.as_deref();
-                        let Some(rest) = path.and_then(|path| path.strip_prefix(&from).ok()) else {
-                            continue;
-                        };
-                        // `join("")` 会多出一个结尾的斜杠。
-                        let renamed = if rest.as_os_str().is_empty() {
-                            to.clone()
-                        } else {
-                            to.join(rest)
-                        };
-                        tab.set_path(renamed);
-                        open_paths_changed = true;
+                        if let Some(path) = renamed(tab) {
+                            tab.set_path(path);
+                            open_paths_changed = true;
+                        }
                     }
                 }
 
@@ -89,9 +103,16 @@ impl super::Store {
                     state_changed = true;
                 }
 
-                DispatchResult::changed(state_changed)
+                DispatchResult {
+                    effects,
+                    state_changed,
+                }
             }
             _ => unreachable!("non-explorer action passed to reduce_explorer_action"),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/kernel/store/explorer.rs"]
+mod tests;

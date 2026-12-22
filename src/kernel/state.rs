@@ -546,6 +546,16 @@ pub struct AppState {
     pub notes: Notes,
 }
 
+/// `from` 改名成 `to` 之后，`path` 叫什么；不在 `from` 里面就不受影响。
+pub(super) fn renamed_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    // `join("")` 会多出一个结尾的斜杠。
+    Some(match rest.as_os_str().is_empty() {
+        true => to.to_path_buf(),
+        false => to.join(rest),
+    })
+}
+
 impl AppState {
     pub fn new(workspace_root: PathBuf, file_tree: FileTree, editor_config: EditorConfig) -> Self {
         let editor = EditorState::new(editor_config);
@@ -572,6 +582,19 @@ impl AppState {
         self.editor
             .pane(self.ui.editor_layout.active_pane)?
             .active_tab()
+    }
+
+    /// 把 `from` 改名成 `to`，会顶掉哪个还没保存的标签页。
+    pub fn unsaved_in_the_way(&self, from: &Path, to: &Path) -> Option<&Path> {
+        let tabs = || self.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let moved = |tab: &EditorTabState| renamed_path(tab.path.as_deref()?, from, to);
+        let taken: Vec<PathBuf> = tabs().filter_map(moved).collect();
+        let mut unsaved = tabs().filter(|tab| tab.dirty && moved(tab).is_none());
+        unsaved.find_map(|tab| {
+            tab.path
+                .as_deref()
+                .filter(|path| taken.iter().any(|t| t == path))
+        })
     }
 
     /// `path` 在工作区里面；根目录本身不算。

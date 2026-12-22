@@ -81,6 +81,14 @@ impl Workbench {
             true => free_copy_name(&from),
             false => to,
         };
+        let state = self.store.state();
+        if let Some(path) = state.unsaved_in_the_way(&from, &to).filter(|_| !copy) {
+            let label = state.relative_label(path);
+            self.notify(format!(
+                "{label} has unsaved changes, save or close it first"
+            ));
+            return;
+        }
         let existing = std::fs::symlink_metadata(&to).ok();
         let asks = |_: &std::fs::Metadata| !overwrite && !is_same_entry(&from, &to);
         if let Some(existing) = existing.filter(asks) {
