@@ -62,9 +62,8 @@ fn copy_old_cache(cache: &Path) -> std::io::Result<()> {
 
 /// `$XDG_CONFIG_HOME/nekode/setting.json`，默认在 `~/.config` 下。
 pub fn get_settings_path() -> Option<PathBuf> {
-    let from_env = |name| std::env::var_os(name).filter(|dir| !dir.is_empty());
-    let config = from_env("XDG_CONFIG_HOME").map(PathBuf::from);
-    let config = config.or_else(|| Some(Path::new(&from_env("HOME")?).join(".config")))?;
+    let config = env_dir("XDG_CONFIG_HOME");
+    let config = config.or_else(|| Some(env_dir("HOME")?.join(".config")))?;
     Some(config.join("nekode").join(SETTINGS_FILE))
 }
 
@@ -184,37 +183,15 @@ pub fn save_completion_ranker(ranker: &CompletionRanker) -> bool {
 }
 
 fn get_cache_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        std::env::var("HOME")
-            .ok()
-            .map(|home| PathBuf::from(home).join("Library/Caches"))
+    if cfg!(target_os = "macos") {
+        return Some(env_dir("HOME")?.join("Library/Caches"));
     }
+    env_dir("XDG_CACHE_HOME").or_else(|| Some(env_dir("HOME")?.join(".cache")))
+}
 
-    #[cfg(target_os = "linux")]
-    {
-        std::env::var("XDG_CACHE_HOME")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|home| PathBuf::from(home).join(".cache"))
-            })
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var("LOCALAPPDATA")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| std::env::var("APPDATA").ok().map(PathBuf::from))
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        None
-    }
+fn env_dir(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os(name).filter(|dir| !dir.is_empty())?;
+    Some(PathBuf::from(dir))
 }
 
 #[cfg(test)]

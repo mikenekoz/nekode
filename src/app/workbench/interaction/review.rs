@@ -362,7 +362,6 @@ fn restore_file(path: &Path, text: &str, is_executable: bool) -> std::io::Result
     }
     let mut file = std::fs::File::create_new(path)?;
     file.write_all(text.as_bytes())?;
-    #[cfg(unix)]
     if is_executable {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(PermissionsExt::from_mode(0o755))?;

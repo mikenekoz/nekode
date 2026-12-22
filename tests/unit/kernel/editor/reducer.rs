@@ -179,7 +179,6 @@ fn external_change_reloads_a_clean_tab_but_marks_a_dirty_one_as_conflict() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_file_externally_modified_with_path_representation_mismatch_is_supported() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let real_path = dir.path().join("real.txt");

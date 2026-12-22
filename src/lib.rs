@@ -1,5 +1,8 @@
 //! nekode - TUI 文本编辑器库
 
+#[cfg(not(unix))]
+compile_error!("nekode runs on macOS and Linux only");
+
 pub mod core;
 pub mod kernel;
 pub mod models;

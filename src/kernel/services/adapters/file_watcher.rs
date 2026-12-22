@@ -558,10 +558,7 @@ mod tests {
         let real_path = workspace_root.join("real.rs");
         std::fs::write(&real_path, "fn main() {}\n").expect("write real");
         let alias_path = workspace_root.join("real_alias.rs");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&real_path, &alias_path).expect("create symlink");
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(&real_path, &alias_path).expect("create symlink");
 
         let canonical = real_path.canonicalize().expect("canonicalize");
         let (mut service, tx) = create_service_with_raw_channel(workspace_root.as_path());

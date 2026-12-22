@@ -9,7 +9,6 @@ use crate::kernel::services::ports::{
 };
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::HoverSection;
-#[cfg(unix)]
 use crate::test_support::{write_executable, TestEnv};
 use convert::{definition_target, hover_blocks, resolved_completion};
 use lsp_server::{ErrorCode, Message, Response};
@@ -18,13 +17,11 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
 /// 找语言服务器用的临时工作区。查找范围全部限制在其中，不受本机装了什么影响。
-#[cfg(unix)]
 struct LaunchFixture {
     dir: tempfile::TempDir,
     env: TestEnv,
 }
 
-#[cfg(unix)]
 impl LaunchFixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -81,7 +78,6 @@ fn client() -> LspClient {
 const FILE: &str = "/tmp/a.rs";
 
 /// 已经连上、打开了 `FILE` 的客户端，和它发出去的消息。
-#[cfg(unix)]
 fn connected_client() -> (LspClient, Receiver<Message>) {
     let (tx, rx) = channel();
     let mut outbox = Outbox::new(tx);
@@ -144,7 +140,6 @@ fn messages_wait_for_the_handshake_and_keep_their_order() {
 }
 
 #[test]
-#[cfg(unix)]
 fn only_the_latest_request_of_a_kind_is_waited_for() {
     let (mut client, rx) = connected_client();
     let path = Path::new(FILE);
@@ -186,7 +181,6 @@ fn only_the_latest_request_of_a_kind_is_waited_for() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
     let (mut client, rx) = connected_client();
     let path = Path::new(FILE);
@@ -214,7 +208,6 @@ fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
 }
 
 #[test]
-#[cfg(unix)]
 fn changes_are_incremental_only_right_after_the_known_version() {
     let (mut client, rx) = connected_client();
     let path = Path::new(FILE);
@@ -553,7 +546,6 @@ fn definition_previews_show_exactly_the_definition() {
 }
 
 #[test]
-#[cfg(unix)]
 fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
     let mut fixture = LaunchFixture::new();
     let found = |fixture: &LaunchFixture| fixture.plan(LspServerKind::RustAnalyzer, "").command;
@@ -578,7 +570,6 @@ fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
 }
 
 #[test]
-#[cfg(unix)]
 fn typescript_server_is_found_in_a_parent_node_modules() {
     let fixture = LaunchFixture::new();
     let server = fixture.install("node_modules/.bin/typescript-language-server");
@@ -590,7 +581,6 @@ fn typescript_server_is_found_in_a_parent_node_modules() {
 }
 
 #[test]
-#[cfg(unix)]
 fn gopls_is_searched_in_home_and_gopath() {
     let mut fixture = LaunchFixture::new();
     let in_home = fixture.install("home/go/bin/gopls");
@@ -605,7 +595,6 @@ fn gopls_is_searched_in_home_and_gopath() {
 }
 
 #[test]
-#[cfg(unix)]
 fn clangd_and_jdtls_are_found_in_path() {
     let mut fixture = LaunchFixture::new();
     let clangd = fixture.install("bin/clangd");
@@ -621,7 +610,6 @@ fn clangd_and_jdtls_are_found_in_path() {
 }
 
 #[test]
-#[cfg(unix)]
 fn settings_override_the_default_server_command() {
     let fixture = LaunchFixture::new();
     fixture.install("home/go/bin/gopls");
@@ -650,7 +638,6 @@ fn settings_override_the_default_server_command() {
 }
 
 #[test]
-#[cfg(unix)]
 fn missing_server_is_looked_up_once_until_settings_are_reloaded() {
     let fixture = LaunchFixture::new();
     let file = fixture.path("main.go");

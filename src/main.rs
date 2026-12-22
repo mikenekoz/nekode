@@ -108,14 +108,7 @@ fn main() -> io::Result<()> {
     }
 
     let (term_tx, term_rx) = mpsc::channel::<TerminationSignal>();
-    #[cfg(unix)]
-    {
-        let _ = tui::terminal_guard::install_termination_signals(restorer.clone(), term_tx);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = term_tx;
-    }
+    let _ = tui::terminal_guard::install_termination_signals(restorer.clone(), term_tx);
 
     let mut host = HostTerminal::discover(!flag("NEKODE_DISABLE_TERM_PROBE"));
     let (capabilities, keyboard) = (&host.capabilities, host.keyboard);

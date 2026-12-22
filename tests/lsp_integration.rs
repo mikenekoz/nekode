@@ -211,7 +211,6 @@ fn has_command_in_path(name: &str) -> bool {
     false
 }
 
-#[cfg(unix)]
 fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
@@ -219,11 +218,6 @@ fn is_executable_file(path: &std::path::Path) -> bool {
         .ok()
         .filter(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
         .is_some()
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &std::path::Path) -> bool {
-    path.is_file()
 }
 
 #[test]

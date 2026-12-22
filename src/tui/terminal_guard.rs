@@ -208,7 +208,6 @@ impl TerminationSignal {
     }
 }
 
-#[cfg(unix)]
 pub fn install_termination_signals(
     restorer: TerminalRestorer,
     tx: std::sync::mpsc::Sender<TerminationSignal>,

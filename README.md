@@ -36,7 +36,7 @@
 
 ### Prerequisites
 
-* macOS or Linux. Windows is untested and not supported for now
+* macOS or Linux; Windows is not supported
 * [Rust toolchain](https://rustup.rs/) 1.93 or newer (inside the repository, the version pinned in `rust-toolchain.toml` is used automatically)
 * A C compiler for building the tree-sitter grammars: `gcc` or `clang` on Linux, `xcode-select --install` on macOS
 * A terminal font with Nerd Font glyphs (recommended for UI icons)

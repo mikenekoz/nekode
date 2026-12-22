@@ -85,16 +85,10 @@ pub fn is_same_entry(a: &Path, b: &Path) -> bool {
     lowercase(a) == lowercase(b) && file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 
-#[cfg(unix)]
 fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::symlink_metadata(path).ok()?;
     Some((metadata.dev(), metadata.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_id(path: &Path) -> Option<std::path::PathBuf> {
-    fs::canonicalize(path).ok()
 }
 
 /// 确认 `from` 能放到 `to`；`to` 已经有东西时，允许覆盖就先删掉它。
@@ -142,19 +136,8 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(fs::read_link(from)?, to)
-}
-
-#[cfg(windows)]
-fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
-    let target = fs::read_link(from)?;
-    if from.is_dir() {
-        std::os::windows::fs::symlink_dir(target, to)
-    } else {
-        std::os::windows::fs::symlink_file(target, to)
-    }
 }
 
 /// 执行语言服务器要求的改动。规范规定 `overwrite` 优先于 `ignore_if_exists`。

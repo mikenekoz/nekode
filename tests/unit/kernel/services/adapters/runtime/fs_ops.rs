@@ -120,7 +120,6 @@ fn a_directory_cannot_be_placed_inside_itself() {
 #[test]
 fn moving_to_another_disk_copies_then_deletes() {
     let dir = dir_with(&[("a/sub/file", "text")]);
-    #[cfg(unix)]
     std::os::unix::fs::symlink("sub/file", dir.path().join("a/link")).unwrap();
     let (from, to) = (dir.path().join("a"), dir.path().join("b"));
 
@@ -129,7 +128,6 @@ fn moving_to_another_disk_copies_then_deletes() {
 
     assert!(!from.exists());
     assert_eq!(read(&to.join("sub/file")).as_deref(), Some("text"));
-    #[cfg(unix)]
     assert_eq!(
         fs::read_link(to.join("link")).unwrap(),
         PathBuf::from("sub/file")

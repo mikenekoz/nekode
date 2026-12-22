@@ -95,9 +95,8 @@ fn node_modules_bin(workspace_root: &Path, root: &Path, name: &str) -> Option<Pa
 
 /// Python 虚拟环境里的命令。
 fn venv_bin(workspace_root: &Path, root: &Path, name: &str) -> Option<PathBuf> {
-    let bin = if cfg!(windows) { "Scripts" } else { "bin" };
     let dirs = dirs_up_to(workspace_root, root)
-        .flat_map(|dir| [".venv", "venv", ".env"].map(|venv| dir.join(venv).join(bin)));
+        .flat_map(|dir| [".venv", "venv", ".env"].map(|venv| dir.join(venv).join("bin")));
     executable_in(&dirs.collect::<Vec<_>>(), name)
 }
 
@@ -120,31 +119,12 @@ fn env_dirs(name: &str) -> Vec<PathBuf> {
 }
 
 fn executable_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
-    let suffixes: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    dirs.iter()
-        .flat_map(|dir| {
-            suffixes
-                .iter()
-                .map(move |suffix| dir.join(format!("{name}{suffix}")))
-        })
-        .find(|path| is_executable(path))
+    let mut paths = dirs.iter().map(|dir| dir.join(name));
+    paths.find(|path| is_executable(path))
 }
 
 fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }

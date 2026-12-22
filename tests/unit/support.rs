@@ -48,7 +48,6 @@ impl Drop for TestEnv {
 }
 
 /// 写一个可执行脚本，目录不存在就建好。
-#[cfg(unix)]
 pub(crate) fn write_executable(path: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

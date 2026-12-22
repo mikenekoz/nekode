@@ -54,14 +54,12 @@ pub fn init() -> Option<LoggingGuard> {
     })
 }
 
-/// 应用数据目录：macOS 是 `~/Library/Application Support/nekode`，Windows 是 `%APPDATA%\nekode`，
+/// 应用数据目录：macOS 是 `~/Library/Application Support/nekode`，
 /// 其余系统是 `$XDG_DATA_HOME/nekode`，默认 `~/.local/share/nekode`。
 fn app_data_dir() -> Option<PathBuf> {
     let env_dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
         env_dir("HOME")?.join("Library/Application Support")
-    } else if cfg!(target_os = "windows") {
-        env_dir("APPDATA")?
     } else {
         env_dir("XDG_DATA_HOME").or_else(|| Some(env_dir("HOME")?.join(".local/share")))?
     };

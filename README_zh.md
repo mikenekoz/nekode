@@ -36,7 +36,7 @@
 
 ### 环境依赖
 
-* macOS 或 Linux。Windows 没有测试过，暂不支持
+* macOS 或 Linux，不支持 Windows
 * [Rust toolchain](https://rustup.rs/) 1.93 或更新（在仓库里会自动使用 `rust-toolchain.toml` 固定的版本）
 * C 编译器，用来编译 tree-sitter 语法：Linux 上装 `gcc` 或 `clang`，macOS 上运行 `xcode-select --install`
 * 终端字体建议使用 Nerd Font（用于显示 UI 图标）

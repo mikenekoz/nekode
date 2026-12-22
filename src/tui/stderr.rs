@@ -6,11 +6,9 @@ use std::path::Path;
 /// 丢弃时换回原来的 stderr。
 #[derive(Debug)]
 pub struct DivertedStderr {
-    #[cfg(unix)]
     original: std::os::fd::OwnedFd,
 }
 
-#[cfg(unix)]
 impl DivertedStderr {
     pub fn to(log: Option<&Path>) -> io::Result<Self> {
         use std::os::fd::AsFd;
@@ -25,7 +23,6 @@ impl DivertedStderr {
     }
 }
 
-#[cfg(unix)]
 impl Drop for DivertedStderr {
     fn drop(&mut self) {
         use std::os::fd::AsFd;
@@ -33,19 +30,11 @@ impl Drop for DivertedStderr {
     }
 }
 
-#[cfg(unix)]
 fn point_stderr_to(target: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: 两个描述符都开着，dup2 只改变 stderr 指向哪里。
     match unsafe { libc::dup2(target.as_raw_fd(), libc::STDERR_FILENO) } {
         -1 => Err(io::Error::last_os_error()),
         _ => Ok(()),
-    }
-}
-
-#[cfg(not(unix))]
-impl DivertedStderr {
-    pub fn to(_log: Option<&Path>) -> io::Result<Self> {
-        Ok(Self {})
     }
 }
