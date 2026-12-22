@@ -1,10 +1,11 @@
 use super::recent_files::FILE_NAME as RECENT_FILES_FILE;
+use super::workspace_file::write_whole;
 use crate::core::event::Key;
 use crate::core::event::{KeyCode, KeyModifiers};
 use crate::kernel::services::ports::settings::Settings;
 use crate::kernel::store::CompletionRanker;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 /// 缓存文件夹里放 nekode 的东西的地方。
@@ -165,21 +166,7 @@ pub fn save_completion_ranker(ranker: &CompletionRanker) -> bool {
     let Some(path) = completion_ranker_path() else {
         return false;
     };
-    if let Some(parent) = path.parent() {
-        if !parent.exists() && std::fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-    }
-
-    let Ok(file) = File::create(path) else {
-        return false;
-    };
-    let mut writer = BufWriter::new(file);
-    if serde_json::to_writer(&mut writer, ranker).is_err() {
-        return false;
-    }
-
-    writer.flush().is_ok()
+    serde_json::to_vec(ranker).is_ok_and(|data| write_whole(&path, &data).is_ok())
 }
 
 fn get_cache_dir() -> Option<PathBuf> {
