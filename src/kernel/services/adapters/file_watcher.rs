@@ -20,16 +20,41 @@ pub enum FileWatchEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FsDelta {
-    Created { path: PathBuf, is_dir: bool },
-    Deleted { path: PathBuf },
-    Renamed { from: PathBuf, to: PathBuf },
-    Modified { path: PathBuf },
+    Created {
+        path: PathBuf,
+        /// 没有就是还不知道。
+        is_dir: Option<bool>,
+    },
+    Deleted {
+        path: PathBuf,
+    },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Modified {
+        path: PathBuf,
+        /// 可能不只是内容变了，文件夹里的名字也变了。
+        names: bool,
+    },
 }
 
+/// 用长度和修改时间认出文件有没有变。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileFingerprint {
     len: u64,
     modified: Option<SystemTime>,
+}
+
+/// 编辑器上次知道的磁盘上的样子；没有就是当时还没有这个文件。
+#[derive(Debug, Clone)]
+pub struct SeenVersion(Option<FileFingerprint>);
+
+impl SeenVersion {
+    /// 现在写 `path` 会不会盖掉别的程序写的内容。文件没了不算，写回去就是。
+    pub fn is_outdated(&self, path: &Path) -> bool {
+        file_fingerprint(path).is_some_and(|now| self.0.as_ref() != Some(&now))
+    }
 }
 
 #[derive(Default)]
@@ -51,6 +76,10 @@ pub struct FileWatcherService {
     open_file_fingerprints: FxHashMap<PathBuf, FileFingerprint>,
     /// 编辑器自己正在写的文件，以及还有几次没写完。
     own_writes: FxHashMap<PathBuf, usize>,
+    /// 工作区外面打开着的文件各在哪个文件夹，只看这一层。
+    outside_dirs: FxHashSet<PathBuf>,
+    /// 可能漏掉了变化，打开着的文件都要再看一眼。
+    missed_some: bool,
 }
 
 impl FileWatcherService {
@@ -75,6 +104,8 @@ impl FileWatcherService {
             open_file_keys: FxHashMap::default(),
             open_file_fingerprints: FxHashMap::default(),
             own_writes: FxHashMap::default(),
+            outside_dirs: FxHashSet::default(),
+            missed_some: false,
         })
     }
 
@@ -111,6 +142,43 @@ impl FileWatcherService {
         self.open_files = open_files;
         self.open_file_keys = open_file_keys;
         self.open_file_fingerprints = open_file_fingerprints;
+        self.watch_outside_dirs();
+    }
+
+    fn watch_outside_dirs(&mut self) {
+        let dirs = self.open_files.iter().filter_map(|path| path.parent());
+        let is_outside = |dir: &&Path| {
+            let real = dir.canonicalize();
+            !real.is_ok_and(|real| real.starts_with(&self.workspace_root))
+        };
+        let dirs = dirs.filter(is_outside).map(Path::to_path_buf);
+        let dirs: FxHashSet<PathBuf> = dirs.collect();
+        if dirs == self.outside_dirs {
+            return;
+        }
+        for dir in self.outside_dirs.difference(&dirs) {
+            let _ = self.watcher.unwatch(dir);
+        }
+        let mut watched = FxHashSet::default();
+        for dir in dirs {
+            let is_watched = self.outside_dirs.contains(&dir)
+                || self
+                    .watcher
+                    .watch(&dir, RecursiveMode::NonRecursive)
+                    .is_ok();
+            if is_watched {
+                watched.insert(dir);
+            }
+        }
+        self.outside_dirs = watched;
+        // macOS 上换监听的范围要重新开始，这中间的变化收不到。
+        self.missed_some = true;
+    }
+
+    /// 上次知道的 `path` 是什么样子。不知道，或者自己正在写它时没有。
+    pub fn seen_version(&self, path: &Path) -> Option<SeenVersion> {
+        let is_known = self.open_files.contains(path) && !self.own_writes.contains_key(path);
+        is_known.then(|| SeenVersion(self.open_file_fingerprints.get(path).cloned()))
     }
 
     /// 编辑器自己要写这个文件了，写完之前它的变化不算外部修改。
@@ -137,8 +205,19 @@ impl FileWatcherService {
         let mut buckets = DrainBuckets::default();
 
         while let Ok(event) = self.raw_event_rx.try_recv() {
+            if event.need_rescan() {
+                self.missed_some = true;
+                buckets
+                    .workspace_dirs_changed
+                    .insert(self.workspace_root.clone());
+            }
             for delta in normalize_notify_event(event) {
                 self.route_delta(delta, &mut buckets);
+            }
+        }
+        if std::mem::take(&mut self.missed_some) {
+            for path in self.open_files.clone() {
+                self.check_open_file(path, &mut buckets);
             }
         }
 
@@ -195,48 +274,47 @@ impl FileWatcherService {
     }
 
     fn route_delta(&mut self, delta: FsDelta, buckets: &mut DrainBuckets) {
+        // macOS 上改名和移走也只说「变了」，要看它还在不在。
+        let delta = match delta {
+            FsDelta::Modified { path, names: true } if path.symlink_metadata().is_err() => {
+                FsDelta::Deleted { path }
+            }
+            delta => delta,
+        };
         match delta {
-            FsDelta::Modified { path } => {
+            FsDelta::Modified { path, names } => {
                 let matched_open_paths = self.match_open_paths(path.as_path());
-                let is_open_path = !matched_open_paths.is_empty();
-
-                for tab_path in matched_open_paths {
-                    if self.own_writes.contains_key(&tab_path) {
-                        continue;
+                if matched_open_paths.is_empty() {
+                    if names {
+                        self.maybe_mark_workspace_dir_changed(
+                            path.as_path(),
+                            &mut buckets.workspace_dirs_changed,
+                        );
                     }
-                    if self.refresh_open_file_fingerprint(tab_path.as_path()) {
-                        buckets.editor_modified.insert(tab_path);
-                    }
+                    return;
                 }
-
-                if !is_open_path {
-                    self.maybe_mark_workspace_dir_changed(
-                        path.as_path(),
-                        &mut buckets.workspace_dirs_changed,
-                    );
+                for tab_path in matched_open_paths {
+                    self.check_open_file(tab_path, buckets);
                 }
             }
             FsDelta::Deleted { path } => {
+                self.mark_removed(&path, buckets);
                 if let Some(path) = self.to_workspace_path(path.as_path()) {
                     buckets.workspace_deleted.insert(path);
                 }
-                for tab_path in self.match_open_paths(path.as_path()) {
-                    self.open_file_fingerprints.remove(&tab_path);
-                    buckets.editor_removed.insert(tab_path);
-                }
             }
             FsDelta::Created { path, is_dir } => {
-                if path.exists() {
-                    if let Some(path) = self.to_workspace_path(path.as_path()) {
-                        merge_created(&mut buckets.workspace_created, path, is_dir);
-                    }
+                for tab_path in self.match_open_paths(path.as_path()) {
+                    self.check_open_file(tab_path, buckets);
+                }
+                let shown = self.to_workspace_path(path.as_path());
+                if let Some(path) = shown.filter(|path| path.exists()) {
+                    let is_dir = is_dir.unwrap_or_else(|| path.is_dir());
+                    merge_created(&mut buckets.workspace_created, path, is_dir);
                 }
             }
             FsDelta::Renamed { from, to } => {
-                for tab_path in self.match_open_paths(from.as_path()) {
-                    self.open_file_fingerprints.remove(&tab_path);
-                    buckets.editor_removed.insert(tab_path);
-                }
+                self.mark_removed(&from, buckets);
                 for tab_path in self.match_open_paths(to.as_path()) {
                     let _ = self.refresh_open_file_fingerprint(tab_path.as_path());
                     buckets.editor_modified.insert(tab_path);
@@ -255,12 +333,40 @@ impl FileWatcherService {
                     }
                     (None, Some(to)) => {
                         if to_exists {
-                            let is_dir = infer_is_dir(to.as_path(), None);
+                            let is_dir = to.is_dir();
                             merge_created(&mut buckets.workspace_created, to, is_dir);
                         }
                     }
                     (None, None) => {}
                 }
+            }
+        }
+    }
+
+    /// 打开着的 `path` 和上次知道的不一样，就告诉编辑器。
+    fn check_open_file(&mut self, path: PathBuf, buckets: &mut DrainBuckets) {
+        if self.own_writes.contains_key(&path) {
+            return;
+        }
+        if path.symlink_metadata().is_err() {
+            if self.open_file_fingerprints.remove(&path).is_some() {
+                buckets.editor_removed.insert(path);
+            }
+        } else if self.refresh_open_file_fingerprint(&path) {
+            buckets.editor_modified.insert(path);
+        }
+    }
+
+    /// `path` 没了；是文件夹时，里面打开着的文件也都没了。
+    fn mark_removed(&mut self, path: &Path, buckets: &mut DrainBuckets) {
+        let raw = raw_absolute_path(path, self.workspace_root.as_path());
+        let inside = self.open_file_keys.iter();
+        let inside = inside.filter(|(key, _)| key.starts_with(&raw));
+        let gone: FxHashSet<PathBuf> = inside.flat_map(|(_, paths)| paths).cloned().collect();
+        for tab_path in gone {
+            if !self.own_writes.contains_key(&tab_path) {
+                self.open_file_fingerprints.remove(&tab_path);
+                buckets.editor_removed.insert(tab_path);
             }
         }
     }
@@ -271,6 +377,9 @@ impl FileWatcherService {
         workspace_dirs_changed: &mut FxHashSet<PathBuf>,
     ) {
         let raw = raw_absolute_path(path, self.workspace_root.as_path());
+        if contains_ignored_component(&raw, self.workspace_root.as_path()) {
+            return;
+        }
         let candidate_dir = match std::fs::metadata(&raw) {
             Ok(meta) if meta.is_dir() => Some(raw.as_path()),
             _ => raw.parent(),
@@ -319,7 +428,15 @@ impl FileWatcherService {
     }
 
     fn match_open_paths(&self, path: &Path) -> FxHashSet<PathBuf> {
+        let raw = raw_absolute_path(path, self.workspace_root.as_path());
+        if let Some(paths) = self.open_file_keys.get(&raw) {
+            return paths.clone();
+        }
         let mut matched = FxHashSet::default();
+        // 往 node_modules 里装东西时一下子来几万个，不值得每个都去问磁盘。
+        if contains_ignored_component(&raw, self.workspace_root.as_path()) {
+            return matched;
+        }
         for key in path_identity_keys(path, self.workspace_root.as_path()) {
             if let Some(paths) = self.open_file_keys.get(&key) {
                 matched.extend(paths.iter().cloned());
@@ -367,16 +484,6 @@ fn contains_ignored_component(path: &Path, workspace_root: &Path) -> bool {
     })
 }
 
-fn infer_is_dir(path: &Path, create_kind: Option<CreateKind>) -> bool {
-    match create_kind {
-        Some(CreateKind::Folder) => true,
-        Some(CreateKind::File) => false,
-        _ => std::fs::metadata(path)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false),
-    }
-}
-
 fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() {
@@ -390,59 +497,37 @@ fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
 }
 
 fn normalize_notify_event(event: notify::Event) -> Vec<FsDelta> {
+    let modified = |path, names| FsDelta::Modified { path, names };
+    let deltas = |paths: Vec<PathBuf>, delta: &dyn Fn(PathBuf) -> FsDelta| {
+        paths.into_iter().map(delta).collect::<Vec<_>>()
+    };
+    let paths = event.paths;
     match event.kind {
-        EventKind::Create(create_kind) => event
-            .paths
-            .into_iter()
-            .map(|path| FsDelta::Created {
-                is_dir: infer_is_dir(path.as_path(), Some(create_kind)),
-                path,
-            })
-            .collect(),
-        EventKind::Remove(_) => event
-            .paths
-            .into_iter()
-            .map(|path| FsDelta::Deleted { path })
-            .collect(),
-        EventKind::Modify(kind) => normalize_modify_event(kind, event.paths),
-        _ => Vec::new(),
-    }
-}
-
-fn normalize_modify_event(kind: ModifyKind, paths: Vec<PathBuf>) -> Vec<FsDelta> {
-    match kind {
-        ModifyKind::Name(RenameMode::Both) => {
-            if paths.len() >= 2 {
-                vec![FsDelta::Renamed {
-                    from: paths[0].clone(),
-                    to: paths[1].clone(),
-                }]
-            } else {
-                paths
-                    .into_iter()
-                    .map(|path| FsDelta::Modified { path })
-                    .collect()
-            }
+        EventKind::Create(kind) => {
+            let is_dir = match kind {
+                CreateKind::Folder => Some(true),
+                CreateKind::File => Some(false),
+                _ => None,
+            };
+            deltas(paths, &|path| FsDelta::Created { path, is_dir })
         }
-        ModifyKind::Name(RenameMode::From) => paths
-            .into_iter()
-            .map(|path| FsDelta::Deleted { path })
-            .collect(),
-        ModifyKind::Name(RenameMode::To) => paths
-            .into_iter()
-            .map(|path| FsDelta::Created {
-                is_dir: infer_is_dir(path.as_path(), None),
-                path,
-            })
-            .collect(),
-        ModifyKind::Data(_)
-        | ModifyKind::Any
-        | ModifyKind::Other
-        | ModifyKind::Metadata(_)
-        | ModifyKind::Name(_) => paths
-            .into_iter()
-            .map(|path| FsDelta::Modified { path })
-            .collect(),
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+            deltas(paths, &|path| FsDelta::Deleted { path })
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+            deltas(paths, &|path| FsDelta::Created { path, is_dir: None })
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths.len() >= 2 => {
+            vec![FsDelta::Renamed {
+                from: paths[0].clone(),
+                to: paths[1].clone(),
+            }]
+        }
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+            deltas(paths, &|path| modified(path, false))
+        }
+        EventKind::Modify(_) => deltas(paths, &|path| modified(path, true)),
+        _ => Vec::new(),
     }
 }
 
@@ -468,6 +553,8 @@ mod tests {
                 open_file_keys: FxHashMap::default(),
                 open_file_fingerprints: FxHashMap::default(),
                 own_writes: FxHashMap::default(),
+                outside_dirs: FxHashSet::default(),
+                missed_some: false,
             },
             tx,
         )
@@ -483,7 +570,7 @@ mod tests {
         };
 
         let deltas = normalize_notify_event(event);
-        assert_eq!(deltas, vec![FsDelta::Modified { path }]);
+        assert_eq!(deltas, vec![FsDelta::Modified { path, names: true }]);
     }
 
     #[test]
@@ -676,5 +763,128 @@ mod tests {
                 .any(|event| matches!(event, FileWatchEvent::WorkspaceDirChanged { .. })),
             "open file modifications should not force explorer reload"
         );
+    }
+
+    fn event(kind: EventKind, path: &Path) -> notify::Event {
+        notify::Event {
+            kind,
+            paths: vec![path.to_path_buf()],
+            attrs: Default::default(),
+        }
+    }
+
+    const RENAMED: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+    const MOVED_IN: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+
+    #[test]
+    fn a_file_moved_over_an_open_one_is_a_change() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, tx) = create_service_with_raw_channel(dir.path());
+        service.sync_open_files([path.as_path()]);
+        service.drain_events();
+
+        std::fs::write(&path, "from another program").expect("rewrite file");
+        tx.send(event(MOVED_IN, &path)).expect("send event");
+        let modified = FileWatchEvent::EditorModified(path);
+        assert!(service.drain_events().contains(&modified));
+    }
+
+    #[test]
+    fn open_files_are_checked_again_after_events_were_lost() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, tx) = create_service_with_raw_channel(dir.path());
+        service.sync_open_files([path.as_path()]);
+        service.drain_events();
+
+        std::fs::write(&path, "from another program").expect("rewrite file");
+        let lost = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        tx.send(lost).expect("send event");
+        let events = service.drain_events();
+        assert!(events.contains(&FileWatchEvent::EditorModified(path)));
+        let root = dir.path().to_path_buf();
+        assert!(events.contains(&FileWatchEvent::WorkspaceDirChanged { path: root }));
+    }
+
+    #[test]
+    fn a_vanished_file_is_removed_even_when_the_event_only_says_it_changed() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("a.rs");
+        let inner = dir.path().join("d/b.rs");
+        std::fs::create_dir(dir.path().join("d")).expect("create dir");
+        std::fs::write(&path, "one").expect("write file");
+        std::fs::write(&inner, "two").expect("write file");
+        let (mut service, tx) = create_service_with_raw_channel(dir.path());
+        service.sync_open_files([path.as_path(), inner.as_path()]);
+        service.drain_events();
+
+        std::fs::remove_file(&path).expect("remove file");
+        std::fs::rename(dir.path().join("d"), dir.path().join("e")).expect("rename dir");
+        tx.send(event(RENAMED, &path)).expect("send event");
+        tx.send(event(RENAMED, &dir.path().join("d")))
+            .expect("send event");
+        let events = service.drain_events();
+        for gone in [&path, &inner] {
+            assert!(events.contains(&FileWatchEvent::EditorRemoved(gone.clone())));
+            assert!(!events.contains(&FileWatchEvent::EditorModified(gone.clone())));
+        }
+        assert!(events.contains(&FileWatchEvent::WorkspaceDeleted { path }));
+    }
+
+    #[test]
+    fn saving_over_another_programs_change_is_noticed_without_any_event() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let (path, new) = (dir.path().join("a.rs"), dir.path().join("new.rs"));
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, _tx) = create_service_with_raw_channel(dir.path());
+        service.sync_open_files([path.as_path(), new.as_path()]);
+        let is_outdated = |service: &FileWatcherService, path: &Path| {
+            let seen = service.seen_version(path);
+            seen.is_some_and(|seen| seen.is_outdated(path))
+        };
+        assert!(!is_outdated(&service, &path) && !is_outdated(&service, &new));
+
+        std::fs::write(&path, "from another program").expect("rewrite file");
+        std::fs::write(&new, "from another program").expect("write file");
+        assert!(is_outdated(&service, &path) && is_outdated(&service, &new));
+        // 删掉了就没有东西可以盖掉。
+        std::fs::remove_file(&path).expect("remove file");
+        assert!(!is_outdated(&service, &path));
+        // 自己正在写的，不用问。
+        service.begin_write(&new);
+        assert!(!is_outdated(&service, &new));
+    }
+
+    #[test]
+    fn open_files_outside_the_workspace_are_watched_too() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = outside.path().join("setting.json");
+        std::fs::write(&path, "one").expect("write file");
+        let mut service = FileWatcherService::new(dir.path()).expect("create watcher");
+        service.sync_open_files([path.as_path()]);
+        service.drain_events();
+        std::fs::write(&path, "from another program").expect("rewrite file");
+        let modified = FileWatchEvent::EditorModified(path);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !service.drain_events().contains(&modified) {
+            assert!(std::time::Instant::now() < deadline, "never noticed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        service.sync_open_files([]);
+        assert!(service.outside_dirs.is_empty());
+    }
+
+    #[test]
+    fn writing_to_a_closed_file_does_not_reload_its_folder() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("build.log");
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, tx) = create_service_with_raw_channel(dir.path());
+        let written = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
+        tx.send(event(written, &path)).expect("send event");
+        assert!(service.drain_events().is_empty());
     }
 }

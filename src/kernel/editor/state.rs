@@ -239,6 +239,10 @@ impl EditorTabState {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Untitled".to_string());
         self.path = Some(path.clone());
+        // 移走的那一下，原来的位置会被当作删掉了。
+        if self.disk_state == DiskState::MissingOnDisk {
+            self.disk_state = DiskState::InSync;
+        }
         self.syntax = SyntaxDocument::for_path(&path, self.buffer.rope());
         self.inlay_hints = None;
         self.diagnostics = TabDiagnostics::default();

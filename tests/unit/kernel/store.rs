@@ -1094,3 +1094,21 @@ fn reopened_file_gets_its_inlay_hints_and_folds_again() {
         let _ = store.dispatch(Action::CloseTab { pane: 0, index: 0 });
     }
 }
+
+#[test]
+fn a_renamed_tab_is_not_marked_as_deleted() {
+    let mut store = new_store();
+    let root = store.state.workspace_root.clone();
+    let (from, to) = (root.join("a.rs"), root.join("b.rs"));
+    let _ = store.dispatch(Action::Editor(EditorAction::OpenFile {
+        pane: 0,
+        path: from.clone(),
+        content: "a\n".to_string(),
+    }));
+    // 移走的那一下，监听文件的先说原来的位置没有了。
+    let gone = EditorAction::FileExternallyDeleted { path: from.clone() };
+    let _ = store.dispatch(Action::Editor(gone));
+    let _ = store.dispatch(Action::ExplorerPathRenamed { from, to });
+    let tab = store.state.active_tab().unwrap();
+    assert_eq!(tab.disk_state, crate::kernel::editor::DiskState::InSync);
+}
