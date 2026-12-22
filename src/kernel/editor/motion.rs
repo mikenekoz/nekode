@@ -328,6 +328,11 @@ impl EditorTabState {
         std::iter::once(self.buffer.cursor()).chain(secondary)
     }
 
+    /// 这一行上有没有光标。
+    pub fn has_cursor_on(&self, row: usize) -> bool {
+        self.positions().any(|pos| pos.0 == row)
+    }
+
     /// 每个光标选中的字符范围，没有选区时是空的。
     pub(super) fn cursor_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         let range = |pos: Pos, selection: Option<&Selection>| {

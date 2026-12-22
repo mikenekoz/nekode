@@ -511,8 +511,7 @@ fn paint_content(painter: &mut Painter, tab: &EditorTabState, ctx: ContentPaintC
         };
 
         // Markdown 按排版后的样子显示，光标所在的行显示原文。
-        let is_cursor_row = row == tab.buffer.cursor().0;
-        if let Some(markdown) = ctx.markdown.filter(|_| !is_cursor_row) {
+        if let Some(markdown) = ctx.markdown.filter(|_| !tab.has_cursor_on(row)) {
             paint_markdown_row(painter, tab, &ctx, markdown, &content);
             continue;
         }
@@ -673,9 +672,8 @@ fn paint_secondary_cursors(
     content: &ContentRow<'_>,
 ) {
     let area = content.area;
-    let style = Style::default()
-        .bg(ctx.theme.palette_selected_fg)
-        .fg(ctx.theme.palette_selected_bg);
+    // 反显在哪种配色下都看得见。
+    let style = Style::default().add_mod(Mod::REVERSE);
     let cursors = tab.secondary_cursors.iter().map(|cursor| cursor.pos);
     for (_, col) in cursors.filter(|pos| pos.0 == content.row) {
         let column = column_of(content.line, col, ctx.tab_size);

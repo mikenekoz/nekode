@@ -6,7 +6,7 @@ use crate::ui::backend::test::TestBackend;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
 use crate::ui::core::painter::{PaintCmd, Painter};
-use crate::ui::core::style::Color;
+use crate::ui::core::style::{Color, Mod};
 use crate::ui::core::theme::Theme;
 use std::path::PathBuf;
 
@@ -658,4 +658,61 @@ fn a_very_long_line_is_highlighted_where_it_is_visible() {
         .all(|span| (50_000..=50_080).contains(&span.start)));
     let first = spans.iter().find(|span| span.start > 50_000).unwrap();
     assert_eq!(&text[first.start..first.end], "\"s\"");
+}
+
+#[test]
+fn every_cursor_is_visible_in_markdown_too() {
+    for path in ["a.txt", "a.md"] {
+        let config = EditorConfig::default();
+        let text = "one\n**two**\n**three**\n";
+        let mut tab = EditorTabState::from_file(TabId::new(1), path.into(), text, &config);
+        tab.add_cursor_at(1, 2, config.tab_size);
+        let mut pane = EditorPaneState::new();
+        let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+        pane.tabs.push(tab);
+        let area = Rect::new(0, 0, 24, 6);
+        let layout = crate::views::compute_editor_pane_layout(area, &pane, &config);
+        let mut painter = Painter::new();
+        let (options, theme) = (default_render_options(false), Theme::default());
+        let markdown = path.ends_with(".md").then_some(&markdown);
+        paint_editor_pane(
+            &mut painter,
+            &layout,
+            &pane,
+            &config,
+            &theme,
+            options,
+            markdown,
+        );
+        let mut backend = TestBackend::new(area.w, area.h);
+        backend.draw(area, painter.cmds());
+
+        let content = layout.content_area;
+        let mut reversed = Vec::new();
+        for y in content.y..content.bottom() {
+            for x in content.x..content.right() {
+                let cell = backend.buffer().cell(x, y).unwrap();
+                if cell.style.mods.contains(Mod::REVERSE) {
+                    reversed.push((y - content.y, x - content.x, cell.symbol.clone()));
+                }
+            }
+        }
+        assert_eq!(reversed.len(), 1, "{path}: {reversed:?}");
+        // 终端光标在主光标上，另外一个反显；所在行显示原文。
+        let row = content.y + reversed[0].0;
+        let cells = (content.x..content.right()).map(|x| backend.buffer().cell(x, row).unwrap());
+        let shown: String = cells.map(|cell| cell.symbol.as_str()).collect();
+        let expected = if reversed[0].0 == 0 { "one" } else { "**two**" };
+        assert_eq!(shown.trim_end(), expected, "{path}");
+    }
+}
+
+#[test]
+fn clicking_in_a_markdown_code_block_counts_tabs() {
+    let config = EditorConfig::default();
+    let text = "top\n```\n\tab\n```\n";
+    let tab = EditorTabState::from_file(TabId::new(1), "a.md".into(), text, &config);
+    let markdown = MarkdownDocument::new(tab.buffer.rope(), 0);
+    let click = |x| super::super::coord::resolve_source_col(&tab, Some(&markdown), 2, x, 4);
+    assert_eq!([0, 3, 4, 5, 6].map(click), [0, 1, 1, 2, 3].map(Some));
 }

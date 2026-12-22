@@ -47,13 +47,12 @@ fn screen_to_col_markdown(
     tab: &EditorTabState,
     row: usize,
     x: u16,
-    horiz_offset: u32,
-    viewport_width: usize,
+    tab_size: u8,
 ) -> Option<usize> {
-    let rendered = md.render_line(row, tab.buffer.rope(), viewport_width);
+    let rendered = md.render_line(row, tab.buffer.rope(), tab.viewport.width);
 
-    let target = horiz_offset + x as u32;
-    let clicked = cells(&rendered.text, target, 1).next();
+    let target = tab.viewport.horiz_offset + x as u32;
+    let clicked = cells(&rendered.text, target, tab_size).next();
     let display_byte = match clicked {
         Some(cell) if is_left_half(&cell, target) => cell.byte,
         Some(cell) => cell.byte + cell.text.len(),
@@ -88,17 +87,8 @@ pub fn resolve_source_col(
     x: u16,
     tab_size: u8,
 ) -> Option<usize> {
-    let cursor_row = tab.buffer.cursor().0;
-    if let Some(md) = md.filter(|_| row != cursor_row) {
-        screen_to_col_markdown(
-            md,
-            tab,
-            row,
-            x,
-            tab.viewport.horiz_offset,
-            tab.viewport.width,
-        )
-    } else {
-        screen_to_col(&tab.viewport, &tab.buffer, tab_size, row, x)
+    match md.filter(|_| !tab.has_cursor_on(row)) {
+        Some(md) => screen_to_col_markdown(md, tab, row, x, tab_size),
+        None => screen_to_col(&tab.viewport, &tab.buffer, tab_size, row, x),
     }
 }
