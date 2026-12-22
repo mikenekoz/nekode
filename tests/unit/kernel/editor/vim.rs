@@ -339,6 +339,38 @@ fn repeating_an_edit_up_to_a_match_searches_again() {
 }
 
 #[test]
+fn a_search_prompt_belongs_to_its_tab() {
+    let mut vim = Vim::open("a.txt", &"x\n".repeat(50), (40, 0));
+    vim.press("/");
+    vim.editor.dispatch_action(EditorAction::OpenFile {
+        pane: 0,
+        path: PathBuf::from("b.txt"),
+        content: "a\nx\n".to_string(),
+    });
+    vim.press("x");
+    assert_eq!(vim.tab().buffer.cursor(), (1, 0));
+    vim.press("<Esc>");
+    assert_eq!(vim.tab().buffer.cursor(), (1, 0));
+
+    // 开着的时候别的程序把文件改短了。
+    let mut vim = Vim::open("a.txt", &"x\n".repeat(50), (40, 0));
+    vim.press("/");
+    let config = vim.editor.config.clone();
+    vim.tab_mut().reload_from_content("x", &config);
+    vim.press("x<Esc>");
+    assert_eq!(vim.tab().buffer.cursor(), (0, 0));
+}
+
+#[test]
+fn searching_backward_shows_where_enter_goes() {
+    let mut vim = Vim::open("a.txt", "foo\n\n\nfoo\n", (1, 0));
+    vim.press("?foo");
+    assert_eq!(vim.tab().buffer.cursor(), (0, 0));
+    vim.press("<CR>");
+    assert_eq!(vim.tab().buffer.cursor(), (0, 0));
+}
+
+#[test]
 fn yanked_text_is_shared_with_other_programs() {
     let mut vim = Vim::open("a.txt", "one two\n", (0, 0));
     vim.press("yw");

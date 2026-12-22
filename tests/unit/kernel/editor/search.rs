@@ -200,3 +200,68 @@ fn replacing_all_matches_that_touch_each_other() {
     run(&mut editor, Command::EditorSearchBarReplaceAll);
     assert_eq!(text(&editor), "bba");
 }
+
+fn replace_with(editor: &mut EditorState, search: &str, with: &str) {
+    run(editor, Command::Replace);
+    input(editor, search);
+    run(editor, Command::EditorSearchBarSwitchField);
+    input(editor, with);
+}
+
+#[test]
+fn replacing_with_the_same_text_moves_on() {
+    let mut editor = editor_with("foo Foo foo\n");
+    replace_with(&mut editor, "foo", "Foo");
+    for _ in 0..3 {
+        run(&mut editor, Command::EditorSearchBarReplaceCurrent);
+    }
+    assert_eq!(text(&editor), "Foo Foo Foo\n");
+
+    // 什么都没换，结果也还在。
+    let (_, count, _) = place(&editor);
+    run(&mut editor, Command::EditorSearchBarReplaceAll);
+    assert_eq!(place(&editor).1, count);
+}
+
+#[test]
+fn shrinking_matches_can_still_be_replaced_one_by_one() {
+    let mut editor = editor_with("aaa aaa");
+    run(&mut editor, Command::Find);
+    run(&mut editor, Command::EditorSearchBarToggleRegex);
+    run(&mut editor, Command::EditorSearchBarClose);
+    replace_with(&mut editor, "a+", "a");
+    run(&mut editor, Command::EditorSearchBarReplaceAll);
+    assert_eq!(text(&editor), "a a");
+    run(&mut editor, Command::EditorSearchBarReplaceCurrent);
+    assert_eq!(text(&editor), "a a");
+}
+
+#[test]
+fn whole_words_last_until_the_search_text_is_edited() {
+    let mut editor = editor_with("foo foobar foo\n");
+    editor.config.vim_mode = true;
+    let word = Motion::WordAtCaret {
+        forward: true,
+        whole: true,
+    };
+    run(&mut editor, Command::Move(word, 1));
+    run(&mut editor, Command::Replace);
+    run(&mut editor, Command::EditorSearchBarSwitchField);
+    input(&mut editor, "x");
+    assert_eq!(place(&editor).1, 2);
+    run(&mut editor, Command::EditorSearchBarSwitchField);
+    run(&mut editor, Command::EditorSearchBarBackspace);
+    assert_eq!(place(&editor).1, 3);
+    run(&mut editor, Command::EditorSearchBarClose);
+
+    // 选中一段再查找，找的就是这一段，不要求是整个词。
+    run(&mut editor, Command::Move(word, 1));
+    run(&mut editor, Command::Move(Motion::Right, 1));
+    run(&mut editor, Command::Move(Motion::Left, 1));
+    for _ in 0..6 {
+        run(&mut editor, Command::Move(Motion::Right, 1));
+    }
+    run(&mut editor, Command::Select(Motion::Right, 3));
+    run(&mut editor, Command::Find);
+    assert_eq!(place(&editor).1, 1);
+}

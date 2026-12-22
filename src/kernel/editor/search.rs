@@ -19,6 +19,9 @@ pub(super) struct SearchedText {
 /// 正在输入 `/` 或 `?` 后面的内容。
 #[derive(Debug)]
 pub(super) struct SearchPrompt {
+    /// 是在哪一份文字里开始的。换了标签页或正文变了，就回不去了。
+    tab: TabId,
+    version: u64,
     /// 开始之前的光标和滚动位置，取消时放回去。
     cursors: Vec<Cursor>,
     top: ScreenRow,
@@ -92,17 +95,22 @@ impl SearchBarState {
         edit(text, &mut self.cursor_pos)
     }
 
+    /// 和 `edit_focused` 一样，但是会改到文字。自己写的搜索词不再要求整个词都一样。
+    fn change_focused<R>(&mut self, edit: impl FnOnce(&mut String, &mut usize) -> R) -> R {
+        self.query.whole_word &= self.focused_field != SearchBarField::Search;
+        self.edit_focused(edit)
+    }
+
     pub fn insert(&mut self, inserted: &str) {
-        self.query.whole_word = false;
-        self.edit_focused(|text, cursor| text_input::insert(text, cursor, inserted));
+        self.change_focused(|text, cursor| text_input::insert(text, cursor, inserted));
     }
 
     /// 处理搜索栏自己的命令，返回有没有变化。
     pub fn apply_command(&mut self, command: Command) -> bool {
         match command {
-            Command::EditorSearchBarBackspace => self.edit_focused(text_input::backspace),
+            Command::EditorSearchBarBackspace => self.change_focused(text_input::backspace),
             Command::EditorSearchBarDeleteForward => {
-                self.edit_focused(|text, cursor| text_input::delete(text, *cursor))
+                self.change_focused(|text, cursor| text_input::delete(text, *cursor))
             }
             Command::EditorSearchBarCursorLeft => {
                 self.edit_focused(|text, cursor| text_input::move_left(text, cursor))
@@ -169,6 +177,7 @@ impl EditorPaneState {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             if let Some(selected) = tab.selected_words() {
                 self.search_bar.query.is_regex = false;
+                self.search_bar.query.whole_word = false;
                 self.search_bar.query.pattern = selected;
                 let start = tab.buffer.selection().map(|selection| selection.range().0);
                 tab.set_cursors(start.into_iter().map(Cursor::at).collect());
@@ -189,6 +198,8 @@ impl EditorPaneState {
             ..bar.query
         };
         bar.prompt = Some(SearchPrompt {
+            tab: tab.id,
+            version: tab.edit_version,
             cursors: tab.cursors(),
             top: tab.viewport.top(),
             previous: std::mem::replace(&mut bar.query, previous),
@@ -203,7 +214,9 @@ impl EditorPaneState {
         let Some(prompt) = &self.search_bar.prompt else {
             return;
         };
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        let is_same =
+            |tab: &&mut EditorTabState| (tab.id, tab.edit_version) == (prompt.tab, prompt.version);
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(is_same) {
             tab.set_cursors(prompt.cursors.clone());
             tab.viewport.scroll_to(prompt.top);
         }
@@ -301,6 +314,14 @@ impl EditorPaneState {
         }
         let next = bar.matches.partition_point(is_before_cursor(tab));
         bar.current_match_index = match next < bar.matches.len() {
+            // 边输入 `?` 边看的，就是回车之后会去的那一处。
+            _ if bar.is_prompting() => {
+                let at = tab
+                    .buffer
+                    .rope()
+                    .char_to_byte(tab.buffer.cursor_char_offset());
+                bar.nth_from(at, bar.forward, 1)
+            }
             true => Some(next),
             false => (!bar.matches.is_empty()).then_some(0),
         };
@@ -355,7 +376,10 @@ impl EditorPaneState {
             return false;
         };
         if self.is_at_current_match() {
-            self.replace_matches(&[found], tab_size);
+            if !self.replace_matches(&[found], tab_size) {
+                // 换上去的和原来一样，这一处就算换过了。
+                return self.step_match(true, tab_size);
+            }
             // 从换上去的内容后面接着找，不要又找到它自己。
             if let Some(tab) = self.active_tab_mut() {
                 let end = tab.last_changes.first().map(TextChange::new_end);
@@ -368,7 +392,7 @@ impl EditorPaneState {
     }
 
     pub(super) fn replace_all(&mut self, tab_size: u8) -> bool {
-        let matches = std::mem::take(&mut self.search_bar.matches);
+        let matches = self.search_bar.matches.clone();
         self.replace_matches(&matches, tab_size)
     }
 
