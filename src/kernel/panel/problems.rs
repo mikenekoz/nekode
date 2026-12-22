@@ -107,9 +107,7 @@ impl ProblemsState {
         let new_len = items.len();
         if let Some(range) = existing_range {
             let old_len = range.end.saturating_sub(range.start);
-            self.list.edit_items(|list| {
-                list.splice(range.clone(), items);
-            });
+            self.list.splice(range.clone(), items);
 
             if new_len == 0 {
                 self.ranges_by_path.remove(&path);
@@ -122,9 +120,7 @@ impl ProblemsState {
             self.shift_ranges_after(&path, delta);
         } else if new_len > 0 {
             let insert_at = self.insert_index_for_path(&path);
-            self.list.edit_items(|list| {
-                list.splice(insert_at..insert_at, items);
-            });
+            self.list.splice(insert_at..insert_at, items);
             self.ranges_by_path
                 .insert(path.clone(), insert_at..insert_at + new_len);
             self.shift_ranges_after(&path, new_len as isize);

@@ -198,3 +198,22 @@ fn test_update_path_remove_middle_shifts_following_ranges() {
         vec![mk_problem(&PathBuf::from("src/c.rs"), 7, 0, "c-7")]
     ));
 }
+
+#[test]
+fn problems_reported_for_earlier_files_do_not_move_the_choice() {
+    let [a, b, z] = ["src/a.rs", "src/b.rs", "src/z.rs"].map(PathBuf::from);
+    let found = |path: &Path, count: u32| -> Vec<_> {
+        let items = (1..=count).map(|line| mk_problem(path, line, 0, "problem"));
+        items.collect()
+    };
+    let mut state = ProblemsState::default();
+    state.update_path(z.clone(), found(&z, 2));
+    state.update_path(a.clone(), found(&a, 1));
+    assert_eq!(state.selected().unwrap().path, a, "nothing was chosen");
+    state.list_mut().move_selection(-1);
+    let chosen = mk_problem(&z, 2, 0, "problem");
+    for (path, count) in [(&a, 3), (&b, 2), (&a, 0), (&z, 3)] {
+        state.update_path(path.clone(), found(path, count));
+        assert_eq!(state.selected(), Some(&chosen), "{path:?}: {count}");
+    }
+}

@@ -3,6 +3,8 @@
 //! 诊断、引用、符号、代码操作、搜索结果都是一列可以上下选、可以滚动、可以点的行，
 //! 差别只在条目类型。按键、滚轮和绘制通过 [`ListPanel`] 操作，不必分辨是哪一种。
 
+use std::ops::Range;
+
 /// 与条目类型无关的列表操作。返回 `bool` 的都表示“有没有变化”。
 pub trait ListPanel {
     fn row_count(&self) -> usize;
@@ -112,6 +114,18 @@ impl<T> ListSelectionState<T> {
             .clamp((row + 1).saturating_sub(self.view_height.max(1)), row);
         self.clamp_scroll();
         changed
+    }
+
+    /// 把 `range` 里的条目换成 `items`。选中的在它后面时跟着移动，仍然选着同一条；
+    /// 没有往下选过的，留在第一行。
+    pub(in crate::kernel) fn splice(&mut self, range: Range<usize>, items: Vec<T>) {
+        let selected = self.selected_index;
+        let row = match selected > 0 && selected >= range.end {
+            true => selected - range.len() + items.len(),
+            false => selected,
+        };
+        self.items.splice(range, items);
+        self.select(row);
     }
 
     /// 增删条目，并把选中行与滚动位置收回合法范围。
