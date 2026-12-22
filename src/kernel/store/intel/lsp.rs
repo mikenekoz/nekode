@@ -296,8 +296,7 @@ impl super::super::Store {
                 let line_count = end_line_exclusive - start_line;
                 inlay_hint_lines(tab.buffer.rope(), encoding, &hints, start_line, line_count)
             });
-            changed |=
-                tab.set_inlay_hints_from_slice(version, start_line, end_line_exclusive, lines);
+            changed |= tab.set_inlay_hints(start_line, lines);
         }
 
         DispatchResult::changed(changed)

@@ -6,6 +6,7 @@ use crate::models::{
 };
 use ropey::Rope;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -172,7 +173,8 @@ pub struct EditorTabState {
     pub disk_state: DiskState,
     pub last_reload_request_id: u64,
     pub last_applied_reload_request_id: u64,
-    inlay_hints: Option<InlayHintsState>,
+    /// 有类型提示的行，各写什么。
+    inlay_hints: BTreeMap<usize, Vec<String>>,
     folding: Option<FoldingState>,
     pub(super) diagnostics: TabDiagnostics,
     /// 哪些行有批注。
@@ -226,7 +228,7 @@ impl EditorTabState {
             disk_state: DiskState::InSync,
             last_reload_request_id: 0,
             last_applied_reload_request_id: 0,
-            inlay_hints: None,
+            inlay_hints: BTreeMap::new(),
             folding: None,
             diagnostics: TabDiagnostics::default(),
             note_marks: Vec::new(),
@@ -245,7 +247,7 @@ impl EditorTabState {
             self.disk_state = DiskState::InSync;
         }
         self.syntax = SyntaxDocument::for_path(&path, self.buffer.rope());
-        self.inlay_hints = None;
+        self.inlay_hints.clear();
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
         self.snippet_session = None;
@@ -396,41 +398,19 @@ impl EditorTabState {
         self.diagnostics = diagnostics;
     }
 
-    pub fn set_inlay_hints_from_slice(
-        &mut self,
-        version: u64,
-        start_line: usize,
-        end_line_exclusive: usize,
-        lines: &[Vec<String>],
-    ) -> bool {
-        let same = self.inlay_hints.as_ref().is_some_and(|s| {
-            s.version == version
-                && s.start_line == start_line
-                && s.end_line_exclusive == end_line_exclusive
-                && s.lines.as_slice() == lines
-        });
-        if same {
-            return false;
-        }
-
-        self.inlay_hints = Some(InlayHintsState {
-            version,
-            start_line,
-            end_line_exclusive,
-            lines: lines.to_vec(),
-        });
-        true
+    /// 换成新的类型提示，`lines` 是从第 `start_line` 行起每行的。返回有没有变化。
+    pub fn set_inlay_hints(&mut self, start_line: usize, lines: &[Vec<String>]) -> bool {
+        let lines = (start_line..).zip(lines);
+        let hinted = lines.filter(|(_, hints)| !hints.is_empty());
+        let next = hinted.map(|(line, hints)| (line, hints.clone())).collect();
+        let changed = self.inlay_hints != next;
+        self.inlay_hints = next;
+        changed
     }
 
+    /// 第 `line` 行末尾的类型提示。
     pub fn inlay_hint_line(&self, line: usize) -> Option<&[String]> {
-        let hints = self.inlay_hints.as_ref()?;
-        if line < hints.start_line || line >= hints.end_line_exclusive {
-            return None;
-        }
-        hints
-            .lines
-            .get(line.saturating_sub(hints.start_line))
-            .map(|row| row.as_slice())
+        self.inlay_hints.get(&line).map(Vec::as_slice)
     }
 
     pub fn fold_marker_char(&self, line: u32) -> Option<char> {
@@ -624,7 +604,7 @@ impl EditorTabState {
         self.diagnostics.apply_changes(changes);
         self.follow_vim(changes);
         if let Some(folding) = &mut self.folding {
-            folding.follow_changes(self.buffer.rope(), changes);
+            folding.follow_edits(&line_edits(self.buffer.rope(), changes));
         }
     }
 
@@ -675,7 +655,7 @@ impl EditorTabState {
             .path
             .as_ref()
             .and_then(|p| SyntaxDocument::for_path(p, self.buffer.rope()));
-        self.inlay_hints = None;
+        self.inlay_hints.clear();
         self.diagnostics = TabDiagnostics::default();
         self.clear_folding();
         self.refresh_changes();
@@ -686,14 +666,6 @@ impl EditorTabState {
 #[cfg(test)]
 #[path = "../../../tests/unit/kernel/editor/state.rs"]
 mod tests;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InlayHintsState {
-    pub version: u64,
-    pub start_line: usize,
-    pub end_line_exclusive: usize,
-    pub lines: Vec<Vec<String>>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldingState {
@@ -728,8 +700,32 @@ impl LineEdit {
             return Some(line - self.removed + self.added);
         }
         let is_untouched = line < self.row || line == self.row && !self.is_line_start;
-        (is_untouched || self.removed + self.added == 0).then_some(line)
+        is_untouched.then_some(line)
     }
+}
+
+/// 每处改动让行怎么挪；没有动到换行的不算。`after` 是改完的正文。
+fn line_edits(after: &Rope, changes: &[TextChange]) -> Vec<LineEdit> {
+    let breaks = |text: &str| text.matches('\n').count() as u32;
+    let moves_lines = |change: &TextChange| breaks(&change.deleted) + breaks(&change.inserted) > 0;
+    let mut edits = Vec::new();
+    if !changes.iter().any(moves_lines) {
+        return edits;
+    }
+    replay(after, changes, |rope, change| {
+        if !moves_lines(change) {
+            return;
+        }
+        let row = rope.char_to_line(change.start);
+        edits.push(LineEdit {
+            row: row as u32,
+            is_line_start: rope.line_to_char(row) == change.start,
+            removed: breaks(&change.deleted),
+            ends_with_break: change.deleted.ends_with('\n'),
+            added: breaks(&change.inserted),
+        });
+    });
+    edits
 }
 
 impl FoldingState {
@@ -746,24 +742,12 @@ impl FoldingState {
         out
     }
 
-    /// 正文改了，折叠跟着行走；语言服务器过一会儿才给新的。`after` 是改完的正文。
-    fn follow_changes(&mut self, after: &Rope, changes: &[TextChange]) {
-        let breaks = |text: &str| text.matches('\n').count() as u32;
-        let moves_lines =
-            |change: &TextChange| breaks(&change.deleted) + breaks(&change.inserted) > 0;
-        if self.ranges.is_empty() || !changes.iter().any(moves_lines) {
+    /// 正文改了，折叠跟着行走；语言服务器过一会儿才给新的。
+    fn follow_edits(&mut self, edits: &[LineEdit]) {
+        if self.ranges.is_empty() || edits.is_empty() {
             return;
         }
-        replay(after, changes, |rope, change| {
-            let row = rope.char_to_line(change.start);
-            let is_line_start = rope.line_to_char(row) == change.start;
-            let edit = LineEdit {
-                row: row as u32,
-                is_line_start,
-                removed: breaks(&change.deleted),
-                ends_with_break: change.deleted.ends_with('\n'),
-                added: breaks(&change.inserted),
-            };
+        for edit in edits {
             let collapsed = std::mem::take(&mut self.collapsed);
             self.ranges.retain_mut(|range| {
                 let was_collapsed = collapsed.contains(&range.start_line);
@@ -777,7 +761,7 @@ impl FoldingState {
                 }
                 true
             });
-        });
+        }
         self.fold_starts = Self::build_fold_starts(&self.ranges);
         self.refresh_hidden_ranges();
     }
