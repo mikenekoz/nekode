@@ -120,8 +120,12 @@ impl AsyncRuntime {
         task
     }
 
-    pub fn list_files(&self, root: PathBuf) {
-        self.spawn(move |outbox| outbox.send(AppMessage::FilesListed(list_files(&root))));
+    pub fn list_files(&self, root: PathBuf) -> Task<Vec<String>> {
+        let (task, reporter) = Task::new(self.wakeup());
+        self.runtime.spawn_blocking(move || {
+            reporter.send(list_files(&root, || reporter.is_cancelled()));
+        });
+        task
     }
 
     pub fn load_dir(&self, path: PathBuf) {

@@ -191,7 +191,9 @@ impl Workbench {
             KernelEffect::ShowOldCode { path, row } => self.show_old_code(path, row),
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
-            KernelEffect::ListFiles { root } => self.runtime.list_files(root),
+            KernelEffect::ListFiles { root } => {
+                self.file_listing = Some(self.runtime.list_files(root));
+            }
             KernelEffect::StartGlobalSearch { root, matcher } => {
                 self.global_search = Some(self.runtime.search_workspace(root, matcher));
             }

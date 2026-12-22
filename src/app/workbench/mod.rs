@@ -110,8 +110,10 @@ pub struct Workbench {
     theme: ThemeState,
     ui_runtime: crate::ui::core::runtime::UiRuntime,
     ui_tree: crate::ui::core::tree::UiTree,
-    /// 放在 `runtime` 前面：退出时先叫停搜索，`runtime` 才不会等它搜完。
+    /// 这两个放在 `runtime` 前面：退出时先叫停，`runtime` 才不会等它们做完。
     global_search: Option<Task<GlobalSearchMessage>>,
+    /// 快速打开要用的文件清单。
+    file_listing: Option<Task<Vec<String>>>,
     runtime: AsyncRuntime,
     kernel_services: KernelServiceHost,
     frame_layout: FrameLayout,
@@ -206,6 +208,7 @@ impl Workbench {
             ui_runtime: crate::ui::core::runtime::UiRuntime::new(),
             ui_tree: crate::ui::core::tree::UiTree::new(),
             global_search: None,
+            file_listing: None,
             runtime,
             kernel_services,
             frame_layout: FrameLayout::default(),
@@ -346,10 +349,6 @@ impl Workbench {
                 active,
                 storage,
             } => self.show_session(storage, tabs, active),
-            AppMessage::FilesListed(files) => {
-                let files = self.recent_first(files);
-                self.dispatch_kernel(KernelAction::FilesListed(files));
-            }
             AppMessage::FileSaved {
                 pane,
                 path,

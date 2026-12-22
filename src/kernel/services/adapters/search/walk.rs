@@ -18,10 +18,12 @@ fn is_generated_dir(entry: &DirEntry) -> bool {
 }
 
 /// 工作区里的所有文件，相对 `root`，用 `/` 分隔，按名称排列。
-pub fn list_files(root: &Path) -> Vec<String> {
+/// `is_cancelled` 一成立就停下，这时给出的不全。
+pub fn list_files(root: &Path, is_cancelled: impl Fn() -> bool) -> Vec<String> {
     walk_workspace(root)
         .sort_by_file_name(|a, b| a.cmp(b))
         .build()
+        .take_while(|_| !is_cancelled())
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()))
         .filter_map(|entry| {

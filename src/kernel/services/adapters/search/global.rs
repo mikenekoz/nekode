@@ -23,7 +23,8 @@ pub fn search_workspace(root: &Path, matcher: &Matcher, report: &Reporter<Global
     let mut remaining = MAX_MATCHES;
     let mut is_truncated = false;
     let mut files_searched = 0;
-    for batch in list_files(root).chunks(BATCH_FILES) {
+    let files = list_files(root, || report.is_cancelled());
+    for batch in files.chunks(BATCH_FILES) {
         if report.is_cancelled() {
             return;
         }

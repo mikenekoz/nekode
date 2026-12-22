@@ -80,10 +80,21 @@ impl Workbench {
         changed
     }
 
+    fn poll_file_listing(&mut self) -> bool {
+        let listed = self.file_listing.as_ref();
+        let Some(files) = listed.and_then(|task| task.results().last()) else {
+            return false;
+        };
+        self.file_listing = None;
+        let files = self.recent_first(files);
+        self.dispatch_kernel(KernelAction::FilesListed(files))
+    }
+
     /// 后台有结果送到，主循环被叫醒时调用。
     pub fn poll_background(&mut self) -> bool {
         self.poll_kernel_bus()
             | self.poll_global_search()
+            | self.poll_file_listing()
             | self.minimap.poll()
             | self.pictures.poll()
             | self.formulas.poll()
