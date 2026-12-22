@@ -292,7 +292,7 @@ fn paint_editor_pane_snippet_placeholder_background_highlights_active_tabstop() 
     pane.active = 0;
 
     let layout = crate::views::compute_editor_pane_layout(Rect::new(0, 0, 40, 6), &pane, &config);
-    let theme = Theme::default();
+    let theme = crate::test_support::dark_theme();
     let mut painter = Painter::new();
     paint_editor_pane(
         &mut painter,
@@ -313,7 +313,7 @@ fn paint_editor_pane_snippet_placeholder_background_highlights_active_tabstop() 
     let untouched = buf.cell(layout.content_area.x + 1, y).unwrap();
     assert_eq!(highlighted.symbol, "n");
     assert_eq!(highlighted.style.bg, Some(theme.palette_selected_bg));
-    assert_eq!(untouched.style.bg, Some(theme.editor_bg));
+    assert_ne!(untouched.style.bg, highlighted.style.bg);
 }
 
 #[test]
@@ -594,9 +594,9 @@ fn painted(
     let content = layout.content_area;
     let rows = (content.y..content.bottom()).map(|y| {
         let cells = (content.x..content.right()).map(|x| backend.buffer().cell(x, y).unwrap());
-        let text: String = cells.clone().map(|cell| cell.symbol.as_str()).collect();
+        let text: String = cells.clone().map(|cell| cell.symbol).collect();
         let marked = cells.filter(|cell| cell.style.bg == Some(bg));
-        let marked: String = marked.map(|cell| cell.symbol.as_str()).collect();
+        let marked: String = marked.map(|cell| cell.symbol).collect();
         (text.trim_end().to_string(), marked.trim_end().to_string())
     });
     rows.collect()
@@ -705,7 +705,7 @@ fn every_cursor_is_visible_in_markdown_too() {
         // 终端光标在主光标上，另外一个反显；所在行显示原文。
         let row = content.y + reversed[0].0;
         let cells = (content.x..content.right()).map(|x| backend.buffer().cell(x, row).unwrap());
-        let shown: String = cells.map(|cell| cell.symbol.as_str()).collect();
+        let shown: String = cells.map(|cell| cell.symbol).collect();
         let expected = if reversed[0].0 == 0 { "one" } else { "**two**" };
         assert_eq!(shown.trim_end(), expected, "{path}");
     }

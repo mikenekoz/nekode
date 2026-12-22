@@ -2039,7 +2039,7 @@ fn screen(workbench: &mut Workbench, w: u16, h: u16) -> Vec<String> {
     (0..h)
         .map(|y| {
             (0..w)
-                .filter_map(|x| backend.buffer().cell(x, y).map(|cell| cell.symbol.as_str()))
+                .filter_map(|x| backend.buffer().cell(x, y).map(|cell| cell.symbol))
                 .collect::<String>()
         })
         .collect()

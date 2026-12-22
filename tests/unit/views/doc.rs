@@ -5,7 +5,7 @@ use crate::ui::backend::Backend;
 #[test]
 fn tabs_in_code_are_drawn_as_blanks() {
     // 真的输出 `\t` 会让终端移动光标。
-    let theme = Theme::default();
+    let theme = crate::test_support::dark_theme();
     let base = Style::default().bg(theme.popup_bg).fg(theme.palette_fg);
     let line = DocLine::code("\tlog.Fatal(err)", &[]);
     let area = Rect::new(0, 0, 8, 1);
@@ -14,7 +14,7 @@ fn tabs_in_code_are_drawn_as_blanks() {
     let mut backend = TestBackend::new(area.w, area.h);
     backend.draw(area, painter.cmds());
     let cells = (0..area.w).map(|x| backend.buffer().cell(x, 0).unwrap());
-    let text: String = cells.clone().map(|cell| cell.symbol.as_str()).collect();
+    let text: String = cells.clone().map(|cell| cell.symbol).collect();
     assert_eq!(text, "    log.");
     assert!(cells.into_iter().all(|cell| cell.style.bg == base.bg));
 }

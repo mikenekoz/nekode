@@ -325,24 +325,29 @@ struct PaintWidget<'a> {
 
 impl Widget for PaintWidget<'_> {
     fn render(self, _area: RRect, buf: &mut Buffer) {
-        for cmd in self.cmds {
-            match cmd {
-                PaintCmd::FillRect { rect, style } => fill_rect(buf, *rect, *style),
-                PaintCmd::StyleRect { rect, style } => style_rect(buf, *rect, *style),
-                PaintCmd::VLine {
-                    pos,
-                    len,
-                    ch,
-                    style,
-                } => draw_vline(buf, *pos, *len, *ch, *style),
-                PaintCmd::Text {
-                    pos,
-                    text,
-                    style,
-                    clip,
-                } => draw_text(buf, *pos, text, *style, *clip),
-                PaintCmd::Border { rect, style, kind } => draw_border(buf, *rect, *style, *kind),
-            }
+        paint(buf, self.cmds);
+    }
+}
+
+/// 把画图命令落到格子上。测试用的后端也走这里，看到的才和真的一样。
+pub(super) fn paint(buf: &mut Buffer, cmds: &[PaintCmd]) {
+    for cmd in cmds {
+        match cmd {
+            PaintCmd::FillRect { rect, style } => fill_rect(buf, *rect, *style),
+            PaintCmd::StyleRect { rect, style } => style_rect(buf, *rect, *style),
+            PaintCmd::VLine {
+                pos,
+                len,
+                ch,
+                style,
+            } => draw_vline(buf, *pos, *len, *ch, *style),
+            PaintCmd::Text {
+                pos,
+                text,
+                style,
+                clip,
+            } => draw_text(buf, *pos, text, *style, *clip),
+            PaintCmd::Border { rect, style, kind } => draw_border(buf, *rect, *style, *kind),
         }
     }
 }

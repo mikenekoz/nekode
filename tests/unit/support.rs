@@ -1,5 +1,8 @@
 //! 单元测试共用的辅助。
 
+use crate::core::color::TerminalPalette;
+use crate::ui::core::terminal_theme::theme_for_terminal;
+use crate::ui::core::theme::Theme;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -105,4 +108,13 @@ impl TestRepo {
             .unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
     }
+}
+
+/// 知道背景颜色时的主题。默认主题的底色都是终端自己的，看不出有没有画上去。
+pub(crate) fn dark_theme() -> Theme {
+    theme_for_terminal(&TerminalPalette {
+        foreground: Some((0xd0, 0xd0, 0xd0)),
+        background: Some((0x20, 0x20, 0x20)),
+        ansi: Default::default(),
+    })
 }

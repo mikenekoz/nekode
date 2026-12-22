@@ -89,7 +89,7 @@ fn a_gap_of_one_line_is_not_worth_hiding() {
 
 #[test]
 fn a_long_changed_line_looks_the_same_wherever_it_is_scrolled_to() {
-    let theme = Theme::default();
+    let theme = crate::test_support::dark_theme();
     // 很长的一行每隔一段改一处，短的一行整行都算高亮，拿来对照。
     let words = |mark: &str, count: usize| -> String {
         let word = |n: usize| match n % 5 {
