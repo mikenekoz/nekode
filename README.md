@@ -263,7 +263,7 @@ nekode only reads from git: it never stages, commits, or switches branches.
 ## Core Features
 
 * **Fast TUI editor**: Built on `ratatui` and `crossterm`. The layout is a sidebar, a tabbed editor area, a status bar, a `:` command line at the bottom, and centered (telescope-style) overlays.
-  * **Picks up where you left off**: Opening the same folder again brings back its tabs, cursors, and scroll positions, even if you just closed the terminal window. Opening a single file with `nekode <file>` neither restores nor changes that record.
+  * **Picks up where you left off** (off by default; set `ui.restore_session` to `true`): Opening the same folder again brings back its tabs, cursors, and scroll positions, even if you just closed the terminal window. Opening a single file with `nekode <file>` neither restores nor changes that record.
   * **Start page**: With no file open, it lists recent files (open with `1`–`9` or a click) and common actions. On the right is a piece of pixel art. The built-in character takes its hair-tip and eye color from your terminal theme; set your own picture in the settings and nekode cuts out a plain background and turns it into pixel art. The picture is hidden when the window is too small.
   * **Outline**: Below the file list, the sidebar shows the current file's functions, types, or Markdown headings, follows the cursor or the code on screen, and jumps on click. It comes straight from the syntax tree, so no language server is needed.
   * **Minimap**: A thumbnail of the whole file on the right, with error and warning lines marked. Ghostty and kitty draw it with real pixels, other terminals with dot characters. It hides itself when the editor is narrower than 90 columns.
@@ -339,7 +339,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
   "ui": {
     "outline": true,
     "start_picture": "",
-    "restore_session": true
+    "restore_session": false
   }
 }
 ```
@@ -348,7 +348,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 | --- | --- | --- |
 | `outline` | `true` | Show the outline below the file list; `View: Toggle Outline` in the command line toggles it for the session |
 | `start_picture` | `""` | The picture on the right of the start page. Empty shows the built-in character, a path (`~/` works) shows your own picture, and `"none"` shows nothing |
-| `restore_session` | `true` | When you open a folder, bring back the tabs, cursors, and scroll positions from last time; set it to `false` to always begin at the start page |
+| `restore_session` | `false` | Set it to `true` to bring back the tabs, cursors, and scroll positions from last time when you open a folder; by default nekode always begins at the start page |
 
 Colors follow the terminal, so there are no color options. A `theme` section left over from an older `setting.json` has no effect and can be removed.
 

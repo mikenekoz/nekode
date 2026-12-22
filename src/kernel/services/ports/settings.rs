@@ -59,7 +59,7 @@ impl Default for UiSettings {
         Self {
             outline: true,
             start_picture: String::new(),
-            restore_session: true,
+            restore_session: false,
         }
     }
 }
