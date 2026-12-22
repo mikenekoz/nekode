@@ -29,6 +29,7 @@ pub enum Effect {
     },
     ReloadSettings,
     OpenSettings,
+    ReviewChanges,
     /// 列出工作区里的所有文件。
     ListFiles {
         root: PathBuf,

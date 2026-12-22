@@ -46,6 +46,7 @@ impl Workbench {
                 let height = self.frame_layout.outline_list_area.map_or(0, |area| area.h);
                 self.outline.scroll_by(lines, height as usize)
             }
+            ScrollTarget::Review => self.review.scroll_by(lines),
         };
         if !moved {
             self.smooth_scroll.stop();

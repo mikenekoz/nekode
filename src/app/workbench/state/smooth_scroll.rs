@@ -19,6 +19,7 @@ pub(in crate::app::workbench) enum ScrollTarget {
     Editor,
     Explorer,
     Outline,
+    Review,
 }
 
 pub(in crate::app::workbench) struct SmoothScroll {

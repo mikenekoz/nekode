@@ -5,7 +5,7 @@ use crate::kernel::services::ports::LspCompletionTriggerContext;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::state::{InputDialogState, Notice, PendingAction};
+use super::state::{EditorTarget, InputDialogState, Notice, PendingAction};
 use super::{Action, AppState, EditorAction, Effect, FocusTarget, InputDialogKind, OverlayKind};
 
 mod command_line;
@@ -365,6 +365,10 @@ impl Store {
                 DispatchResult::changed(true)
             }
             Action::JumpToLine(line) => self.jump_to_line(line, None),
+            Action::OpenAt { path, line } => {
+                let column = None;
+                self.jump_to(path, Some(EditorTarget::Line { line, column }))
+            }
             Action::SearchMessage(msg) => {
                 self.state.search.apply_message(msg);
                 DispatchResult::changed(true)
@@ -526,6 +530,7 @@ impl Store {
             }
             Command::ReloadSettings => Effect::ReloadSettings.into(),
             Command::OpenSettings => Effect::OpenSettings.into(),
+            Command::ReviewChanges => Effect::ReviewChanges.into(),
             Command::ReloadFromDisk => self.reload_active_tab(),
             Command::ToggleSidebar => {
                 self.state.ui.sidebar_visible = !self.state.ui.sidebar_visible;

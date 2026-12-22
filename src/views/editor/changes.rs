@@ -24,11 +24,14 @@ const BUTTONS: [(ChangeButton, &str); 2] = [
 ];
 
 /// 各个按钮在 `row` 这一行里的位置，靠右排。
-fn buttons(row: Rect) -> impl Iterator<Item = (ChangeButton, &'static str, Rect)> {
+pub fn right_aligned<T: Copy>(
+    row: Rect,
+    buttons: &'static [(T, &'static str)],
+) -> impl Iterator<Item = (T, &'static str, Rect)> {
     let width = |label: &str| label.width() as u16;
-    let total: u16 = BUTTONS.iter().map(|(_, label)| width(label)).sum();
+    let total: u16 = buttons.iter().map(|(_, label)| width(label)).sum();
     let mut x = row.right().saturating_sub(total).max(row.x);
-    BUTTONS.into_iter().map(move |(button, label)| {
+    buttons.iter().map(move |&(button, label)| {
         let area = Rect::new(x, row.y, width(label), 1);
         x += width(label);
         (button, label, area)
@@ -37,7 +40,7 @@ fn buttons(row: Rect) -> impl Iterator<Item = (ChangeButton, &'static str, Rect)
 
 /// 点在 `row` 这一行的第 `x` 列，点到了哪个按钮。
 pub fn change_button_at(row: Rect, x: u16) -> Option<ChangeButton> {
-    let mut buttons = buttons(row);
+    let mut buttons = right_aligned(row, &BUTTONS);
     let hit = buttons.find(|(_, _, area)| area.contains(Pos::new(x, row.y)));
     hit.map(|(button, ..)| button)
 }
@@ -121,7 +124,7 @@ fn paint_header(painter: &mut Painter, row: Rect, hunk: &Hunk, theme: &Theme) {
         _ => format!("{} changed, was {}", lines(new), lines(old)),
     };
     painter.text_clipped(Pos::new(row.x, row.y), text, base, row);
-    for (button, label, area) in buttons(row) {
+    for (button, label, area) in right_aligned(row, &BUTTONS) {
         let style = match button {
             ChangeButton::Revert => base.fg(theme.deleted_fg).add_mod(Mod::BOLD),
             ChangeButton::Close => base,

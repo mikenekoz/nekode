@@ -1,0 +1,584 @@
+//! 审阅改动：所有改过的文件接成一长条，只显示改动和附近几行，宽的时候新旧左右对照。
+
+use crate::kernel::editor::{CodeSnippet, LanguageId};
+use crate::kernel::services::ports::FileChange;
+use crate::models::{diff_lines, diff_words, line_at, Hunk};
+use crate::ui::core::geom::{Pos, Rect};
+use crate::ui::core::painter::Painter;
+use crate::ui::core::style::{Color, Mod, Style};
+use crate::ui::core::theme::Theme;
+use crate::views::doc::{paint_doc_line, DocLine, DocSpanKind};
+use crate::views::editor::right_aligned;
+use ropey::Rope;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use unicode_width::UnicodeWidthStr;
+
+/// 每处改动上下各显示几行没改的。
+const CONTEXT: usize = 3;
+/// 比这还长的文件不高亮。
+const MAX_HIGHLIGHTED: usize = 512 * 1024;
+/// 至少这么宽才左右对照。
+const SIDE_BY_SIDE_WIDTH: u16 = 110;
+
+/// 一个改过的文件。
+#[derive(Debug)]
+pub struct ReviewFile {
+    pub path: PathBuf,
+    /// 相对仓库的路径。
+    pub label: String,
+    /// 改名之前的路径。
+    pub old_label: Option<String>,
+    pub change: FileChange,
+    /// 上次提交里它能不能执行。
+    pub was_executable: bool,
+    /// 编辑器里还有没保存的修改。
+    pub is_unsaved: bool,
+    /// 二进制文件或者太大的文件没有。
+    pub diff: Option<ReviewDiff>,
+}
+
+impl ReviewFile {
+    pub fn hunks(&self) -> &[Hunk] {
+        self.diff.as_ref().map_or(&[], |diff| &diff.hunks)
+    }
+
+    /// 加了几行，去掉几行。
+    pub fn counts(&self) -> (usize, usize) {
+        let hunks = self.hunks().iter();
+        hunks.fold((0, 0), |(added, removed), hunk| {
+            (added + hunk.new.len(), removed + hunk.old.len())
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ReviewDiff {
+    pub old: Rope,
+    pub new: Rope,
+    hunks: Vec<Hunk>,
+    old_code: Option<CodeSnippet>,
+    new_code: Option<CodeSnippet>,
+}
+
+impl ReviewDiff {
+    /// `old` 或 `new` 是 `None` 表示那时没有这个文件。
+    pub fn new(path: &Path, old: Option<Rope>, new: Option<Rope>) -> Self {
+        let whole = |text: &Rope| 0..shown_lines(text);
+        let hunks = match (&old, &new) {
+            (Some(old), Some(new)) => diff_lines(old, new),
+            (Some(old), None) => vec![Hunk {
+                old: whole(old),
+                new: 0..0,
+            }],
+            (None, Some(new)) => vec![Hunk {
+                old: 0..0,
+                new: whole(new),
+            }],
+            (None, None) => Vec::new(),
+        };
+        let code = |text: &Rope| {
+            let language = LanguageId::from_path(path);
+            let language = language.filter(|_| text.len_bytes() <= MAX_HIGHLIGHTED)?;
+            Some(CodeSnippet::new(language, text.clone()))
+        };
+        let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
+        Self {
+            old_code: code(&old),
+            new_code: code(&new),
+            hunks: hunks.into_iter().filter(|hunk| !hunk.is_empty()).collect(),
+            old,
+            new,
+        }
+    }
+
+    fn line(&self, side: Side, row: usize) -> DocLine {
+        let (text, code) = match side {
+            Side::Old => (&self.old, &self.old_code),
+            Side::New => (&self.new, &self.new_code),
+        };
+        let highlights = code
+            .as_ref()
+            .and_then(|code| code.highlight(row..row + 1).pop());
+        DocLine::code(&line_at(text, row), &highlights.unwrap_or_default())
+    }
+
+    /// 改过的一行里，和另一边对应的那行不同的字节。
+    fn changed_words(&self, hunk: &Hunk, side: Side, row: usize) -> Vec<Range<usize>> {
+        let index = match side {
+            Side::Old => row - hunk.old.start,
+            Side::New => row - hunk.new.start,
+        };
+        if index >= hunk.old.len().min(hunk.new.len()) {
+            return Vec::new();
+        }
+        let old = line_at(&self.old, hunk.old.start + index);
+        let new = line_at(&self.new, hunk.new.start + index);
+        let (removed, added) = diff_words(&old, &new);
+        match side {
+            Side::Old => removed,
+            Side::New => added,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
+}
+
+/// 除去末尾换行符后面那个空行，一共几行。
+fn shown_lines(text: &Rope) -> usize {
+    let lines = text.len_lines();
+    match text.line(lines - 1).len_chars() {
+        0 => lines - 1,
+        _ => lines,
+    }
+}
+
+/// 长条上的一行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewRow {
+    /// 文件之间空着的一行。
+    Blank,
+    File(usize),
+    /// 新文件从第 `line` 行起有 `len` 行没改过，没有显示出来。
+    Gap {
+        file: usize,
+        line: usize,
+        len: usize,
+    },
+    /// 没法逐行比较的文件。
+    Note(usize),
+    /// 旧的第 `old` 行和新的第 `new` 行；属于某处改动时带着它的序号。
+    Line {
+        file: usize,
+        hunk: Option<usize>,
+        old: Option<usize>,
+        new: Option<usize>,
+    },
+}
+
+impl ReviewRow {
+    pub fn file(self) -> Option<usize> {
+        match self {
+            Self::Blank => None,
+            Self::File(file) | Self::Note(file) => Some(file),
+            Self::Gap { file, .. } | Self::Line { file, .. } => Some(file),
+        }
+    }
+
+    /// 是哪个文件的哪一处改动。
+    pub fn hunk(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Line { file, hunk, .. } => Some((file, hunk?)),
+            _ => None,
+        }
+    }
+}
+
+/// 用户收起了哪些文件，展开了哪些没改过的地方（文件和起始行）。
+#[derive(Debug, Default)]
+pub struct ReviewFolds {
+    pub closed: BTreeSet<PathBuf>,
+    pub expanded: BTreeSet<(PathBuf, usize)>,
+}
+
+/// 长条从上到下的各行。
+pub fn review_rows<'a>(
+    files: impl IntoIterator<Item = &'a ReviewFile>,
+    folds: &ReviewFolds,
+    side_by_side: bool,
+) -> Vec<ReviewRow> {
+    let mut rows = Vec::new();
+    for (index, file) in files.into_iter().enumerate() {
+        if index > 0 {
+            rows.push(ReviewRow::Blank);
+        }
+        rows.push(ReviewRow::File(index));
+        if folds.closed.contains(&file.path) {
+            continue;
+        }
+        match file.diff.as_ref().filter(|diff| !diff.hunks.is_empty()) {
+            Some(diff) => push_diff(&mut rows, index, file, diff, folds, side_by_side),
+            None => rows.push(ReviewRow::Note(index)),
+        }
+    }
+    rows
+}
+
+fn push_diff(
+    rows: &mut Vec<ReviewRow>,
+    file: usize,
+    info: &ReviewFile,
+    diff: &ReviewDiff,
+    folds: &ReviewFolds,
+    side_by_side: bool,
+) {
+    let push_same = |rows: &mut Vec<ReviewRow>, old: usize, new: Range<usize>, ends: [usize; 2]| {
+        let line = |row: usize| ReviewRow::Line {
+            file,
+            hunk: None,
+            old: Some(old + row - new.start),
+            new: Some(row),
+        };
+        let gap = new.start + ends[0]..new.end.saturating_sub(ends[1]);
+        // 只藏一行的话，那句说明也要占一行，不如直接显示。
+        let is_hidden = gap.len() > 1 && !folds.expanded.contains(&(info.path.clone(), gap.start));
+        if !is_hidden {
+            rows.extend(new.clone().map(line));
+            return;
+        }
+        rows.extend((new.start..gap.start).map(line));
+        rows.push(ReviewRow::Gap {
+            file,
+            line: gap.start,
+            len: gap.len(),
+        });
+        rows.extend((gap.end..new.end).map(line));
+    };
+
+    let (mut old, mut new) = (0, 0);
+    for (index, hunk) in diff.hunks.iter().enumerate() {
+        let above = if index == 0 { 0 } else { CONTEXT };
+        push_same(rows, old, new..hunk.new.start, [above, CONTEXT]);
+        let changed = |old: Option<usize>, new: Option<usize>| ReviewRow::Line {
+            file,
+            hunk: Some(index),
+            old,
+            new,
+        };
+        if side_by_side {
+            let height = hunk.old.len().max(hunk.new.len());
+            let at = |rows: &Range<usize>, i: usize| rows.clone().nth(i);
+            rows.extend((0..height).map(|i| changed(at(&hunk.old, i), at(&hunk.new, i))));
+        } else {
+            rows.extend(hunk.old.clone().map(|old| changed(Some(old), None)));
+            rows.extend(hunk.new.clone().map(|new| changed(None, Some(new))));
+        }
+        (old, new) = (hunk.old.end, hunk.new.end);
+    }
+    let end = shown_lines(&diff.new).max(new);
+    push_same(rows, old, new..end, [CONTEXT, 0]);
+}
+
+pub fn is_side_by_side(width: u16) -> bool {
+    width >= SIDE_BY_SIDE_WIDTH
+}
+
+/// 正在看的那处改动旁边的按钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewButton {
+    Open,
+    Revert,
+}
+
+fn hunk_buttons(change: FileChange) -> &'static [(ReviewButton, &'static str)] {
+    const ALL: [(ReviewButton, &str); 2] = [
+        (ReviewButton::Open, " Open "),
+        (ReviewButton::Revert, " Revert "),
+    ];
+    match change {
+        FileChange::Added => &ALL[..1],
+        FileChange::Deleted => &ALL[1..],
+        FileChange::Modified | FileChange::Renamed => &ALL,
+    }
+}
+
+/// 点在 `row` 这一行的第 `x` 列，点到了哪个按钮。
+pub fn review_button_at(change: FileChange, row: Rect, x: u16) -> Option<ReviewButton> {
+    let mut buttons = right_aligned(row, hunk_buttons(change));
+    let hit = buttons.find(|(_, _, area)| area.contains(Pos::new(x, row.y)));
+    hit.map(|(button, ..)| button)
+}
+
+pub struct ReviewPainter<'a> {
+    pub files: Vec<&'a ReviewFile>,
+    pub side_by_side: bool,
+    /// 向右滚过了几列。
+    pub skip: u32,
+    pub tab_size: u8,
+    /// 正在看的是哪个文件的哪处改动。
+    pub current: Option<(usize, usize)>,
+    pub folds: &'a ReviewFolds,
+    pub theme: &'a Theme,
+}
+
+impl ReviewPainter<'_> {
+    /// 从上往下画 `rows`；最上面一直写着正在看哪个文件。
+    pub fn paint(&self, painter: &mut Painter, area: Rect, rows: &[ReviewRow]) {
+        let theme = self.theme;
+        let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
+        painter.fill_rect(area, base);
+        let longest = self.files.iter().filter_map(|file| file.diff.as_ref());
+        let longest = longest.map(|diff| diff.old.len_lines().max(diff.new.len_lines()));
+        let digits = longest.max().unwrap_or(1).to_string().len() as u16;
+
+        let mut previous = None;
+        for (y, &row) in (area.y..area.bottom()).zip(rows) {
+            let line = Rect::new(area.x, y, area.w, 1);
+            match row {
+                ReviewRow::Blank => {}
+                ReviewRow::File(file) => self.paint_file(painter, line, file),
+                ReviewRow::Note(file) => {
+                    let text = match &self.files[file].diff {
+                        Some(_) => "No lines changed",
+                        None => "Not shown: binary or too large",
+                    };
+                    let at = Pos::new(line.x + 3, y);
+                    painter.text_clipped(at, text, base.fg(theme.palette_muted_fg), line);
+                }
+                ReviewRow::Gap { len, .. } => {
+                    let style = base.bg(theme.sidebar_bg).fg(theme.palette_muted_fg);
+                    painter.fill_rect(line, style);
+                    let text = format!("⋯ {len} unchanged lines");
+                    painter.text_clipped(Pos::new(line.x + 3, y), text, style, line);
+                }
+                ReviewRow::Line {
+                    file,
+                    hunk,
+                    old,
+                    new,
+                } => {
+                    self.paint_line(painter, line, digits, (file, hunk), (old, new));
+                    let is_current = hunk.is_some() && self.current == row.hunk();
+                    if is_current {
+                        let mark = Style::default().fg(theme.focus_border);
+                        painter.text_clipped(Pos::new(line.x, y), "▌", mark, line);
+                    }
+                    if is_current && previous != row.hunk() {
+                        self.paint_buttons(painter, line, self.files[file].change);
+                    }
+                }
+            }
+            previous = row.hunk();
+        }
+        if let Some(file) = rows.first().and_then(|row| row.file()) {
+            self.paint_file(painter, Rect::new(area.x, area.y, area.w, 1), file);
+        }
+    }
+
+    fn paint_buttons(&self, painter: &mut Painter, row: Rect, change: FileChange) {
+        let theme = self.theme;
+        let base = Style::default()
+            .bg(theme.palette_selected_bg)
+            .fg(theme.palette_selected_fg);
+        for (_, label, area) in right_aligned(row, hunk_buttons(change)) {
+            let style = base.add_mod(Mod::BOLD);
+            painter.text_clipped(Pos::new(area.x, area.y), label, style, row);
+        }
+    }
+
+    /// 文件名那一行：改动种类、路径、加减行数。
+    fn paint_file(&self, painter: &mut Painter, row: Rect, index: usize) {
+        let theme = self.theme;
+        let file = self.files[index];
+        let base = Style::default().bg(theme.tab_bar_bg).fg(theme.palette_fg);
+        let muted = base.fg(theme.palette_muted_fg);
+        painter.fill_rect(row, base);
+
+        let counts = count_labels(theme, file.counts());
+        let counts_width: u16 = counts.iter().map(|(text, _)| text.width() as u16 + 1).sum();
+        let room = Rect::new(row.x, row.y, row.w.saturating_sub(counts_width + 1), 1);
+        let fold = match self.folds.closed.contains(&file.path) {
+            true => " ▸ ",
+            false => " ▾ ",
+        };
+        let (letter, color) = change_letter(theme, file.change);
+        let name_at = file.label.rfind('/').map_or(0, |slash| slash + 1);
+        let (folder, name) = file.label.split_at(name_at);
+        let old = file.old_label.as_ref();
+        let old = old.map_or(String::new(), |old| format!("  was {old}"));
+        let unsaved = if file.is_unsaved { "  ● unsaved" } else { "" };
+        let parts = [
+            (fold, muted),
+            (letter, base.fg(color).add_mod(Mod::BOLD)),
+            ("  ", base),
+            (folder, muted),
+            (name, base.add_mod(Mod::BOLD)),
+            (&old, muted),
+            (unsaved, base.fg(theme.warning_fg)),
+        ];
+        paint_parts(painter, room, &parts);
+        let counts_area = Rect::new(room.right(), row.y, row.right() - room.right(), 1);
+        paint_counts(painter, counts_area, &counts, base);
+    }
+
+    fn paint_line(
+        &self,
+        painter: &mut Painter,
+        row: Rect,
+        digits: u16,
+        (file, hunk): (usize, Option<usize>),
+        (old, new): (Option<usize>, Option<usize>),
+    ) {
+        let file = self.files[file];
+        let Some(diff) = &file.diff else {
+            return;
+        };
+        let hunk = hunk.map(|index| &diff.hunks[index]);
+        if !self.side_by_side {
+            let (side, line) = match (old, new) {
+                (Some(old), None) => (Side::Old, Some(old)),
+                (_, new) => (Side::New, new),
+            };
+            self.paint_side(painter, row, digits, diff, hunk, (side, line));
+            return;
+        }
+        let left = Rect::new(row.x, row.y, (row.w - 1) / 2, 1);
+        let right = Rect::new(left.right() + 1, row.y, row.w - left.w - 1, 1);
+        self.paint_side(painter, left, digits, diff, hunk, (Side::Old, old));
+        self.paint_side(painter, right, digits, diff, hunk, (Side::New, new));
+        let line = Style::default().fg(self.theme.separator);
+        painter.text_clipped(Pos::new(left.right(), row.y), "│", line, row);
+    }
+
+    /// 一边的一行：行号、加减号和代码；这边没有对应的行时画上斜线。
+    fn paint_side(
+        &self,
+        painter: &mut Painter,
+        area: Rect,
+        digits: u16,
+        diff: &ReviewDiff,
+        hunk: Option<&Hunk>,
+        (side, line): (Side, Option<usize>),
+    ) {
+        let theme = self.theme;
+        let base = Style::default().bg(theme.editor_bg).fg(theme.palette_fg);
+        let Some(line) = line else {
+            let hatch = "╱".repeat(area.w.saturating_sub(1) as usize);
+            let style = base.fg(theme.indent_guide_fg);
+            painter.text_clipped(Pos::new(area.x + 1, area.y), hatch, style, area);
+            return;
+        };
+        let (sign, fg, bg, kind) = match (hunk, side) {
+            (None, _) => (" ", theme.palette_muted_fg, theme.editor_bg, None),
+            (_, Side::Old) => {
+                let kind = Some(DocSpanKind::Removed);
+                ("-", theme.deleted_fg, theme.deleted_bg, kind)
+            }
+            (_, Side::New) => {
+                let kind = Some(DocSpanKind::Added);
+                ("+", theme.added_fg, theme.added_bg, kind)
+            }
+        };
+        let base = base.bg(bg);
+        painter.fill_rect(area, base);
+        let number = (line + 1).to_string();
+        let number_x = area.x + 1 + digits.saturating_sub(number.len() as u16);
+        painter.text_clipped(Pos::new(number_x, area.y), number, base.fg(fg), area);
+        let sign_x = area.x + digits + 2;
+        painter.text_clipped(Pos::new(sign_x, area.y), sign, base.fg(fg), area);
+
+        let mut text = diff.line(side, line);
+        if let (Some(hunk), Some(kind)) = (hunk, kind) {
+            for words in diff.changed_words(hunk, side, line) {
+                text.mark_source(words, kind);
+            }
+        }
+        let text_x = (sign_x + 2).min(area.right());
+        let room = Rect::new(text_x, area.y, area.right() - text_x, 1);
+        paint_doc_line(painter, room, &text, self.skip, self.tab_size, theme, base);
+    }
+
+    /// 右边的文件列表，从第 `first` 个文件起。
+    pub fn paint_list(
+        &self,
+        painter: &mut Painter,
+        area: Rect,
+        first: usize,
+        current: Option<usize>,
+    ) {
+        let theme = self.theme;
+        let base = Style::default().bg(theme.sidebar_bg).fg(theme.palette_fg);
+        painter.fill_rect(area, base);
+        let files = self.files.iter().enumerate().skip(first);
+        for (y, (index, file)) in (area.y..area.bottom()).zip(files) {
+            let row = Rect::new(area.x, y, area.w, 1);
+            let is_current = current == Some(index);
+            let base = match is_current {
+                true => base
+                    .bg(theme.palette_selected_bg)
+                    .fg(theme.palette_selected_fg),
+                false => base,
+            };
+            painter.fill_rect(row, base);
+            let muted = match is_current {
+                true => base,
+                false => base.fg(theme.palette_muted_fg),
+            };
+            let counts = count_labels(theme, file.counts());
+            let counts_width: u16 = counts.iter().map(|(text, _)| text.width() as u16 + 1).sum();
+            let counts_x = row.right().saturating_sub(counts_width + 1).max(row.x);
+            let room = Rect::new(row.x, y, (counts_x - row.x).saturating_sub(1), 1);
+            let (letter, color) = change_letter(theme, file.change);
+            let name_at = file.label.rfind('/').map_or(0, |slash| slash + 1);
+            let (folder, name) = file.label.split_at(name_at);
+            let parts = [
+                (" ", base),
+                (letter, base.fg(color)),
+                (" ", base),
+                (name, base),
+                (
+                    if file.is_unsaved { " ●" } else { "" },
+                    base.fg(theme.warning_fg),
+                ),
+                ("  ", base),
+                (folder.trim_end_matches('/'), muted),
+            ];
+            paint_parts(painter, room, &parts);
+            let counts_area = Rect::new(counts_x, y, row.right() - counts_x, 1);
+            paint_counts(painter, counts_area, &counts, base);
+        }
+    }
+}
+
+fn change_letter(theme: &Theme, change: FileChange) -> (&'static str, Color) {
+    match change {
+        FileChange::Added => ("A", theme.added_fg),
+        FileChange::Modified => ("M", theme.modified_fg),
+        FileChange::Deleted => ("D", theme.deleted_fg),
+        FileChange::Renamed => ("R", theme.modified_fg),
+    }
+}
+
+/// `+3 −1` 两段，是零的不写。
+pub fn count_labels(theme: &Theme, (added, removed): (usize, usize)) -> Vec<(String, Color)> {
+    let labels = [
+        (added, "+", theme.added_fg),
+        (removed, "−", theme.deleted_fg),
+    ];
+    let labels = labels.into_iter().filter(|(count, ..)| *count > 0);
+    labels
+        .map(|(count, sign, color)| (format!("{sign}{count}"), color))
+        .collect()
+}
+
+/// 一段接一段写加减行数，段与段之间空一格。返回写到了哪一列。
+pub fn paint_counts(
+    painter: &mut Painter,
+    area: Rect,
+    counts: &[(String, Color)],
+    base: Style,
+) -> u16 {
+    let mut x = area.x;
+    for (text, color) in counts {
+        painter.text_clipped(Pos::new(x, area.y), text.as_str(), base.fg(*color), area);
+        x += text.width() as u16 + 1;
+    }
+    x
+}
+
+fn paint_parts(painter: &mut Painter, area: Rect, parts: &[(&str, Style)]) {
+    let mut x = area.x;
+    for (text, style) in parts {
+        painter.text_clipped(Pos::new(x, area.y), *text, *style, area);
+        x = x.saturating_add(text.width() as u16);
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/views/review.rs"]
+mod tests;

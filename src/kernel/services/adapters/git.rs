@@ -1,5 +1,6 @@
 //! 向 git 打听哪些文件改过、改之前是什么样。只读，不碰暂存区，也不提交。
 
+use crate::kernel::services::ports::FileChange;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,21 +17,16 @@ pub struct GitRepo {
     git_dir: PathBuf,
 }
 
-/// 和上次提交相比，一个文件怎么了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileChange {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedFile {
     pub path: PathBuf,
     pub change: FileChange,
     /// 上次提交里它叫什么；新文件没有。
     pub old_path: Option<PathBuf>,
+    /// 上次提交里它能不能执行。
+    pub was_executable: bool,
+    /// 现在或者上次提交里是符号链接。
+    pub is_link: bool,
 }
 
 /// 两次取到的不一样，就说明上次提交换了（提交、切换分支、重置）。
@@ -140,6 +136,9 @@ fn parse_status(root: &Path, output: &str) -> Vec<ChangedFile> {
             continue;
         };
         let path = root.join(path);
+        // 第三个字段是它在上次提交里的权限，符号链接也写在这里。
+        let old_mode = rest.split(' ').nth(2).filter(|_| matches!(kind, "1" | "2"));
+        let meta = path.symlink_metadata();
         let old_path = match kind {
             "?" => None,
             "2" => entries.next().map(|old| root.join(old)),
@@ -147,7 +146,7 @@ fn parse_status(root: &Path, output: &str) -> Vec<ChangedFile> {
             _ if rest.starts_with('A') => None,
             _ => Some(path.clone()),
         };
-        let change = match (&old_path, path.symlink_metadata().is_ok()) {
+        let change = match (&old_path, meta.is_ok()) {
             // 新增之后又删掉，等于没动过。
             (None, false) => continue,
             (None, true) => FileChange::Added,
@@ -159,6 +158,8 @@ fn parse_status(root: &Path, output: &str) -> Vec<ChangedFile> {
             path,
             change,
             old_path,
+            was_executable: old_mode == Some("100755"),
+            is_link: old_mode == Some("120000") || meta.is_ok_and(|meta| meta.is_symlink()),
         });
     }
     files

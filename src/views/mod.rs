@@ -6,12 +6,14 @@
 //! - doc: 排版好的一行文字，以及怎样画出来
 //! - markdown: Markdown 所见即所得，建立在 doc 之上
 //! - picture: 图片缩放
+//! - review: 审阅所有没提交的改动
 
 pub mod doc;
 pub mod editor;
 pub mod explorer;
 pub mod markdown;
 mod picture;
+mod review;
 mod severity;
 
 pub use editor::{
@@ -25,4 +27,8 @@ pub use editor::{
 };
 pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
 pub use picture::{Picture, PictureDrawing};
+pub use review::{
+    count_labels, is_side_by_side, paint_counts, review_button_at, review_rows, ReviewButton,
+    ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow,
+};
 pub use severity::{severity_color, severity_icon, single_line};

@@ -2,7 +2,7 @@ use crate::kernel::services::ports::{EditorConfig, LspFoldingRange};
 use crate::models::{Cursor, EditHistory, Match, SearchQuery, TextBuffer, TextChange};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use unicode_xid::UnicodeXID;
 
@@ -918,6 +918,16 @@ impl EditorState {
         let id = TabId::new(self.next_tab_id);
         self.next_tab_id = self.next_tab_id.saturating_add(1);
         id
+    }
+
+    /// 打开着这个文件的标签页在哪个面板、是第几个。
+    pub fn find_tab(&self, path: &Path) -> Option<(usize, usize)> {
+        let mut panes = self.panes.iter().enumerate();
+        panes.find_map(|(pane, state)| {
+            let mut tabs = state.tabs.iter();
+            let index = tabs.position(|tab| tab.path.as_deref() == Some(path))?;
+            Some((pane, index))
+        })
     }
 
     pub fn pane_mut(&mut self, pane: usize) -> Option<&mut EditorPaneState> {

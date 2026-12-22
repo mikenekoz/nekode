@@ -45,6 +45,7 @@ static COMMANDS: &[(&str, &str, Command)] = &[
         "",
         Command::RemoveSecondaryCursors,
     ),
+    ("Changes: Review All", "", Command::ReviewChanges),
     ("Changes: Show or Hide Old Code", "", Command::ToggleChange),
     (
         "Changes: Revert Change at Cursor",

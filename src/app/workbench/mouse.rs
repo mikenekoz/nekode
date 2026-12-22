@@ -18,6 +18,7 @@ pub(super) enum MouseTarget {
     ContextMenu,
     CommandLine,
     Picture,
+    Review,
     Overlay,
     SidebarSplitter,
     Outline,
@@ -44,6 +45,9 @@ impl Workbench {
         }
         if ui.overlay.is_visible() {
             return MouseTarget::Overlay;
+        }
+        if self.review.is_open {
+            return MouseTarget::Review;
         }
         if self.interaction.sidebar_split_dragging || self.on_sidebar_splitter(event) {
             return MouseTarget::SidebarSplitter;
@@ -92,6 +96,7 @@ impl Workbench {
             MouseTarget::ContextMenu => self.handle_context_menu_mouse(ui_out),
             MouseTarget::CommandLine => self.handle_command_line_mouse(event),
             MouseTarget::Picture => self.handle_picture_mouse(event),
+            MouseTarget::Review => self.handle_review_mouse(event),
             MouseTarget::Overlay => self.handle_overlay_mouse(event),
             MouseTarget::SidebarSplitter => self.handle_sidebar_split_mouse(event),
             MouseTarget::Outline => self.handle_outline_mouse(event),

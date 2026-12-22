@@ -167,6 +167,7 @@ impl Workbench {
                 self.palette_refresh_requested = true;
             }
             KernelEffect::OpenSettings => self.open_settings(),
+            KernelEffect::ReviewChanges => self.open_review(),
             KernelEffect::Restart { root } => self.pending_restart = Some(root),
 
             KernelEffect::ListFiles { root } => self.runtime.list_files(root),

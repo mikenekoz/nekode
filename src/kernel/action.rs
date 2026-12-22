@@ -85,6 +85,11 @@ pub enum Action {
     FilesListed(Vec<String>),
     /// 跳到当前文件的某一行，从 0 数起。
     JumpToLine(usize),
+    /// 打开文件并跳到某一行，从 0 数起。
+    OpenAt {
+        path: PathBuf,
+        line: usize,
+    },
     SearchMessage(GlobalSearchMessage),
     LspDiagnostics {
         path: PathBuf,

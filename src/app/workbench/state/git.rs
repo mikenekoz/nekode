@@ -51,6 +51,11 @@ impl GitState {
         }
     }
 
+    /// 工作区所在的仓库，以及现在的提交。
+    pub(in crate::app::workbench) fn repo(&self) -> Option<&(GitRepo, HeadStamp)> {
+        self.repo.as_ref()
+    }
+
     /// 给还没读过的标签页读旧内容。
     pub(in crate::app::workbench) fn follow<'a>(
         &mut self,

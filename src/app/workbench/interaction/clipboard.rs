@@ -22,7 +22,7 @@ impl Workbench {
         if self.store.state().ui.context_menu.visible {
             self.dispatch_kernel(KernelAction::ContextMenuClose);
         }
-        if self.pictures.viewing.is_some() {
+        if self.pictures.viewing.is_some() || self.review.is_open {
             return EventResult::Ignored;
         }
         // 弹窗盖在编辑器上面：粘贴给弹窗里的输入框，绝不能漏进下面的文件。

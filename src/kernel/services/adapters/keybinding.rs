@@ -194,6 +194,7 @@ fn default_global_keybindings() -> FxHashMap<Key, Command> {
     bindings.insert(Key::ctrl(KeyCode::Char('j')), Command::OpenDiagnostics);
     bindings.insert(Key::simple(KeyCode::F(8)), Command::NextProblem);
     bindings.insert(Key::shift(KeyCode::F(8)), Command::PrevProblem);
+    bindings.insert(Key::ctrl_shift(KeyCode::Char('d')), Command::ReviewChanges);
     bindings.insert(Key::simple(KeyCode::F(6)), Command::ToggleChange);
     bindings.insert(Key::simple(KeyCode::F(7)), Command::NextChange);
     bindings.insert(Key::shift(KeyCode::F(7)), Command::PrevChange);

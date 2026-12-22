@@ -2,12 +2,14 @@
 
 pub mod config;
 pub mod dir_entry;
+pub mod file_change;
 pub mod lsp;
 pub mod search;
 pub mod settings;
 
 pub use config::EditorConfig;
 pub use dir_entry::DirEntryInfo;
+pub use file_change::FileChange;
 pub use lsp::{
     LspClientKey, LspCodeAction, LspCommand, LspCompletionItem, LspCompletionTriggerContext,
     LspCompletionTriggerKind, LspFoldingRange, LspHoverBlock, LspInlayHint, LspInsertTextFormat,

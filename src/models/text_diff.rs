@@ -137,6 +137,10 @@ fn words(line: &str) -> Vec<Range<usize>> {
 }
 
 impl Hunk {
+    pub fn is_empty(&self) -> bool {
+        self.old.is_empty() && self.new.is_empty()
+    }
+
     /// 把这一处换回旧的样子：换掉 `new` 里的哪些字符，换成什么。
     pub fn revert(&self, old: &Rope, new: &Rope, line_break: &str) -> (Range<usize>, String) {
         let rows = self.old.clone().map(|row| line_at(old, row));

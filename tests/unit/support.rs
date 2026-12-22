@@ -55,3 +55,55 @@ pub(crate) fn write_executable(path: &Path, script: &str) {
     std::fs::write(path, script).unwrap();
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
 }
+
+/// 临时目录里的 git 仓库。持有期间不许别的测试改环境变量，否则找不到 git。
+pub(crate) struct TestRepo {
+    pub(crate) root: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+    _env: TestEnv,
+}
+
+impl TestRepo {
+    /// 建好仓库，写入 `files`，提交一次。
+    pub(crate) fn with_files(files: &[(&str, &str)]) -> Self {
+        let env = TestEnv::lock();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Self {
+            root: dir.path().canonicalize().unwrap(),
+            _dir: dir,
+            _env: env,
+        };
+        repo.git(&["init", "-q"]);
+        for (name, text) in files {
+            repo.write(name, text);
+        }
+        repo.commit_all();
+        repo
+    }
+
+    pub(crate) fn write(&self, name: &str, text: &str) {
+        let path = self.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    pub(crate) fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.root.join(name)).unwrap()
+    }
+
+    pub(crate) fn commit_all(&self) {
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "test", "--allow-empty"]);
+    }
+
+    pub(crate) fn git(&self, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}

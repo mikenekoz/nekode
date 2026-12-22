@@ -38,39 +38,11 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     // 两区域形态：左侧常驻 explorer + 右侧编辑区；列表结果走按需弹出的居中浮层。
     let main_area = body_area;
 
-    let (_sidebar_area, editor_area) = if workbench.store.state().ui.sidebar_visible
-        && main_area.w > 0
-    {
-        workbench.frame_layout.sidebar_container_area = Some(main_area);
-
-        let available = main_area.w;
-        let desired = workbench
-            .store
-            .state()
-            .ui
-            .sidebar_width
-            .unwrap_or_else(|| super::super::util::sidebar_width(available));
-        let sidebar_width = super::super::util::clamp_sidebar_width(available, desired);
-        let (sidebar_area, editor_area) = main_area.split_left(sidebar_width);
-
-        workbench.frame_layout.sidebar_area = (!sidebar_area.is_empty()).then_some(sidebar_area);
-
-        if !sidebar_area.is_empty() {
-            let _scope = perf::scope("render.sidebar");
-            workbench.render_sidebar(backend, sidebar_area);
-        }
-
-        (sidebar_area, editor_area)
+    if workbench.review.is_open {
+        let _scope = perf::scope("render.review");
+        workbench.render_review(backend, main_area);
     } else {
-        workbench.frame_layout.sidebar_area = None;
-        workbench.frame_layout.sidebar_container_area = None;
-        workbench.interaction.sidebar_split_dragging = false;
-        (Rect::default(), main_area)
-    };
-
-    {
-        let _scope = perf::scope("render.editors");
-        workbench.render_editor(backend, editor_area);
+        render_main(workbench, backend, main_area);
     }
 
     if workbench.store.state().ui.overlay.is_visible() {
@@ -138,6 +110,32 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     backend.set_cursor(cursor.map(|(x, y)| Pos::new(x, y)));
 }
 
+/// 侧栏和编辑区。
+fn render_main(workbench: &mut Workbench, backend: &mut dyn Backend, main_area: Rect) {
+    let mut editor_area = main_area;
+    if workbench.store.state().ui.sidebar_visible && main_area.w > 0 {
+        workbench.frame_layout.sidebar_container_area = Some(main_area);
+        let desired = workbench.store.state().ui.sidebar_width;
+        let desired = desired.unwrap_or_else(|| super::super::util::sidebar_width(main_area.w));
+        let width = super::super::util::clamp_sidebar_width(main_area.w, desired);
+        let (sidebar_area, rest) = main_area.split_left(width);
+        editor_area = rest;
+
+        workbench.frame_layout.sidebar_area = (!sidebar_area.is_empty()).then_some(sidebar_area);
+        if !sidebar_area.is_empty() {
+            let _scope = perf::scope("render.sidebar");
+            workbench.render_sidebar(backend, sidebar_area);
+        }
+    } else {
+        workbench.frame_layout.sidebar_area = None;
+        workbench.frame_layout.sidebar_container_area = None;
+        workbench.interaction.sidebar_split_dragging = false;
+    }
+
+    let _scope = perf::scope("render.editors");
+    workbench.render_editor(backend, editor_area);
+}
+
 impl Workbench {
     /// 补全、悬停这类跟着光标的小窗，在别的东西盖住编辑区时不显示。
     fn shows_cursor_popups(&self) -> bool {
@@ -147,7 +145,8 @@ impl Workbench {
             || ui.input_dialog.visible
             || ui.confirm_dialog.is_some()
             || ui.context_menu.visible
-            || self.pictures.viewing.is_some();
+            || self.pictures.viewing.is_some()
+            || self.review.is_open;
         !is_covered
     }
 }
@@ -240,6 +239,10 @@ pub(super) fn cursor_position(workbench: &Workbench) -> Option<(u16, u16)> {
 
     if workbench.store.state().ui.command_line.active {
         return workbench.command_line_cursor();
+    }
+
+    if workbench.review.is_open {
+        return None;
     }
 
     match workbench.store.state().ui.focus {

@@ -181,6 +181,8 @@ pub enum Command {
     ToggleChange,
     CloseChanges,
     RevertChange,
+    /// 审阅所有没提交的改动。
+    ReviewChanges,
 
     CloseOverlay,
     ReloadSettings,
@@ -327,6 +329,7 @@ impl Command {
             "toggleChange" => Command::ToggleChange,
             "closeChanges" => Command::CloseChanges,
             "revertChange" => Command::RevertChange,
+            "reviewChanges" => Command::ReviewChanges,
             "closeOverlay" => Command::CloseOverlay,
             "reloadSettings" => Command::ReloadSettings,
             "openSettings" => Command::OpenSettings,

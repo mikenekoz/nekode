@@ -1,3 +1,4 @@
+use super::state::OpenText;
 use super::Workbench;
 use crate::kernel::lsp_status::LspProgressUpdate;
 use crate::kernel::services::adapters::FileWatchEvent;
@@ -20,6 +21,7 @@ impl Workbench {
         let panes = &self.store.state().editor.panes;
         self.git.follow(panes.iter().flat_map(|pane| &pane.tabs));
         self.poll_completion_rank_save();
+        self.poll_review();
 
         changed
     }
@@ -76,6 +78,30 @@ impl Workbench {
             | self.minimap.poll()
             | self.pictures.poll()
             | self.poll_git()
+            | self.review.poll()
+    }
+
+    /// 审阅开着时，隔一会儿看看又有哪些文件改过。
+    pub(super) fn poll_review(&mut self) {
+        if !self.review.wants_refresh() {
+            return;
+        }
+        let Some(repo) = self.git.repo().cloned() else {
+            return;
+        };
+        let state = self.store.state();
+        let tabs = state.editor.panes.iter().flat_map(|pane| &pane.tabs);
+        let open = tabs.filter_map(|tab| {
+            Some(OpenText {
+                path: tab.path.clone()?,
+                tab: tab.id,
+                version: tab.edit_version,
+                text: tab.buffer.rope().clone(),
+                is_unsaved: tab.dirty,
+            })
+        });
+        let (workspace, open) = (state.workspace_root.clone(), open.collect());
+        self.review.refresh(repo, workspace, open);
     }
 
     fn poll_git(&mut self) -> bool {

@@ -43,7 +43,8 @@ mod util;
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
     is_picture, FrameLayout, GitState, InteractionState, LspSyncState, MinimapState, OutlineState,
-    PictureState, PreviewState, RenderCache, ScrollAxis, SmoothScroll, ThemeState, UiDisplayState,
+    PictureState, PreviewState, RenderCache, ReviewState, ScrollAxis, SmoothScroll, ThemeState,
+    UiDisplayState,
 };
 
 const STATUS_HEIGHT: u16 = 1;
@@ -127,6 +128,7 @@ pub struct Workbench {
     minimap: MinimapState,
     pictures: PictureState,
     git: GitState,
+    review: ReviewState,
     preview: PreviewState,
     recent_files: RecentFiles,
 }
@@ -143,6 +145,7 @@ impl Workbench {
         let minimap = MinimapState::new(runtime.tokio_handle(), runtime.wakeup());
         let pictures = PictureState::new(runtime.tokio_handle(), runtime.wakeup());
         let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
+        let review = ReviewState::new(runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
         let _ = kernel_services.register(ClipboardService::new());
         let _ = kernel_services.register(KeybindingService::new());
@@ -211,6 +214,7 @@ impl Workbench {
             minimap,
             pictures,
             git,
+            review,
             preview: PreviewState::default(),
             recent_files,
         };
@@ -284,6 +288,7 @@ impl Workbench {
                     content,
                 });
                 self.run_command(Command::FocusEditor);
+                self.apply_pending_revert();
             }
             AppMessage::FilesListed(files) => {
                 let files = self.recent_first(files);
@@ -335,6 +340,7 @@ impl Workbench {
                     FileOp::Delete => "delete",
                     FileOp::Edit => "edit",
                 };
+                self.review.pending_revert = None;
                 self.notify_failure(verb, &path, &error.to_string());
             }
             AppMessage::FileReloaded { request, content } => {

@@ -2471,3 +2471,94 @@ fn pictures_take_rows_below_their_line_in_markdown() {
     let (_, source) = find_on_screen(&rows, "![red](a.png)").expect("source at the cursor");
     assert_eq!(source, caption, "nothing moves when the cursor gets there");
 }
+
+/// 打开审阅，等它读好。
+fn open_review(test: &crate::test_support::TestRepo) -> (Workbench, mpsc::Receiver<AppMessage>) {
+    let (runtime, rx) = create_test_runtime();
+    let mut workbench = Workbench::new(&test.root, runtime).unwrap();
+    let long = Duration::from_secs(10);
+    drive_until(&mut workbench, &rx, long, |w| w.git.repo().is_some());
+    render_once(&mut workbench, 160, 40);
+    workbench.run_command(Command::ReviewChanges);
+    drive_until(&mut workbench, &rx, long, |w| w.review.is_loaded);
+    (workbench, rx)
+}
+
+#[test]
+fn review_reverts_one_change_and_undoes_it() {
+    use crate::test_support::TestRepo;
+    let (old, new) = ("a\nb\nc\nd\ne\nf\ng\nh\ni\n", "a\nB\nc\nd\ne\nf\ng\nH\ni\n");
+    let test = TestRepo::with_files(&[("one.txt", old), ("gone.sh", "echo\n")]);
+    test.write("one.txt", new);
+    std::fs::remove_file(test.root.join("gone.sh")).unwrap();
+    let (mut workbench, rx) = open_review(&test);
+    let long = Duration::from_secs(10);
+
+    let rows = screen(&mut workbench, 160, 40);
+    assert!(rows[0].contains("2 files"), "{rows:?}");
+    let (x, y) = find_on_screen(&rows, "Revert").unwrap();
+    assert!(rows[y as usize].contains("echo"), "the first change");
+    workbench.handle_input(&mouse(MouseEventKind::Down(MouseButton::Left), x + 1, y));
+    assert_eq!(test.read("gone.sh"), "echo\n");
+    drive_until(&mut workbench, &rx, long, |w| w.review.files().count() == 1);
+
+    // 剩下的文件没有打开过：先打开，撤回当前这处，再存盘。
+    press(&mut workbench, KeyCode::Char('n'));
+    press(&mut workbench, KeyCode::Char('r'));
+    let reverted = new.replace('H', "h");
+    drive_until(&mut workbench, &rx, long, |_| {
+        test.read("one.txt") == reverted
+    });
+    press(&mut workbench, KeyCode::Char('u'));
+    drive_until(&mut workbench, &rx, long, |w| {
+        active_text(w) == new && w.active_editor_tab().is_some_and(|tab| !tab.dirty)
+    });
+
+    press(&mut workbench, KeyCode::Enter);
+    assert!(!workbench.review.is_open);
+    assert_eq!(workbench.store.state().ui.focus, FocusTarget::Editor);
+}
+
+#[test]
+fn review_leaves_a_file_that_changed_meanwhile_alone() {
+    use crate::test_support::TestRepo;
+    let test = TestRepo::with_files(&[("one.txt", "a\nb\n")]);
+    test.write("one.txt", "a\nB\n");
+    let (mut workbench, rx) = open_review(&test);
+    test.write("one.txt", "new\na\nB\n");
+    press(&mut workbench, KeyCode::Char('r'));
+    let long = Duration::from_secs(10);
+    drive_until(&mut workbench, &rx, long, |w| {
+        has_notice(w, "This file has just changed")
+    });
+    assert_eq!(test.read("one.txt"), "new\na\nB\n");
+}
+
+#[test]
+fn review_shows_unsaved_edits_and_keeps_its_place() {
+    use crate::test_support::TestRepo;
+    let test = TestRepo::with_files(&[("one.txt", "a\n"), ("two.txt", "a\n")]);
+    let (runtime, rx) = create_test_runtime();
+    let mut workbench = Workbench::new(&test.root, runtime).unwrap();
+    let long = Duration::from_secs(10);
+    drive_until(&mut workbench, &rx, long, |w| w.git.repo().is_some());
+    workbench.open_file(test.root.join("two.txt"));
+    drive_until(&mut workbench, &rx, long, |w| {
+        w.active_editor_tab().is_some()
+    });
+    workbench.run_command(Command::InsertChar('x'));
+
+    workbench.run_command(Command::ReviewChanges);
+    drive_until(&mut workbench, &rx, long, |w| w.review.is_loaded);
+    let rows = screen(&mut workbench, 160, 20);
+    assert!(
+        rows[1].contains("two.txt") && rows[1].contains("unsaved"),
+        "{rows:?}"
+    );
+
+    // 前面又多出一个改过的文件，正在看的还是原来那处。
+    test.write("one.txt", "b\n");
+    workbench.review.refresh_soon();
+    drive_until(&mut workbench, &rx, long, |w| w.review.files().count() == 2);
+    assert_eq!(workbench.review.current, Some((1, 0)));
+}

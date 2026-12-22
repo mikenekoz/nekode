@@ -33,6 +33,10 @@ pub(in crate::app::workbench) struct FrameLayout {
     pub(in crate::app::workbench) overlay_list_area: Option<Rect>,
     /// 图片查看器的外框。
     pub(in crate::app::workbench) picture_viewer: Option<Rect>,
+    /// 审阅改动时的正文和右边的文件列表，以及列表从第几个文件开始显示。
+    pub(in crate::app::workbench) review_body: Option<Rect>,
+    pub(in crate::app::workbench) review_list: Option<Rect>,
+    pub(in crate::app::workbench) review_list_top: usize,
     /// 浮层预览里的图片，以及画在哪。
     pub(in crate::app::workbench) preview_picture: Option<(PathBuf, Rect)>,
     /// 启动页各行的位置；不在启动页时为空。
