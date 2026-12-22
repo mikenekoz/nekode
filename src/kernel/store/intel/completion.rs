@@ -9,6 +9,7 @@ use crate::kernel::state::CompletionPopupState;
 use crate::kernel::{EditorAction, Effect};
 use std::cmp::Reverse;
 use std::ops::Range;
+use unicode_xid::UnicodeXID;
 
 use super::completion_rank::CompletionRanker;
 
@@ -118,7 +119,7 @@ pub(in crate::kernel::store) fn completion_replace_range(
 ) -> Range<usize> {
     let rope = tab.buffer.rope();
     let cursor = tab.buffer.cursor_char_offset();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| ch == '_' || ch.is_xid_continue();
     let word_len = rope
         .chars_at(cursor)
         .reversed()

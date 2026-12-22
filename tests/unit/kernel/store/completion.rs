@@ -126,6 +126,13 @@ fn replace_range_follows_the_server_but_keeps_symbols_before_the_word() {
     // 范围没盖住光标前的全部输入。
     assert_eq!(replaced(&print, print.edit_version, cols(0, 3)), 0..5);
 
+    // 名字不一定是英文。
+    let name = tab("test.py", "变", 1);
+    assert_eq!(replaced(&name, name.edit_version, cols(0, 1)), 0..1);
+    assert_eq!(replaced(&name, name.edit_version + 1, cols(0, 1)), 0..1);
+    let mixed = tab("test.py", "foo变", 4);
+    assert_eq!(replaced(&mixed, mixed.edit_version, cols(0, 4)), 0..4);
+
     let reference = tab("test.rs", "&s", 2);
     let version = reference.edit_version;
     assert_eq!(replaced(&reference, version, cols(0, 2)), 1..2);
