@@ -8,7 +8,7 @@ use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::{
     AppMessage, AsyncRuntime, ClipboardService, DiskCache, FileOp, FileWatcherService,
-    KeybindingService, LspLaunchSettings, LspService, RecentFiles, Task,
+    KeybindingService, LspLaunchSettings, LspService, RecentFiles, SeenVersion, Task,
 };
 use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
@@ -340,9 +340,10 @@ impl Workbench {
                 path,
                 success,
                 revision,
+                left,
             } => {
                 if let Some(watcher) = self.file_watcher.as_mut() {
-                    watcher.finish_write(&path);
+                    watcher.finish_write(&path, left);
                 }
                 if success {
                     if let Some(service) = self.kernel_services.get_mut::<LspService>() {
@@ -362,7 +363,7 @@ impl Workbench {
             }
             AppMessage::SaveRefused { path } => {
                 if let Some(watcher) = self.file_watcher.as_mut() {
-                    watcher.finish_write(&path);
+                    watcher.finish_write(&path, SeenVersion::now(&path));
                 }
                 self.dispatch_editor(EditorAction::FileExternallyModified { path: path.clone() });
                 self.dispatch_kernel(KernelAction::SaveRefused(path));

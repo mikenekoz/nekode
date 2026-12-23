@@ -3,14 +3,14 @@ use super::message::{AppMessage, FileOp};
 use super::task::Task;
 use crate::core::wakeup::{WakeupSender, WakingSender};
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
-use crate::kernel::services::adapters::file_watcher::SeenVersion;
 use crate::kernel::services::adapters::search::{list_files, search_workspace};
-use crate::kernel::services::adapters::{SavedSession, SavedTab};
+use crate::kernel::services::adapters::{Expected, SavedSession, SavedTab, SeenVersion};
 use crate::kernel::services::ports::{
     DirEntryInfo, GlobalSearchMessage, LspPositionEncoding, LspResourceOp, LspWorkspaceFileEdit,
 };
 use crate::models::{should_ignore, Matcher, Revision};
 use ropey::Rope;
+use rustc_hash::FxHashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -32,13 +32,20 @@ struct FileWrite {
     path: PathBuf,
     revision: Revision,
     rope: Rope,
-    /// 磁盘上应该还是这个样子，不是就不写。
-    seen: Option<SeenVersion>,
+    expected: Expected,
 }
 
 fn write_files(writes: Receiver<FileWrite>, outbox: &Outbox) {
+    // 每个文件上次存完时的样子；没让写的，还是当时以为的样子，后面排着的也就不会写。
+    let mut last: FxHashMap<PathBuf, SeenVersion> = FxHashMap::default();
     for write in writes {
-        if write.seen.is_some_and(|seen| seen.is_outdated(&write.path)) {
+        let expected = match write.expected {
+            Expected::Anything => None,
+            Expected::Seen(seen) => Some(seen),
+            Expected::LastWrite => last.get(&write.path).cloned(),
+        };
+        if let Some(expected) = expected.filter(|seen| seen.is_outdated(&write.path)) {
+            last.insert(write.path.clone(), expected);
             outbox.send(AppMessage::SaveRefused { path: write.path });
             continue;
         }
@@ -47,10 +54,13 @@ fn write_files(writes: Receiver<FileWrite>, outbox: &Outbox) {
         if let Err(error) = result {
             send_failure(outbox, FileOp::Save, write.path.clone(), error);
         }
+        let left = SeenVersion::now(&write.path);
+        last.insert(write.path.clone(), left.clone());
         outbox.send(AppMessage::FileSaved {
             path: write.path,
             success,
             revision: write.revision,
+            left,
         });
     }
 }
@@ -205,20 +215,13 @@ impl AsyncRuntime {
         });
     }
 
-    /// `seen` 是上次知道的磁盘上的样子，变了就不写；没有就直接盖掉。
-    pub fn write_file(
-        &self,
-
-        path: PathBuf,
-        revision: Revision,
-        rope: Rope,
-        seen: Option<SeenVersion>,
-    ) {
+    /// 磁盘上不是 `expected` 的样子就不写，回一个 [`AppMessage::SaveRefused`]。
+    pub fn write_file(&self, path: PathBuf, revision: Revision, rope: Rope, expected: Expected) {
         let write = FileWrite {
             path,
             revision,
             rope,
-            seen,
+            expected,
         };
         // 接收端活到自己被丢弃为止，不会失败。
         let _ = self.writes.send(write);

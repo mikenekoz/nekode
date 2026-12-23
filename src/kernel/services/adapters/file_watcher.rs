@@ -67,15 +67,30 @@ struct FileFingerprint {
     modified: Option<SystemTime>,
 }
 
-/// 编辑器上次知道的磁盘上的样子；没有就是当时还没有这个文件。
-#[derive(Debug, Clone)]
+/// 某个时候磁盘上的样子；没有就是当时还没有这个文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenVersion(Option<FileFingerprint>);
 
 impl SeenVersion {
+    pub fn now(path: &Path) -> Self {
+        Self(file_fingerprint(path))
+    }
+
     /// 现在写 `path` 会不会盖掉别的程序写的内容。文件没了不算，写回去就是。
     pub fn is_outdated(&self, path: &Path) -> bool {
         file_fingerprint(path).is_some_and(|now| self.0.as_ref() != Some(&now))
     }
+}
+
+/// 存盘前磁盘上应该是什么样子，不是就不写。
+#[derive(Debug, Clone)]
+pub enum Expected {
+    /// 什么样子都行，直接盖掉。
+    Anything,
+    /// 编辑器上次知道的样子。
+    Seen(SeenVersion),
+    /// 前一次存盘还没写完，应该是它留下的样子。
+    LastWrite,
 }
 
 #[derive(Default)]
@@ -198,10 +213,16 @@ impl FileWatcherService {
         self.missed_some = true;
     }
 
-    /// 上次知道的 `path` 是什么样子。不知道，或者自己正在写它时没有。
-    pub fn seen_version(&self, path: &Path) -> Option<SeenVersion> {
-        let is_known = self.open_files.contains(path) && !self.own_writes.contains_key(path);
-        is_known.then(|| SeenVersion(self.open_file_fingerprints.get(path).cloned()))
+    /// 现在要存 `path`，磁盘上应该是什么样子。要在 `begin_write` 之前问。
+    pub fn expected(&self, path: &Path) -> Expected {
+        if !self.open_files.contains(path) {
+            Expected::Anything
+        } else if self.own_writes.contains_key(path) {
+            Expected::LastWrite
+        } else {
+            let seen = self.open_file_fingerprints.get(path).cloned();
+            Expected::Seen(SeenVersion(seen))
+        }
     }
 
     /// 编辑器自己要写这个文件了，写完之前它的变化不算外部修改。
@@ -209,16 +230,20 @@ impl FileWatcherService {
         *self.own_writes.entry(path.to_path_buf()).or_default() += 1;
     }
 
-    /// 写完了，不管成没成功。
-    pub fn finish_write(&mut self, path: &Path) {
+    /// 写完了，不管成没成功。`left` 是写完时磁盘上的样子，和现在不一样就是别的程序又写了。
+    pub fn finish_write(&mut self, path: &Path, left: SeenVersion) {
         if let Some(left) = self.own_writes.get_mut(path) {
             *left -= 1;
             if *left == 0 {
                 self.own_writes.remove(path);
             }
         }
+        self.missed_some |= left != SeenVersion::now(path);
         for tab_path in self.match_open_paths(path) {
-            self.refresh_open_file_fingerprint(&tab_path);
+            match left.0.clone() {
+                Some(left) => self.open_file_fingerprints.insert(tab_path, left),
+                None => self.open_file_fingerprints.remove(&tab_path),
+            };
         }
     }
 
@@ -772,10 +797,32 @@ mod tests {
         service.begin_write(&path);
         service.begin_write(&path);
         assert!(!write(&mut service, "first save"));
-        service.finish_write(&path);
+        service.finish_write(&path, SeenVersion::now(&path));
         assert!(!write(&mut service, "the second save"));
-        service.finish_write(&path);
+        service.finish_write(&path, SeenVersion::now(&path));
         assert!(write(&mut service, "saved by another program"));
+    }
+
+    #[test]
+    fn a_change_right_after_our_own_write_is_noticed() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "one").expect("write file");
+        let (mut service, _tx) = create_service_with_raw_channel(dir.path());
+        service.sync_open_files([path.as_path()]);
+        service.drain_events();
+
+        let modified = FileWatchEvent::EditorModified(path.clone());
+        service.begin_write(&path);
+        std::fs::write(&path, "ours").expect("save");
+        let left = SeenVersion::now(&path);
+        service.finish_write(&path, left.clone());
+        assert!(!service.drain_events().contains(&modified));
+
+        service.begin_write(&path);
+        std::fs::write(&path, "from another program").expect("rewrite file");
+        service.finish_write(&path, left);
+        assert!(service.drain_events().contains(&modified));
     }
 
     #[test]
@@ -902,9 +949,9 @@ mod tests {
         std::fs::write(&path, "one").expect("write file");
         let (mut service, _tx) = create_service_with_raw_channel(dir.path());
         service.sync_open_files([path.as_path(), new.as_path()]);
-        let is_outdated = |service: &FileWatcherService, path: &Path| {
-            let seen = service.seen_version(path);
-            seen.is_some_and(|seen| seen.is_outdated(path))
+        let is_outdated = |service: &FileWatcherService, path: &Path| match service.expected(path) {
+            Expected::Seen(seen) => seen.is_outdated(path),
+            expected => panic!("{expected:?}"),
         };
         assert!(!is_outdated(&service, &path) && !is_outdated(&service, &new));
 
@@ -914,9 +961,11 @@ mod tests {
         // 删掉了就没有东西可以盖掉。
         std::fs::remove_file(&path).expect("remove file");
         assert!(!is_outdated(&service, &path));
-        // 自己正在写的，不用问。
+        // 前一次还没写完，以它留下的为准。
         service.begin_write(&new);
-        assert!(!is_outdated(&service, &new));
+        assert!(matches!(service.expected(&new), Expected::LastWrite));
+        let closed = service.expected(&dir.path().join("closed.rs"));
+        assert!(matches!(closed, Expected::Anything));
     }
 
     #[test]

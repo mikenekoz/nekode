@@ -1,5 +1,5 @@
 use crate::kernel::editor::{ParsedSyntax, ReloadRequest, TabId};
-use crate::kernel::services::adapters::SavedTab;
+use crate::kernel::services::adapters::{SavedTab, SeenVersion};
 use crate::kernel::services::ports::DirEntryInfo;
 use crate::models::Revision;
 use std::io;
@@ -51,6 +51,8 @@ pub enum AppMessage {
         success: bool,
         /// 写进磁盘的是哪个状态。
         revision: Revision,
+        /// 写完时磁盘上的样子。
+        left: SeenVersion,
     },
     /// 别的程序改过，没有写进去，要先问。
     SaveRefused {

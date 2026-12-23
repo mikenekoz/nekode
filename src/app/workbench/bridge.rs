@@ -1,7 +1,9 @@
 use super::Workbench;
 use crate::core::event::KeyCode;
 use crate::core::{perf, Command};
-use crate::kernel::services::adapters::{free_copy_name, is_same_entry, ClipboardService};
+use crate::kernel::services::adapters::{
+    free_copy_name, is_same_entry, ClipboardService, Expected,
+};
 use crate::kernel::state::{ConfirmDialog, DialogChoice, PendingAction};
 use crate::kernel::{Action as KernelAction, EditorAction, Effect as KernelEffect};
 use std::path::{Path, PathBuf};
@@ -172,12 +174,14 @@ impl Workbench {
                 revision,
                 overwrite,
             } => {
-                let mut seen = None;
+                let mut expected = Expected::Anything;
                 if let Some(watcher) = self.file_watcher.as_mut() {
-                    seen = watcher.seen_version(&path).filter(|_| !overwrite);
+                    if !overwrite {
+                        expected = watcher.expected(&path);
+                    }
                     watcher.begin_write(&path);
                 }
-                self.runtime.write_file(path, revision, rope, seen);
+                self.runtime.write_file(path, revision, rope, expected);
             }
             KernelEffect::ApplyFileEdits {
                 position_encoding,
