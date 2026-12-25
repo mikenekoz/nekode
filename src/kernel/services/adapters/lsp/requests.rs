@@ -31,14 +31,16 @@ const IMPLEMENTATION_LINES: usize = 10;
 pub(super) enum LspRequestKind {
     Hover {
         session: i32,
-        /// 内容按哪个服务器的习惯整理；没有就照原样显示。
-        tidied_for: Option<LspServerKind>,
+        /// 有它就按这个服务器的习惯整理内容，没有就照原样显示。
+        origin: Option<Arc<HoverOrigin>>,
     },
     HoverImplementation {
         session: i32,
         max_lines: usize,
         /// 有它就写成相对当前文件的位置。
         origin: Option<Arc<HoverOrigin>>,
+        /// 定义在哪里，不能把它当成自己的实现。
+        defined: Option<(PathBuf, u32)>,
     },
     HoverDefinition {
         session: i32,
@@ -55,6 +57,8 @@ pub(super) enum LspRequestKind {
     },
     HoverUsages {
         origin: Arc<HoverOrigin>,
+        /// 定义在哪里，它自己不算用到。
+        defined: Option<(PathBuf, u32)>,
         /// 到这时还没有结果就算了。
         until: Instant,
     },
@@ -209,12 +213,23 @@ impl LspClient {
         self.cancel_hover();
         // 三个答复拼成一个弹窗，用第一个请求的编号认领。
         let session = self.next_id;
+        let explains = preview_lines.is_some() && self.server.explains_symbols();
+        let origin = explains.then(|| {
+            Arc::new(HoverOrigin {
+                session,
+                server: self.server,
+                project: self.project.clone(),
+                home: path.to_path_buf(),
+                path: path.to_path_buf(),
+                position,
+                unsaved,
+                files: Default::default(),
+            })
+        });
         self.request::<request::HoverRequest>(
             LspRequestKind::Hover {
                 session,
-                tidied_for: preview_lines
-                    .map(|_| self.server)
-                    .filter(|server| server.explains_symbols()),
+                origin: origin.clone(),
             },
             lsp_types::HoverParams {
                 text_document_position_params: at.clone(),
@@ -224,16 +239,7 @@ impl LspClient {
         let Some(max_lines) = preview_lines else {
             return;
         };
-        if self.server.explains_symbols() {
-            let origin = Arc::new(HoverOrigin {
-                session,
-                project: self.project.clone(),
-                home: path.to_path_buf(),
-                path: path.to_path_buf(),
-                position,
-                unsaved,
-                files: Default::default(),
-            });
+        if let Some(origin) = origin {
             self.hover = Some(Arc::clone(&origin));
             let kind = LspRequestKind::HoverSymbol { origin };
             self.request::<request::GotoDefinition>(kind, definition_params(at));
@@ -243,6 +249,7 @@ impl LspClient {
                     session,
                     max_lines,
                     origin: None,
+                    defined: None,
                 },
                 definition_params(at.clone()),
             );
@@ -269,6 +276,7 @@ impl LspClient {
         let session = self.next_id;
         let origin = Arc::new(HoverOrigin {
             session,
+            server: self.server,
             project: from.project.clone(),
             home: from.home.clone(),
             path: path.to_path_buf(),
@@ -292,7 +300,7 @@ impl LspClient {
         }
         let kind = LspRequestKind::Hover {
             session,
-            tidied_for: Some(self.server),
+            origin: Some(Arc::clone(&origin)),
         };
         let params = lsp_types::HoverParams {
             text_document_position_params: at.clone(),
@@ -306,7 +314,11 @@ impl LspClient {
         if is_closed {
             // 趁文件开着一起问了；它要先解析这个文件，多等一会儿。
             let until = Instant::now() + 2 * MAX_USAGES_WAIT;
-            let kind = LspRequestKind::HoverUsages { origin, until };
+            let kind = LspRequestKind::HoverUsages {
+                origin,
+                defined: None,
+                until,
+            };
             self.request::<request::References>(kind, reference_params(at, false));
             self.notify::<DidCloseTextDocument>(lsp_types::DidCloseTextDocumentParams {
                 text_document: document,
@@ -354,18 +366,24 @@ impl LspClient {
                 self.request::<request::GotoDefinition>(kind, definition_params(at));
             }
         }
-        if questions.implementation {
+        if questions.implementation && self.name() != "pyright" {
             let kind = LspRequestKind::HoverImplementation {
                 session,
                 max_lines: IMPLEMENTATION_LINES,
                 origin: Some(Arc::clone(&origin)),
+                defined: Some((questions.path.clone(), questions.line)),
             };
             self.request::<request::GotoImplementation>(kind, definition_params(at.clone()));
         }
-        if questions.usages {
-            let until = Instant::now() + MAX_USAGES_WAIT;
-            let kind = LspRequestKind::HoverUsages { origin, until };
-            self.request::<request::References>(kind, reference_params(at, false));
+        if questions.usages && self.finds_usages_quickly() {
+            // ty 把每次赋值都当成声明，不算在引用里；那就连声明一起要，再去掉定义本身。
+            let with_declarations = self.server == LspServerKind::Python;
+            let kind = LspRequestKind::HoverUsages {
+                origin,
+                defined: with_declarations.then_some((questions.path, questions.line)),
+                until: Instant::now() + MAX_USAGES_WAIT,
+            };
+            self.request::<request::References>(kind, reference_params(at, with_declarations));
         }
     }
 

@@ -3,14 +3,15 @@
 use ropey::{Rope, RopeSlice};
 use serde_json::Value;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LspServerKind {
     RustAnalyzer,
     Gopls,
-    Pyright,
+    /// ty，没装时是 pyright，见 `launch_plan`。
+    Python,
     TypeScriptLanguageServer,
     Clangd,
     Jdtls,
@@ -19,27 +20,39 @@ pub enum LspServerKind {
 impl LspServerKind {
     /// 悬停时把定义整理成说明，见 [`crate::kernel::symbol_card`]。别的服务器还只是照抄定义。
     pub fn explains_symbols(self) -> bool {
-        matches!(self, Self::RustAnalyzer | Self::Gopls | Self::Clangd)
+        matches!(
+            self,
+            Self::RustAnalyzer | Self::Gopls | Self::Clangd | Self::Python
+        )
     }
 
     pub const ALL: [Self; 6] = [
         Self::RustAnalyzer,
         Self::Gopls,
-        Self::Pyright,
+        Self::Python,
         Self::TypeScriptLanguageServer,
         Self::Clangd,
         Self::Jdtls,
     ];
 
-    /// 界面上显示的短名。
+    /// 界面上显示的短名。Python 的要看实际启动的是哪个，见 [`Self::name_of_command`]。
     pub fn name(self) -> &'static str {
         match self {
             Self::RustAnalyzer => "rust-analyzer",
             Self::Gopls => "gopls",
-            Self::Pyright => "pyright",
+            Self::Python => "ty",
             Self::TypeScriptLanguageServer => "tsls",
             Self::Clangd => "clangd",
             Self::Jdtls => "jdtls",
+        }
+    }
+
+    /// 用 `command` 启动的服务器叫什么。
+    pub fn name_of_command(self, command: &str) -> &'static str {
+        let program = Path::new(command).file_stem().unwrap_or_default();
+        match self {
+            Self::Python if program.to_string_lossy().contains("pyright") => "pyright",
+            _ => self.name(),
         }
     }
 
@@ -51,7 +64,7 @@ impl LspServerKind {
             // Go
             "gopls" | "go" => Some(Self::Gopls),
             // Python
-            "pyright" | "pyright-langserver" | "python" => Some(Self::Pyright),
+            "ty" | "pyright" | "pyright-langserver" | "python" => Some(Self::Python),
             // JS/TS
             "typescript-language-server"
             | "typescript_language_server"

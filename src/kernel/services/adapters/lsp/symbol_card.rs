@@ -3,11 +3,10 @@
 use super::convert::DefinitionTarget;
 use super::lock;
 use crate::kernel::editor::{
-    outline_ancestors_at, CodeLine, OutlineItem, OutlineKind, SourceFile, Symbol, SymbolKind,
-    TypeDetail,
+    outline_ancestors_at, OutlineItem, OutlineKind, SourceFile, Symbol, SymbolKind, TypeDetail,
 };
 use crate::kernel::services::ports::lsp::{char_at_position, position_at_char};
-use crate::kernel::services::ports::{LspPosition, LspPositionEncoding};
+use crate::kernel::services::ports::{LspPosition, LspPositionEncoding, LspServerKind};
 use crate::kernel::symbol_card::{SymbolCard, SymbolQuestions, TypeNote, UsageRow, Usages};
 use crate::kernel::LocationItem;
 use ropey::Rope;
@@ -39,6 +38,7 @@ impl FromIterator<(PathBuf, Rope)> for UnsavedFiles {
 /// 一次悬停是从哪里问起的。
 pub(super) struct HoverOrigin {
     pub session: i32,
+    pub server: LspServerKind,
     /// 自己的代码都在这个文件夹里。
     pub project: PathBuf,
     /// 用户正在看的文件，位置都相对它写。
@@ -65,6 +65,14 @@ impl fmt::Debug for HoverOrigin {
 }
 
 impl HoverOrigin {
+    /// 停在哪个词上。
+    pub(super) fn word(&self, encoding: LspPositionEncoding) -> String {
+        let file = self.source(&self.path);
+        file.map_or(String::new(), |file| {
+            file.word_around(char_at_position(file.rope(), self.position, encoding))
+        })
+    }
+
     /// 符号的说明，以及接着要问的。
     pub(super) fn card(
         &self,
@@ -78,6 +86,7 @@ impl HoverOrigin {
         };
         let mut questions = SymbolQuestions {
             path: target.path.clone(),
+            line: target.anchor.line,
             ..Default::default()
         };
         if !self.is_own(&target.path) {
@@ -86,7 +95,9 @@ impl HoverOrigin {
         let Some((file, symbol)) = self.symbol(target, encoding) else {
             return (card, questions);
         };
-        questions.value_type = symbol.kind == SymbolKind::Local;
+        questions.value_type =
+            symbol.kind == SymbolKind::Local || (symbol.is_untyped && symbol.type_names.is_empty());
+        card.is_untyped = symbol.is_untyped;
         questions.implementation = symbol.kind == SymbolKind::Abstract;
         card.name = symbol.name;
         card.is_function = matches!(symbol.kind, SymbolKind::Function | SymbolKind::Abstract);
@@ -158,7 +169,7 @@ impl HoverOrigin {
             true => functions.into_iter().flatten().collect(),
             false => {
                 let rows = functions.into_iter().filter_map(|rows| {
-                    let count = rows.len();
+                    let count = rows.iter().map(|row| row.count).sum();
                     let first = rows.into_iter().next()?;
                     Some(UsageRow { count, ..first })
                 });
@@ -189,7 +200,7 @@ impl HoverOrigin {
             let owner = around.last().copied();
             let code = file.line(line as usize);
             let known = listed.get(&owner).copied();
-            let is_left_out = functions.len() == MAX_USAGE_ROWS || is_mention(&code);
+            let is_left_out = functions.len() == MAX_USAGE_ROWS || file.is_mention(line as usize);
             if known.is_none() && is_left_out {
                 usages.more += 1;
                 continue;
@@ -211,7 +222,11 @@ impl HoverOrigin {
                 code,
             };
             match known {
-                Some(function) => functions[function].push(row),
+                // 一行里用到好几次的，只写一行。
+                Some(function) => match functions[function].last_mut() {
+                    Some(last) if last.place == row.place => last.count += 1,
+                    _ => functions[function].push(row),
+                },
                 None => {
                     listed.insert(owner, functions.len());
                     functions.push(vec![row]);
@@ -275,24 +290,11 @@ impl HoverOrigin {
             || stem.ends_with("_tests")
             || stem.starts_with("test_")
             || stem.starts_with("test-")
+            || stem == "conftest"
     }
 }
 
 /// Rust 的 `mod tests`。
 fn is_test_group(item: &OutlineItem) -> bool {
     item.kind == OutlineKind::Group && matches!(item.name.as_str(), "tests" | "test")
-}
-
-/// 引入一个名字、给它写 `impl`，都不算用到。
-fn is_mention(line: &CodeLine) -> bool {
-    let starts = [
-        "use ",
-        "pub use ",
-        "pub(crate) use ",
-        "impl ",
-        "impl<",
-        "import ",
-        "#include",
-    ];
-    starts.iter().any(|start| line.text.starts_with(start))
 }

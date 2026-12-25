@@ -225,17 +225,30 @@ impl Layout {
             let code = card.signature.iter();
             // 说的就是它自己，不用再点进去。
             let code = code.map(|line| self.code(line, &card.path, Some(&card.name)));
-            return code.chain(docs).collect();
+            // 源码里没写类型，先写上服务器推断的。
+            let inferred = hover.code.as_deref().filter(|_| card.is_untyped);
+            let inferred = self.markdown(inferred.unwrap_or_default());
+            let mut lines: Vec<_> = inferred.into_iter().chain(code).collect();
+            if card.is_untyped {
+                lines = self.with_links(lines, hover);
+            }
+            lines.extend(docs);
+            return lines;
         }
-        let mut lines = self.markdown(hover.description.as_deref().unwrap_or_default());
-        // 服务器写的说明不知道类型在哪里，和下面列出来的对上名字。
+        let lines = self.markdown(hover.description.as_deref().unwrap_or_default());
+        let mut lines = self.with_links(lines, hover);
+        if hover.docs.is_none() {
+            lines.extend(docs);
+        }
+        lines
+    }
+
+    /// 服务器写的说明不知道类型在哪里，和下面列出来的对上名字。
+    fn with_links(&self, mut lines: Vec<HoverLine>, hover: &HoverPopupState) -> Vec<HoverLine> {
         for note in hover.types.values().flatten() {
             for line in &mut lines {
                 line.link_word(note);
             }
-        }
-        if hover.docs.is_none() {
-            lines.extend(docs);
         }
         lines
     }
@@ -290,7 +303,12 @@ impl Layout {
         if note.members.len() <= MAX_MEMBER_LINES {
             return note.members.iter().map(code).collect();
         }
-        let shown = &note.members[..MAX_MEMBER_LINES - 2];
+        // 最后的右括号也写上；Python 没有。
+        let end = note
+            .members
+            .last()
+            .filter(|line| line.text.starts_with('}'));
+        let shown = &note.members[..MAX_MEMBER_LINES - 1 - usize::from(end.is_some())];
         let mut lines: Vec<_> = shown.iter().map(code).collect();
         let mut more = HoverLine::default();
         more.doc.decorate(INDENT, 0);
@@ -298,7 +316,7 @@ impl Layout {
         let link = link_to(note).map(|link| (INDENT.len()..more.doc.text.len(), link));
         more.links.extend(link);
         lines.push(more);
-        lines.extend(note.members.last().map(code));
+        lines.extend(end.map(code));
         lines
     }
 

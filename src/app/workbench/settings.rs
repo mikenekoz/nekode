@@ -173,8 +173,13 @@ fn lsp_launch_settings(settings: LspSettings) -> LspLaunchSettings {
         args.map(str::to_string).collect::<Vec<_>>()
     };
     let servers = settings.servers.into_iter().filter_map(|(name, server)| {
+        // 写了 pyright 的设置，就是要用 pyright，哪怕装了 ty。
+        let chosen = || {
+            name.contains("pyright")
+                .then(|| "pyright-langserver".to_string())
+        };
         let settings = LspServerSettings {
-            command: command(server.command),
+            command: command(server.command).or_else(chosen),
             args: server.args.map(args),
             initialization_options: server.initialization_options,
         };

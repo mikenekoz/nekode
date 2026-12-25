@@ -307,7 +307,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
 #[test]
 fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     let dir = tempdir().unwrap();
-    let a_path = dir.path().join("a.py");
+    let a_path = dir.path().join("a.ts");
     let def_path = dir.path().join("definition_target.rs");
     let impl_path = dir.path().join("implementation_target.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
@@ -332,7 +332,7 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     )
     .unwrap();
 
-    std::fs::write(&a_path, "target()\n").unwrap();
+    std::fs::write(&a_path, "target();\n").unwrap();
     std::fs::write(
         &def_path,
         "pub fn target() {\n    let value = 1;\n    println!(\"{}\", value);\n}\n",
@@ -412,7 +412,7 @@ fn each_language_gets_its_own_server_and_id() {
 
     let sent = |language| traced(&trace_path, &format!("didOpen languageId {language}"));
     let servers = [
-        LspServerKind::Pyright,
+        LspServerKind::Python,
         LspServerKind::Gopls,
         LspServerKind::TypeScriptLanguageServer,
     ];
@@ -565,7 +565,7 @@ fn test_completion_coalesces_inflight_requests_for_python() {
 
 #[test]
 #[ignore]
-fn test_real_pyright_hover_and_completion_smoke() {
+fn test_real_python_hover_and_completion_smoke() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             "nekode::kernel::services::adapters::lsp=debug",
@@ -573,8 +573,11 @@ fn test_real_pyright_hover_and_completion_smoke() {
         .with_test_writer()
         .try_init();
 
-    if !has_command_in_path("pyright-langserver") {
-        eprintln!("skip: pyright-langserver not found on PATH");
+    if !["ty", "pyright-langserver"]
+        .into_iter()
+        .any(has_command_in_path)
+    {
+        eprintln!("skip: neither ty nor pyright-langserver found on PATH");
         return;
     }
 
@@ -603,15 +606,15 @@ fn test_real_pyright_hover_and_completion_smoke() {
     press(&mut workbench, KeyCode::Right);
 
     // Wait until server capabilities are published.
-    eprintln!("[e2e] waiting for pyright capabilities...");
+    eprintln!("[e2e] waiting for python server capabilities...");
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
         w.state()
             .lsp
             .server_capabilities
             .keys()
-            .any(|k| k.server == LspServerKind::Pyright)
+            .any(|k| k.server == LspServerKind::Python)
     });
-    eprintln!("[e2e] pyright capabilities ready");
+    eprintln!("[e2e] python server capabilities ready");
 
     // Hover should produce non-empty markdown (pyright typically returns a fenced code block).
     press(&mut workbench, KeyCode::F(2));
@@ -861,7 +864,7 @@ fn test_optional_lsp_requests_are_gated_by_capabilities() {
             .lsp
             .server_capabilities
             .iter()
-            .any(|(k, c)| k.server == LspServerKind::Pyright && !c.inlay_hints && !c.folding_range)
+            .any(|(k, c)| k.server == LspServerKind::Python && !c.inlay_hints && !c.folding_range)
     });
     assert!(!traced(&trace_path, "request textDocument/inlayHint"));
     assert!(!traced(&trace_path, "request textDocument/foldingRange"));

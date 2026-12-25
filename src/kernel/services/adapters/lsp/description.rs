@@ -1,17 +1,55 @@
 //! 服务器的悬停说明：分成代码和文字，去掉占地方又帮不上忙的内容。
 
+use crate::kernel::editor::find_word;
 use crate::kernel::services::ports::{LspHoverBlock, LspServerKind};
 
 /// gopls 在类型的注释后面列出它的所有方法，从这里开始。
 const GO_METHODS: &str = "```go\nfunc (";
 
 /// 写法在前，文字在后，最后是 gopls 列出的方法。
-pub(super) fn tidy(server: LspServerKind, blocks: Vec<LspHoverBlock>) -> Vec<LspHoverBlock> {
+/// `word` 是停在哪个词上。
+pub(super) fn tidy(
+    server: LspServerKind,
+    word: &str,
+    blocks: Vec<LspHoverBlock>,
+) -> Vec<LspHoverBlock> {
     let blocks = blocks.into_iter().flat_map(|block| match block {
         LspHoverBlock::Markdown(text) => split(server, &text),
         other => vec![other],
     });
-    blocks.collect()
+    let mut blocks: Vec<_> = blocks.collect();
+    if let (LspServerKind::Python, Some(LspHoverBlock::Code { code, .. })) =
+        (server, blocks.first_mut())
+    {
+        *code = named(word, code.trim());
+    }
+    // ty 把说明里的尖括号写成了网页的样子。
+    if server == LspServerKind::Python {
+        for block in &mut blocks {
+            if let LspHoverBlock::Markdown(text) = block {
+                *text = text.replace("&lt;", "<").replace("&gt;", ">");
+            }
+        }
+    }
+    blocks
+}
+
+/// ty 只说类型，不说名字；pyright 在前面用括号写着是变量还是函数。写成声明的样子。
+fn named(word: &str, code: &str) -> String {
+    let labelled = code
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "));
+    let code = match labelled {
+        Some((label, rest)) if label.chars().all(|ch| ch.is_lowercase() || ch == ' ') => rest,
+        _ => code,
+    };
+    if code == word {
+        format!("class {word}")
+    } else if word.is_empty() || find_word(code, word).is_some() {
+        code.to_string()
+    } else {
+        format!("{word}: {code}")
+    }
 }
 
 fn split(server: LspServerKind, markdown: &str) -> Vec<LspHoverBlock> {

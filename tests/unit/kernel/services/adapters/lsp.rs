@@ -218,7 +218,7 @@ fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
         character: 5,
     };
 
-    client.server = LspServerKind::Pyright;
+    client.server = LspServerKind::TypeScriptLanguageServer;
     client.request_hover(path, at, Some(400), UnsavedFiles::default());
     assert_eq!(
         sent(&rx),
@@ -336,7 +336,11 @@ fn slow_usages_are_given_up() {
     assert_eq!(sent(&rx), [""; 0]);
     let origin = client.hover.clone().unwrap();
     let until = Instant::now() - Duration::from_millis(100);
-    let kind = LspRequestKind::HoverUsages { origin, until };
+    let kind = LspRequestKind::HoverUsages {
+        origin,
+        defined: None,
+        until,
+    };
     lock(&client.in_flight).insert(99, kind);
     client.give_up_slow_usages();
     assert_eq!(sent(&rx), ["cancel 99"]);
@@ -399,6 +403,7 @@ impl Project {
         let path = root.join("values.rs");
         let origin = Arc::new(HoverOrigin {
             session: 42,
+            server: LspServerKind::RustAnalyzer,
             unsaved: [(path.clone(), ropey::Rope::from_str(VALUES))]
                 .into_iter()
                 .collect(),
@@ -481,8 +486,13 @@ fn an_implementation_is_placed_relative_to_the_current_file() {
         session: 42,
         max_lines: 2,
         origin: Some(Arc::clone(&project.origin)),
+        defined: Some((project.dir.path().join("digest.rs"), 5)),
     };
-    let answer = json!([project.place("sub/other.rs", 5, "elsewhere")]);
+    // 定义本身不算实现。
+    let answer = json!([
+        project.place("digest.rs", 5, "elsewhere"),
+        project.place("sub/other.rs", 5, "elsewhere"),
+    ]);
     let Some(Action::LspHover { blocks, .. }) = action_for(kind, answer, UTF8) else {
         panic!("expected the implementation");
     };
@@ -568,6 +578,7 @@ fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
         let origin = Arc::clone(&project.origin);
         let kind = LspRequestKind::HoverUsages {
             origin,
+            defined: None,
             until: Instant::now(),
         };
         match action_for(kind, answer, UTF8) {
@@ -617,10 +628,11 @@ fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
     // 引入和 `impl` 那两行不算用到。
     assert_eq!((few.total, few.in_tests, few.more), (8, 2, 2));
 
-    answer.extend([here(9), here(10)]);
+    answer.push(project.place("values.rs", 8, "open"));
+    answer.push(project.place("values.rs", 11, "}"));
     let many = usages(json!(answer));
     let expected = [
-        row("10", "open", 4),
+        row("9", "open", 4),
         row("digest.rs:7", "elsewhere", 1),
         row("sub/other.rs:7", "elsewhere", 1),
     ];
@@ -631,7 +643,11 @@ fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
 #[test]
 fn descriptions_keep_the_code_and_the_docs() {
     let tidy = |server, text: &str| {
-        let blocks = description::tidy(server, vec![LspHoverBlock::Markdown(text.to_string())]);
+        let blocks = description::tidy(
+            server,
+            "found",
+            vec![LspHoverBlock::Markdown(text.to_string())],
+        );
         let shown = blocks.into_iter().map(|block| match block {
             LspHoverBlock::Code { code, .. } => format!("<{}>", code.trim()),
             LspHoverBlock::Markdown(text) | LspHoverBlock::PlainText(text) => text,
@@ -664,6 +680,27 @@ fn descriptions_keep_the_code_and_the_docs() {
     let c =
         "### enumerator `NONE`  \n\n---\nType: `int`  \nValue = `0`  \n\n---\n```cpp\nNONE\n```";
     assert_eq!(tidy(LspServerKind::Clangd, c), ["<NONE>", "Value = `0`"]);
+}
+
+#[test]
+fn python_descriptions_read_like_declarations() {
+    let tidy = |text: &str| {
+        let blocks = vec![LspHoverBlock::Markdown(text.to_string())];
+        let blocks = description::tidy(LspServerKind::Python, "found", blocks);
+        let shown = blocks.into_iter().map(|block| match block {
+            LspHoverBlock::Code { code, .. } => format!("<{code}>"),
+            LspHoverBlock::Markdown(text) | LspHoverBlock::PlainText(text) => text,
+        });
+        shown.collect::<Vec<_>>()
+    };
+    let code = |code: &str| tidy(&format!("```python\n{code}\n```"));
+    // ty 只说类型，pyright 用括号写着是什么。
+    assert_eq!(code("Entry | None"), ["<found: Entry | None>"]);
+    assert_eq!(code("(variable) found: Entry"), ["<found: Entry>"]);
+    assert_eq!(code("(a, b) -> int"), ["<found: (a, b) -> int>"]);
+    assert_eq!(code("found"), ["<class found>"]);
+    let docs = "```python\ndef found(self) -> int\n```\n---\nfound() -&gt; int";
+    assert_eq!(tidy(docs), ["<def found(self) -> int>", "found() -> int"]);
 }
 
 #[test]
@@ -704,7 +741,7 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
         Some(Action::LspCompletion { items, is_incomplete: false }) if items.is_empty()
     ));
     assert!(matches!(
-        action_for(Kind::Hover { session: 7, tidied_for: None }, null(), UTF8),
+        action_for(Kind::Hover { session: 7, origin: None }, null(), UTF8),
         Some(Action::LspHover { session: 7, blocks, .. }) if blocks.is_empty()
     ));
     let (path, version, versions) = (PathBuf::from(FILE), None, DocVersions::default());
@@ -723,6 +760,7 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
 
 fn reader(host: &KernelServiceHost) -> Reader {
     Reader {
+        name: "rust-analyzer",
         server: LspServerKind::RustAnalyzer,
         root: PathBuf::from("."),
         ctx: host.context(),
@@ -788,6 +826,7 @@ fn usages_found_before_the_index_is_done_are_marked() {
         let origin = Arc::clone(&Project::new().origin);
         let kind = LspRequestKind::HoverUsages {
             origin,
+            defined: None,
             until: Instant::now(),
         };
         lock(&reader.in_flight).insert(1, kind);
@@ -1147,6 +1186,91 @@ fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
 
     let from_path = fixture.install("bin/rust-analyzer");
     assert_eq!(found(&fixture), Some(from_path));
+}
+
+#[test]
+fn python_uses_ty_and_falls_back_to_pyright() {
+    let mut fixture = LaunchFixture::new();
+    let bin = fixture.path("bin");
+    fixture.env.set("PATH", bin);
+    let python = |fixture: &LaunchFixture| fixture.plan(LspServerKind::Python, "");
+    assert_eq!(python(&fixture).command, None);
+    assert!(python(&fixture).install_hint.contains("ty"));
+
+    let pyright = fixture.install("bin/pyright-langserver");
+    let plan = python(&fixture);
+    assert_eq!((plan.command, plan.args), (Some(pyright), &["--stdio"][..]));
+    let ty = fixture.install("bin/ty");
+    let plan = python(&fixture);
+    assert_eq!((plan.command, plan.args), (Some(ty), &["server"][..]));
+    // 工程自己装的优先。
+    let own = fixture.install(".venv/bin/ty");
+    assert_eq!(python(&fixture).command, Some(own));
+
+    // 指定了用哪个，参数也跟着它。
+    let command = |command: &str| {
+        let settings = LspServerSettings {
+            command: Some(command.to_string()),
+            ..Default::default()
+        };
+        let servers = [(LspServerKind::Python, settings)].into_iter().collect();
+        let (service, _host) = fixture.service(LspLaunchSettings {
+            servers,
+            ..Default::default()
+        });
+        let root = fixture.dir.path().to_path_buf();
+        let server = LspServerKind::Python;
+        let launch = service
+            .launch_command(&LspClientKey { server, root })
+            .unwrap();
+        (server.name_of_command(&launch.command), launch.args)
+    };
+    assert_eq!(command("/opt/ty"), ("ty", vec!["server".to_string()]));
+    assert_eq!(
+        command("pyright-langserver"),
+        ("pyright", vec!["--stdio".to_string()])
+    );
+}
+
+#[test]
+fn only_a_quick_server_is_asked_for_usages() {
+    let ask = |command: &str| {
+        let (mut client, rx) = connected_client();
+        client.server = LspServerKind::Python;
+        client.launch.command = command.to_string();
+        ask_about_symbol(&mut client, &rx, FILE)
+    };
+    let types = ["textDocument/definition", "textDocument/definition"];
+    assert_eq!(ask("/usr/bin/pyright-langserver"), types);
+    assert_eq!(
+        ask("/usr/bin/ty").last().unwrap(),
+        "textDocument/references"
+    );
+}
+
+#[test]
+fn the_definition_itself_is_not_a_usage() {
+    let project = Project::new();
+    let kind = LspRequestKind::HoverUsages {
+        origin: Arc::clone(&project.origin),
+        defined: Some((project.origin.home.clone(), 4)),
+        until: Instant::now(),
+    };
+    let answer = json!([
+        project.place("values.rs", 4, "by_digest"),
+        project.place("values.rs", 9, "by_digest"),
+        project.place("values.rs", 9, "get"),
+    ]);
+    let Some(Action::LspHoverUsages { usages, .. }) = action_for(kind, answer, UTF8) else {
+        panic!("expected usages");
+    };
+    // 同一行里用到两次，写成一行。
+    let rows = usages
+        .rows
+        .iter()
+        .map(|row| (row.place.as_str(), row.count));
+    assert_eq!(rows.collect::<Vec<_>>(), [("10", 2)]);
+    assert_eq!(usages.total, 2);
 }
 
 #[test]

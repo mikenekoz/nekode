@@ -40,7 +40,7 @@
 * [Rust toolchain](https://rustup.rs/) 1.93 or newer (inside the repository, the version pinned in `rust-toolchain.toml` is used automatically)
 * A C compiler for building the tree-sitter grammars: `gcc` or `clang` on Linux, `xcode-select --install` on macOS
 * A terminal font with Nerd Font glyphs (recommended for UI icons)
-* Optional (for LSP features): `rust-analyzer`, `gopls`, `pyright-langserver`, `typescript-language-server`, `clangd`, `jdtls`
+* Optional (for LSP features): `rust-analyzer`, `gopls`, `ty` (or `pyright-langserver`), `typescript-language-server`, `clangd`, `jdtls`
 
 ### Launching the Editor
 
@@ -328,7 +328,7 @@ To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes
   * Scroll with the wheel, or sideways with a side wheel or `Shift + wheel`; steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
-  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second. Hovering a field or a variable also lists what is in its type. Long popups scroll with the wheel or their scrollbar. Click a type in the popup, or a function under “Used in”, to see it explained in place, and a name in the first line to go back.
+  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, Python, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second. Hovering a field or a variable also lists what is in its type. Long popups scroll with the wheel or their scrollbar. Click a type in the popup, or a function under “Used in”, to see it explained in place, and a name in the first line to go back.
   * Right-click menu: Cut, Copy, Copy with Location, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
 
@@ -461,7 +461,7 @@ You can override per-language LSP server command/args and optional initialize op
     "servers": {
       "rust-analyzer": { "command": "rust-analyzer" },
       "gopls": { "command": "/home/you/go/bin/gopls" },
-      "pyright": { "command": "pyright-langserver", "args": ["--stdio"] },
+      "ty": { "command": "/home/you/.local/bin/ty" },
       "tsls": {
         "command": "typescript-language-server",
         "args": ["--stdio"],
@@ -476,7 +476,9 @@ You can override per-language LSP server command/args and optional initialize op
 }
 ```
 
-Server names: `rust-analyzer`, `gopls`, `pyright`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
+Server names: `rust-analyzer`, `gopls`, `ty`, `pyright`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
+
+Python uses `ty` when it is installed, and `pyright` otherwise. To always use pyright, add `"pyright": {}` to `servers`.
 
 By default rust-analyzer shares the `target` folder with your own `cargo`, so while one of them compiles, the other waits. If you often read code during a build, give rust-analyzer its own `target/rust-analyzer`; the first start then compiles everything again, and it takes up more disk space:
 
@@ -556,11 +558,12 @@ On Linux, Ghostty before 1.4.0 does not pass a mouse's side wheel on to programs
   go install golang.org/x/tools/gopls@latest
   ```
 
-* Python (`pyright-langserver`):
+* Python (`ty`; it finds references in large repositories much faster than pyright, with less memory):
   
   ```bash
-  npm i -g pyright
-  # or: pipx install pyright
+  uv tool install ty
+  # or: pipx install ty
+  # pyright works too: npm i -g pyright
   ```
 
 * JavaScript/TypeScript (`typescript-language-server`):

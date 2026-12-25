@@ -198,6 +198,8 @@ pub enum Action {
         edit: LspWorkspaceEdit,
     },
     LspServerPhase {
+        /// 实际启动的是哪个程序。
+        name: &'static str,
         server: LspServerKind,
         root: PathBuf,
         phase: LspServerPhase,

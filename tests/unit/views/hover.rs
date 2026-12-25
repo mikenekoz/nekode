@@ -373,3 +373,44 @@ fn function_names_can_be_clicked() {
     hover.usages.as_mut().unwrap().rows[1].declared = None;
     assert_eq!(link(&hover, row, "remove"), None);
 }
+
+#[test]
+fn an_untyped_attribute_shows_its_inferred_type_first() {
+    let mut hover = field();
+    hover.usages = None;
+    hover.types.clear();
+    hover
+        .types
+        .insert(0, vec![note("Entry", "Entry class", "What is held.")]);
+    hover.code = Some("```python\nstats: Entry\n```".to_string());
+    let card = hover.card.as_mut().unwrap();
+    card.signature = vec![code("self.stats = make()")];
+    assert_eq!(shown(&hover, 80)[0], "self.stats = make()  values.rs:97");
+    hover.card.as_mut().unwrap().is_untyped = true;
+    let lines = shown(&hover, 80);
+    assert_eq!(
+        lines[..2],
+        ["stats: Entry  values.rs:97", "self.stats = make()"]
+    );
+    assert!(link(&hover, 0, "Entry").is_some());
+    // 源码那行里的类名也能点。
+    hover.card.as_mut().unwrap().signature = vec![code("self.stats = Entry(1)")];
+    assert!(link(&hover, 1, "Entry").is_some());
+}
+
+#[test]
+fn a_cut_class_has_no_closing_line() {
+    let mut hover = field();
+    hover.usages = None;
+    let class = TypeNote {
+        members: vec![code("    x: int"); 40],
+        ..note("Entry", "Entry class", "")
+    };
+    hover.types = BTreeMap::from([(0, vec![class])]);
+    let lines = shown(&hover, 80);
+    assert_eq!(lines.last().unwrap(), "    … more");
+    assert_eq!(
+        lines.iter().filter(|line| *line == "    x: int").count(),
+        15
+    );
+}

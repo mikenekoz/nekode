@@ -1,5 +1,7 @@
 //! 从语法树看一个符号是怎么声明的：源码里的写法、注释，以及写法里提到的类型。
-//! 只认 Rust、Go 和 C/C++。
+//! 只认 Rust、Go、Python 和 C/C++。
+
+mod python;
 
 use super::outline::{function_declarator, outline_of, OutlineItem};
 use super::syntax::{highlight_lines, is_comment_kind, HighlightSpan, SyntaxTrees};
@@ -61,6 +63,23 @@ pub struct Symbol {
     /// 类型的一句话写法，例如 `ValueDigest = [u8; 32]`。
     pub summary: CodeLine,
     pub detail: TypeDetail,
+    /// 源码里没写它是什么类型，要看服务器推断的。只有 Python 会这样。
+    pub is_untyped: bool,
+}
+
+impl Symbol {
+    fn local(name: String) -> Self {
+        Self {
+            kind: SymbolKind::Local,
+            name,
+            signature: Vec::new(),
+            comment: String::new(),
+            type_names: Vec::new(),
+            summary: CodeLine::default(),
+            detail: TypeDetail::NameOnly,
+            is_untyped: false,
+        }
+    }
 }
 
 /// 类型的一句话写法说清楚了多少。
@@ -134,9 +153,41 @@ impl SourceFile {
         None
     }
 
+    /// 第 `char_offset` 个字符所在的那个词。
+    pub fn word_around(&self, char_offset: usize) -> String {
+        let is_part = |ch: &char| ch.is_alphanumeric() || *ch == '_';
+        let at = char_offset.min(self.rope.len_chars());
+        let before = self.rope.chars_at(at).reversed().take_while(is_part);
+        let start = at - before.count();
+        self.rope.chars_at(start).take_while(is_part).collect()
+    }
+
+    /// 第 `row` 行只是引入一个名字，或者给它写 `impl`，都不算用到。
+    pub fn is_mention(&self, row: usize) -> bool {
+        let line = self.rope.get_line(row);
+        let blank = line.and_then(|line| line.chars().position(|ch| !ch.is_whitespace()));
+        let Some(blank) = blank else {
+            return false;
+        };
+        let byte = self.rope.char_to_byte(self.rope.line_to_char(row) + blank);
+        let path = path_to(self.trees.main.root_node(), byte);
+        path.iter().any(|node| match node.kind() {
+            "use_declaration"
+            | "import_declaration"
+            | "import_statement"
+            | "import_from_statement"
+            | "preproc_include" => true,
+            "impl_item" => node.start_position().row == row,
+            _ => false,
+        })
+    }
+
     /// 名字写在第 `char_offset` 个字符处的那个符号。
     pub fn symbol_at(&self, char_offset: usize) -> Option<Symbol> {
         let byte = self.rope.try_char_to_byte(char_offset).ok()?;
+        if self.language == LanguageId::Python {
+            return self.python_symbol(byte);
+        }
         let path = path_to(self.trees.main.root_node(), byte);
         let kind_of = |depth: usize| kind_of(self.language, path[depth], &path[..depth]);
         let (depth, kind) = (0..path.len())
@@ -145,15 +196,7 @@ impl SourceFile {
         let node = path[depth];
         let name = self.word_at(byte);
         if kind == SymbolKind::Local {
-            return Some(Symbol {
-                kind,
-                name,
-                signature: Vec::new(),
-                comment: String::new(),
-                type_names: Vec::new(),
-                summary: CodeLine::default(),
-                detail: TypeDetail::NameOnly,
-            });
+            return Some(Symbol::local(name));
         }
 
         let whole = whole_declaration(node, &path[..depth]);
@@ -177,6 +220,7 @@ impl SourceFile {
             name,
             summary,
             detail,
+            is_untyped: false,
         })
     }
 
@@ -230,7 +274,10 @@ impl SourceFile {
         types: &[Range<usize>],
     ) -> Vec<CodeLine> {
         let text = self.text(bytes.clone());
-        let is_extra = |ch: char| ch.is_whitespace() || matches!(ch, ';' | ',' | '{');
+        let is_python = self.language == LanguageId::Python;
+        let is_extra = |ch: char| {
+            ch.is_whitespace() || matches!(ch, ';' | ',' | '{') || (is_python && ch == ':')
+        };
         let place = |byte: usize| {
             let row = self.rope.byte_to_line(byte);
             (row, byte - self.rope.line_to_byte(row))
@@ -301,14 +348,37 @@ impl SourceFile {
             let mut after = node.next_sibling();
             while let Some(node) = after.filter(|node| node.start_position().row == row) {
                 if is_comment_kind(node.kind()) {
-                    return clean_comment(&self.text(node.byte_range()));
+                    return self.clean_comment(&self.text(node.byte_range()));
                 }
                 // 声明后面的逗号、分号。
                 after = node.next_sibling().filter(|_| !node.is_named());
             }
         }
         comments.reverse();
-        clean_comment(&comments.join("\n"))
+        self.clean_comment(&comments.join("\n"))
+    }
+
+    /// 去掉注释符号，以及只用来分隔的 `-----`。
+    fn clean_comment(&self, text: &str) -> String {
+        let marks: &[&str] = match self.language {
+            LanguageId::Python => &["#:", "#"],
+            _ => &["///", "//!", "//", "/**", "/*", "*"],
+        };
+        let lines = text.lines().map(|line| {
+            let line = line.trim();
+            let line = line.strip_suffix("*/").unwrap_or(line);
+            let line = marks
+                .iter()
+                .find_map(|mark| line.strip_prefix(mark))
+                .unwrap_or(line);
+            let line = line.strip_prefix(' ').unwrap_or(line).trim_end();
+            match line.chars().any(char::is_alphanumeric) || line.starts_with("```") {
+                true => line,
+                false => "",
+            }
+        });
+        let lines: Vec<&str> = lines.collect();
+        lines.join("\n").trim().to_string()
     }
 
     /// `node` 里直到 `end` 为止的所有类型名，从前到后。
@@ -436,6 +506,37 @@ impl SourceFile {
 }
 
 impl CodeLine {
+    /// 去掉原来的缩进，换成 `indent`。
+    fn indented(&self, indent: &str) -> Self {
+        let mut line = Self {
+            text: indent.to_string(),
+            ..Default::default()
+        };
+        line.append(&self.trimmed());
+        line
+    }
+
+    fn trimmed(&self) -> Self {
+        let blank = self.text.len() - self.text.trim_start().len();
+        self.slice(blank..self.text.trim_end().len().max(blank))
+    }
+
+    fn append(&mut self, next: &Self) {
+        let start = self.text.len();
+        self.text.push_str(&next.text);
+        self.highlights
+            .extend(next.highlights.iter().map(|span| HighlightSpan {
+                start: start + span.start,
+                end: start + span.end,
+                kind: span.kind,
+            }));
+        self.type_names
+            .extend(next.type_names.iter().map(|name| TypeName {
+                range: start + name.range.start..start + name.range.end,
+                at: name.at,
+            }));
+    }
+
     pub fn slice(&self, part: Range<usize>) -> Self {
         let highlights = self.highlights.iter().filter_map(|span| {
             let start = span.start.max(part.start);
@@ -497,7 +598,12 @@ impl CodeLine {
 fn is_known(language: LanguageId) -> bool {
     matches!(
         language,
-        LanguageId::Rust | LanguageId::Go | LanguageId::C | LanguageId::Cpp | LanguageId::Cuda
+        LanguageId::Rust
+            | LanguageId::Go
+            | LanguageId::Python
+            | LanguageId::C
+            | LanguageId::Cpp
+            | LanguageId::Cuda
     )
 }
 
@@ -636,26 +742,6 @@ fn shortened(text: String) -> String {
     }
 }
 
-/// 去掉注释符号，以及只用来分隔的 `-----`。
-fn clean_comment(text: &str) -> String {
-    let lines = text.lines().map(|line| {
-        let line = line.trim();
-        let line = line.strip_suffix("*/").unwrap_or(line);
-        let marks = ["///", "//!", "//", "/**", "/*", "*"];
-        let line = marks
-            .iter()
-            .find_map(|mark| line.strip_prefix(mark))
-            .unwrap_or(line);
-        let line = line.strip_prefix(' ').unwrap_or(line).trim_end();
-        match line.chars().any(char::is_alphanumeric) || line.starts_with("```") {
-            true => line,
-            false => "",
-        }
-    });
-    let lines: Vec<&str> = lines.collect();
-    lines.join("\n").trim().to_string()
-}
-
 #[cfg(test)]
-#[path = "../../../tests/unit/kernel/editor/symbol.rs"]
+#[path = "../../../../tests/unit/kernel/editor/symbol.rs"]
 mod tests;

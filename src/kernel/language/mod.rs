@@ -189,7 +189,7 @@ impl LanguageId {
         match self {
             Self::Rust => Some(LspServerKind::RustAnalyzer),
             Self::Go => Some(LspServerKind::Gopls),
-            Self::Python => Some(LspServerKind::Pyright),
+            Self::Python => Some(LspServerKind::Python),
             Self::JavaScript | Self::TypeScript | Self::Jsx | Self::Tsx => {
                 Some(LspServerKind::TypeScriptLanguageServer)
             }

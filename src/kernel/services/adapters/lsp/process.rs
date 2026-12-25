@@ -182,6 +182,7 @@ impl LspClient {
 
         let init_id = self.next_id();
         let reader = Reader {
+            name: self.name(),
             server: self.server,
             root: self.root.clone(),
             ctx: self.ctx.clone(),
@@ -224,6 +225,7 @@ impl LspClient {
 
     fn report_phase(&self, phase: LspServerPhase) {
         self.ctx.dispatch(Action::LspServerPhase {
+            name: self.name(),
             server: self.server,
             root: self.root.clone(),
             phase,

@@ -28,16 +28,13 @@ pub(super) fn action_for(
 ) -> Option<Action> {
     let result = Some(result);
     Some(match kind {
-        LspRequestKind::Hover {
-            session,
-            tidied_for,
-        } => {
+        LspRequestKind::Hover { session, origin } => {
             let blocks = parse(result).map(hover_blocks).unwrap_or_default();
             Action::LspHover {
                 session,
                 section: HoverSection::Description,
-                blocks: match tidied_for {
-                    Some(server) => tidy(server, blocks),
+                blocks: match origin {
+                    Some(origin) => tidy(origin.server, &origin.word(encoding), blocks),
                     None => blocks,
                 },
             }
@@ -46,16 +43,29 @@ pub(super) fn action_for(
             session,
             max_lines,
             origin,
-        } => Action::LspHover {
-            session,
-            section: HoverSection::Implementation,
-            blocks: source_preview("Implementation", result, max_lines, origin.as_deref())
-                .unwrap_or_default(),
-        },
+            defined,
+        } => {
+            let targets = parse(result).map(definition_targets).unwrap_or_default();
+            let mut targets = targets.into_iter();
+            let is_other = |target: &DefinitionTarget| {
+                defined.as_ref() != Some(&(target.path.clone(), target.anchor.line))
+            };
+            let source = targets.find(is_other).and_then(|target| {
+                source_preview("Implementation", target, max_lines, origin.as_deref())
+            });
+            Action::LspHover {
+                session,
+                section: HoverSection::Implementation,
+                blocks: source.unwrap_or_default(),
+            }
+        }
         LspRequestKind::HoverDefinition { session, max_lines } => Action::LspHover {
             session,
             section: HoverSection::Definition,
-            blocks: source_preview("Definition", result, max_lines, None).unwrap_or_default(),
+            blocks: parse(result)
+                .and_then(definition_target)
+                .and_then(|target| source_preview("Definition", target, max_lines, None))
+                .unwrap_or_default(),
         },
         LspRequestKind::HoverSymbol { origin } => {
             let target = parse(result).and_then(definition_target)?;
@@ -77,10 +87,16 @@ pub(super) fn action_for(
                 notes: notes.collect(),
             }
         }
-        LspRequestKind::HoverUsages { origin, .. } => Action::LspHoverUsages {
-            session: origin.session,
-            usages: origin.usages(parse(result).map(locations_from_lsp).unwrap_or_default()),
-        },
+        LspRequestKind::HoverUsages {
+            origin, defined, ..
+        } => {
+            let mut found = parse(result).map(locations_from_lsp).unwrap_or_default();
+            found.retain(|item| defined.as_ref() != Some(&(item.path.clone(), item.line)));
+            Action::LspHoverUsages {
+                session: origin.session,
+                usages: origin.usages(found),
+            }
+        }
         LspRequestKind::Definition => match parse(result).and_then(definition_target) {
             Some(DefinitionTarget { path, anchor, .. }) => Action::LspDefinition {
                 path,
@@ -191,11 +207,10 @@ fn apply_edit(edit: LspWorkspaceEdit) -> Option<Action> {
 /// 标题和那段源码；读不到文件时为空。
 fn source_preview(
     label: &str,
-    result: Option<Value>,
+    target: DefinitionTarget,
     max_lines: usize,
     origin: Option<&HoverOrigin>,
 ) -> Option<Vec<LspHoverBlock>> {
-    let target = definition_target(parse(result)?)?;
     let content = std::fs::read_to_string(&target.path).ok()?;
     let lines = content.lines().collect::<Vec<_>>();
     let (start, end) = definition_window(&lines, target.range, max_lines)?;

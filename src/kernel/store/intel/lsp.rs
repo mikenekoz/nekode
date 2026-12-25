@@ -500,12 +500,13 @@ impl super::super::Store {
                 blocks,
             } => {
                 let text = hover_text(&blocks);
-                let docs = blocks.into_iter();
-                let docs = docs.filter(|block| !matches!(block, LspHoverBlock::Code { .. }));
-                let docs = hover_text(&docs.collect::<Vec<_>>());
+                let is_code = |block: &LspHoverBlock| matches!(block, LspHoverBlock::Code { .. });
+                let (code, docs): (Vec<_>, Vec<_>) = blocks.into_iter().partition(is_code);
+                let (code, docs) = (hover_text(&code), hover_text(&docs));
                 self.update_hover(session, |hover| match section {
                     HoverSection::Description => {
                         hover.description = text;
+                        hover.code = code;
                         hover.docs = docs;
                     }
                     HoverSection::Definition => hover.definition = text,

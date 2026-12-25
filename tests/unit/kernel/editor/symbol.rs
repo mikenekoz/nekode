@@ -277,7 +277,7 @@ fn a_long_struct_only_shows_its_beginning() {
 #[test]
 fn a_place_without_a_declaration_has_no_symbol() {
     let file = |name: &str, text: &str| SourceFile::parse(Path::new(name), Rope::from_str(text));
-    assert!(file("a.py", "x = 1\n").is_none());
+    assert!(file("a.java", "class A {}\n").is_none());
     let file = file("a.rs", "// only a comment\n").unwrap();
     assert_eq!(file.symbol_at(3), None);
     assert_eq!(file.symbol_at(999), None);
@@ -373,4 +373,200 @@ fn outline_items_know_where_their_names_are() {
         names("a.cpp", c),
         [item("display_get", 1, 0), item("Foo::bar", 5, 10)]
     );
+}
+
+const PYTHON: &str = "\
+from __future__ import annotations
+
+import torch
+from .kinds import (
+    Kind,
+)
+
+LIMIT = 256 << 10
+Digest: TypeAlias = bytes
+\"\"\"SHA-256 of what a value is computed from.\"\"\"
+type Pair = tuple[Digest, int]
+Backend = Literal[
+    \"native\",
+    \"remote\",
+]
+LOGGER = logging.getLogger
+
+
+# Held by a rank.
+@dataclass(frozen=True)
+class Entry(Base, metaclass=Meta):
+    \"\"\"What is held.
+
+    More about it.
+    \"\"\"
+
+    digest: Digest
+    # 有几个人在用
+    holders: int = 0  # who reads it
+    parts: list[Entry] = field(
+        default_factory=list,
+    )
+    \"\"\"What it is made of.\"\"\"
+
+
+class Mode(str, Enum):
+    FULL = 1
+
+
+class Values:
+    def __init__(self, size: int) -> None:
+        self.by_digest: dict[Digest, Entry] = {}
+        if size:
+            self.stats = Entry(b'')
+        self.stats = None
+
+    @property
+    def usage(self) -> int:
+        \"\"\"How much is used.\"\"\"
+        return len(self.by_digest)
+
+    async def open(
+        self,
+        entry: Entry,
+        *,
+        device: torch.Tensor | None = None,
+    ) -> Pair:
+        found = self.by_digest.get(entry.digest)
+        return found
+
+    def __len__(self): return 0
+
+
+class Store(Protocol):
+    def get(self, key: str) -> Entry: ...
+";
+
+fn python(name: &str) -> Symbol {
+    symbol("a.py", PYTHON, name)
+}
+
+#[test]
+fn python_fields_and_attributes_show_their_annotations_and_comments() {
+    let holders = python("holders: int");
+    assert_eq!(holders.kind, SymbolKind::Other);
+    assert_eq!(
+        signature(&holders),
+        "holders: int = 0  # who reads it"
+            .split("  #")
+            .next()
+            .unwrap()
+    );
+    assert_eq!(holders.comment, "有几个人在用");
+    assert!(!holders.is_untyped && holders.type_names.is_empty());
+
+    let parts = python("parts: list");
+    assert_eq!(parts.comment, "What it is made of.");
+    assert_eq!(types(PYTHON, &parts), ["Entry"]);
+    assert!(signature(&parts).starts_with("parts: list[Entry] = field(\n    default_factory"));
+
+    // `self.x` 说的是 x。
+    let by_digest = python("by_digest: dict");
+    assert_eq!(by_digest.name, "by_digest");
+    assert_eq!(
+        signature(&by_digest),
+        "self.by_digest: dict[Digest, Entry] = {}"
+    );
+    assert_eq!(types(PYTHON, &by_digest), ["Digest", "Entry"]);
+    let stats = python("stats = Entry");
+    assert!(stats.is_untyped);
+    assert_eq!(signature(&stats), "self.stats = Entry(b'')");
+}
+
+#[test]
+fn python_functions_leave_out_the_body() {
+    let open = python("open(");
+    assert_eq!(open.kind, SymbolKind::Function);
+    let expected = "async def open(\n    self,\n    entry: Entry,\n    *,\n    device: torch.Tensor | None = None,\n) -> Pair";
+    assert_eq!(signature(&open), expected);
+    assert_eq!(types(PYTHON, &open), ["Entry", "Tensor", "Pair"]);
+
+    let usage = python("usage(");
+    assert_eq!(signature(&usage), "@property\ndef usage(self) -> int");
+    assert_eq!(usage.comment, "How much is used.");
+    assert_eq!(python("get(self").kind, SymbolKind::Abstract);
+}
+
+#[test]
+fn python_classes_list_fields_attributes_and_methods() {
+    let entry = python("Entry(Base");
+    assert_eq!(
+        (entry.kind, entry.detail),
+        (SymbolKind::Type, TypeDetail::HasMembers)
+    );
+    assert_eq!(entry.comment, "What is held.\n\nMore about it.");
+    let expected = [
+        "@dataclass(frozen=True)",
+        "class Entry(Base, metaclass=Meta):",
+        "    digest: Digest",
+        "    # 有几个人在用",
+        "    holders: int = 0  # who reads it",
+        "    parts: list[Entry] = field(…",
+        "    \"\"\"What it is made of.\"\"\"",
+    ];
+    assert_eq!(signature(&entry).lines().collect::<Vec<_>>(), expected);
+    assert_eq!(type_names(PYTHON, &entry.signature[1]), ["Entry", "Base"]);
+    assert_eq!(type_names(PYTHON, &entry.signature[2]), ["Digest"]);
+
+    let values = python("Values:");
+    let expected = [
+        "class Values:",
+        "    self.by_digest: dict[Digest, Entry] = {}",
+        "    self.stats = Entry(b'')",
+        "    def __init__(self, size: int) -> None",
+        "    @property",
+        "    def usage(self) -> int",
+        "    async def open(self, entry: Entry, *, device: torch.Tensor | None = None,) -> Pair",
+    ];
+    assert_eq!(signature(&values).lines().collect::<Vec<_>>(), expected);
+    assert_eq!(
+        type_names(PYTHON, &values.signature[6]),
+        ["Entry", "Tensor", "Pair"]
+    );
+    assert_eq!(python("Mode(").summary.text, "Mode enum");
+    assert_eq!(values.summary.text, "Values class");
+}
+
+#[test]
+fn python_aliases_and_locals_are_told_apart() {
+    let digest = python("Digest: TypeAlias");
+    assert_eq!(
+        (digest.kind, digest.detail),
+        (SymbolKind::Type, TypeDetail::Complete)
+    );
+    assert_eq!(digest.summary.text, "Digest = bytes");
+    assert_eq!(digest.comment, "SHA-256 of what a value is computed from.");
+    let pair = python("Pair = tuple");
+    assert_eq!(pair.summary.text, "Pair = tuple[Digest, int]");
+    assert_eq!(type_names(PYTHON, &pair.summary), ["Pair", "Digest"]);
+    let backend = python("Backend");
+    assert_eq!(backend.kind, SymbolKind::Type);
+    assert_eq!(
+        backend.summary.text,
+        "Backend = Literal[\"native\", \"remote\"]"
+    );
+    for name in ["LIMIT", "LOGGER"] {
+        assert_eq!(python(name).kind, SymbolKind::Other);
+    }
+    for name in ["found = ", "entry: Entry,\n", "size: int", "Kind,"] {
+        assert_eq!(python(name).kind, SymbolKind::Local, "{name}");
+    }
+}
+
+#[test]
+fn importing_a_name_is_not_using_it() {
+    let mentions = |file: &str, source: &str| {
+        let file = SourceFile::parse(Path::new(file), Rope::from_str(source)).unwrap();
+        let rows = (0..file.rope().len_lines()).filter(|row| file.is_mention(*row));
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(mentions("a.py", PYTHON), [2, 3, 4, 5]);
+    let rust = "use a::{\n    B,\n};\n\nimpl B {\n    fn c() {}\n}\n";
+    assert_eq!(mentions("a.rs", rust), [0, 1, 2, 4]);
 }

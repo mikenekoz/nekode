@@ -25,6 +25,7 @@ fn store_while_loading() -> Store {
 fn report(store: &mut Store, phase: LspServerPhase) {
     let (server, root) = (SERVER, root());
     let _ = store.dispatch(Action::LspServerPhase {
+        name: server.name(),
         server,
         root,
         phase,

@@ -458,6 +458,7 @@ impl Store {
                 DispatchResult::changed(update(&mut self.state.ui.outline_visible, visible))
             }
             Action::LspServerPhase {
+                name,
                 server,
                 root,
                 phase,
@@ -467,6 +468,7 @@ impl Store {
                     self.stop_waiting(&LspClientKey { server, root });
                 }
                 let status = self.state.lsp.server_status_mut(server, root);
+                status.name = name;
                 DispatchResult::changed(status.set_phase(phase))
             }
             Action::LspLoading {

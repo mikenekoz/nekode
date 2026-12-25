@@ -17,6 +17,8 @@ pub struct SymbolCard {
     pub comment: String,
     /// 函数提到的类型往往有好几种，各写一句话；别的把类型里有什么也列出来。
     pub is_function: bool,
+    /// 源码里没写类型，把服务器推断的写在前面。
+    pub is_untyped: bool,
 }
 
 /// 一种类型是什么意思。
@@ -58,8 +60,9 @@ pub struct UsageRow {
 /// 知道了符号是什么之后，还要向服务器问什么。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SymbolQuestions {
-    /// 定义在哪个文件里。
+    /// 定义在哪个文件的第几行，从 0 数起。
     pub path: PathBuf,
+    pub line: u32,
     /// 这个文件里，声明提到的各个类型写在哪里。
     pub type_names: Vec<LspPosition>,
     /// 直接问它的值是什么类型。

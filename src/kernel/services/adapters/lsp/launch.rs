@@ -28,13 +28,17 @@ pub(super) fn launch_plan(workspace_root: &Path, key: &LspClientKey) -> LaunchPl
             &[],
             "install gopls (e.g. `go install golang.org/x/tools/gopls@latest`)",
         ),
-        LspServerKind::Pyright => (
-            node_modules_bin(workspace_root, root, "pyright-langserver")
-                .or_else(|| venv_bin(workspace_root, root, "pyright-langserver"))
-                .or_else(|| find_in_path("pyright-langserver")),
-            &["--stdio"],
-            "install pyright-langserver (e.g. `npm i -g pyright` or `pip install pyright`)",
-        ),
+        // ty 快得多，查引用时也不会让别的请求等着；没装时才用 pyright。
+        LspServerKind::Python => {
+            let find = |name| {
+                venv_bin(workspace_root, root, name)
+                    .or_else(|| node_modules_bin(workspace_root, root, name))
+                    .or_else(|| find_in_path(name))
+            };
+            let command = find("ty").or_else(|| find("pyright-langserver"));
+            let args = python_args(command.as_deref());
+            (command, args, "install ty (e.g. `uv tool install ty`)")
+        }
         LspServerKind::TypeScriptLanguageServer => (
             node_modules_bin(workspace_root, root, "typescript-language-server")
                 .or_else(|| find_in_path("typescript-language-server")),
@@ -59,6 +63,15 @@ pub(super) fn launch_plan(workspace_root: &Path, key: &LspClientKey) -> LaunchPl
     }
 }
 
+/// 没有指定参数时，这个 Python 服务器要什么参数。
+pub(super) fn python_args(command: Option<&Path>) -> &'static [&'static str] {
+    let program = command.and_then(Path::file_stem).unwrap_or_default();
+    match program == "ty" {
+        true => &["server"],
+        false => &["--stdio"],
+    }
+}
+
 /// 代码只看不改时用的设置。
 ///
 /// rust-analyzer 平时要先编译构建脚本和过程宏，再跑一遍 `cargo check`，大的工程要一两分钟，
@@ -72,6 +85,8 @@ pub(super) fn reading_options(server: LspServerKind) -> Option<Value> {
             "checkOnSave": false,
             "diagnostics": { "enable": false },
         })),
+        // 那份代码旁边没有装依赖，报的全是找不到模块。
+        LspServerKind::Python => Some(json!({ "diagnosticMode": "off" })),
         _ => None,
     }
 }

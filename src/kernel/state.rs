@@ -317,7 +317,8 @@ pub struct HoverPopupState {
     pub description: Option<String>,
     pub definition: Option<String>,
     pub implementation: Option<String>,
-    /// 服务器说明里的文字部分，不含代码。
+    /// 服务器说明里的代码部分和文字部分。
+    pub code: Option<String>,
     pub docs: Option<String>,
     /// 有它的时候，`definition` 就没有。
     pub card: Option<SymbolCard>,

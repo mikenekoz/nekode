@@ -40,7 +40,7 @@
 * [Rust toolchain](https://rustup.rs/) 1.93 或更新（在仓库里会自动使用 `rust-toolchain.toml` 固定的版本）
 * C 编译器，用来编译 tree-sitter 语法：Linux 上装 `gcc` 或 `clang`，macOS 上运行 `xcode-select --install`
 * 终端字体建议使用 Nerd Font（用于显示 UI 图标）
-* 可选（用于 LSP 智能功能）：`rust-analyzer`、`gopls`、`pyright-langserver`、`typescript-language-server`、`clangd`、`jdtls`
+* 可选（用于 LSP 智能功能）：`rust-analyzer`、`gopls`、`ty`（或 `pyright-langserver`）、`typescript-language-server`、`clangd`、`jdtls`
 
 ### 启动编辑器
 
@@ -325,7 +325,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
   * 滚轮滚动，侧滚轮或 `Shift + 滚轮` 横着滚，一次要滚多行时会匀速逐行走完；也可以拖动滚动条。
   * 在小地图上单击跳到对应位置，拖动视口框快速滚动。
   * 点击行号旁的改动标记，在原处展开旧内容，可以一键撤回这处改动。
-  * 鼠标停在符号上片刻会显示 LSP 悬停提示。Rust、Go、C 和 C++ 会说明这个符号：怎么声明的、注释、声明里提到的项目自己的类型是什么意思、用在哪里（测试里的只报个数）。查用在哪里超过一秒就不查了。停在字段或变量上时，还会列出它的类型里有什么。内容长的悬浮窗可以用滚轮或滚动条滚动。点悬浮窗里的类型名，或者 “Used in” 下面的函数名，就在原处换成它的说明；点第一行里前面的名字退回去。
+  * 鼠标停在符号上片刻会显示 LSP 悬停提示。Rust、Go、Python、C 和 C++ 会说明这个符号：怎么声明的、注释、声明里提到的项目自己的类型是什么意思、用在哪里（测试里的只报个数）。查用在哪里超过一秒就不查了。停在字段或变量上时，还会列出它的类型里有什么。内容长的悬浮窗可以用滚轮或滚动条滚动。点悬浮窗里的类型名，或者 “Used in” 下面的函数名，就在原处换成它的说明；点第一行里前面的名字退回去。
   * 右键菜单：剪切、复制、带位置复制、粘贴、全选、跳转定义、查找引用、重命名、格式化文档、Code Action。
   * 在 Markdown 文件中点击任务列表的复选框（`- [ ]`）可以直接勾选或取消。
 
@@ -458,7 +458,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
     "servers": {
       "rust-analyzer": { "command": "rust-analyzer" },
       "gopls": { "command": "/home/you/go/bin/gopls" },
-      "pyright": { "command": "pyright-langserver", "args": ["--stdio"] },
+      "ty": { "command": "/home/you/.local/bin/ty" },
       "tsls": {
         "command": "typescript-language-server",
         "args": ["--stdio"],
@@ -473,7 +473,9 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 }
 ```
 
-可用的 server 名称：`rust-analyzer`、`gopls`、`pyright`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
+可用的 server 名称：`rust-analyzer`、`gopls`、`ty`、`pyright`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
+
+Python 装了 `ty` 就用它，没装才用 `pyright`。想一直用 pyright，在 `servers` 里写上 `"pyright": {}`。
 
 rust-analyzer 默认和你自己的 `cargo` 共用 `target` 目录，一个在编译时另一个要等着。经常一边编译一边看代码的话，可以让它单独用 `target/rust-analyzer`，代价是第一次要重新编译，也多占一份磁盘：
 
@@ -553,11 +555,12 @@ Linux 上 1.4.0 之前的 Ghostty 不会把鼠标的侧滚轮告诉终端里的�
   go install golang.org/x/tools/gopls@latest
   ```
 
-* Python（`pyright-langserver`）：
+* Python（`ty`，在大仓库里查引用比 pyright 快得多，占的内存也少）：
   
   ```bash
-  npm i -g pyright
-  # 或：pipx install pyright
+  uv tool install ty
+  # 或：pipx install ty
+  # 也可以用 pyright：npm i -g pyright
   ```
 
 * JavaScript/TypeScript（`typescript-language-server`）：
