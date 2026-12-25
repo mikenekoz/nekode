@@ -246,7 +246,7 @@ impl super::super::Store {
             return DispatchResult::changed(false);
         }
 
-        // 等到知道服务器会什么再要，免得初始化期间排进一堆它不支持的请求（pyright 常见）。
+        // 等到知道服务器会什么再要，免得初始化期间排进一堆它不支持的请求。
         let mut effects = Vec::new();
         let shown = self.state.active_tab();
         if let Some((tab, path)) = shown.and_then(|tab| Some((tab, tab.path.as_deref()?))) {

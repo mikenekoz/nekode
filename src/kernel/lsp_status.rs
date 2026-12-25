@@ -35,8 +35,6 @@ pub struct LspTask {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LspServerStatus {
-    /// 状态栏上显示的名字。
-    pub name: &'static str,
     pub phase: LspServerPhase,
     /// 服务器说工程还没加载完，这时答“没有”不算数。
     pub is_loading: bool,

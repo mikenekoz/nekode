@@ -23,7 +23,7 @@ pub struct LspSettings {
     /// Extra arguments passed to the LSP server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// Per-server overrides keyed by server name (e.g. "gopls", "pyright", "tsls").
+    /// Per-server overrides keyed by server name (e.g. "gopls", "ty", "tsls").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, LspServerConfig>,
 }

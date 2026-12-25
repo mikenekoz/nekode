@@ -366,7 +366,7 @@ impl LspClient {
                 self.request::<request::GotoDefinition>(kind, definition_params(at));
             }
         }
-        if questions.implementation && self.name() != "pyright" {
+        if questions.implementation {
             let kind = LspRequestKind::HoverImplementation {
                 session,
                 max_lines: IMPLEMENTATION_LINES,
@@ -375,9 +375,9 @@ impl LspClient {
             };
             self.request::<request::GotoImplementation>(kind, definition_params(at.clone()));
         }
-        if questions.usages && self.finds_usages_quickly() {
+        if questions.usages {
             // ty 把每次赋值都当成声明，不算在引用里；那就连声明一起要，再去掉定义本身。
-            let with_declarations = self.server == LspServerKind::Python;
+            let with_declarations = self.server == LspServerKind::Ty;
             let kind = LspRequestKind::HoverUsages {
                 origin,
                 defined: with_declarations.then_some((questions.path, questions.line)),

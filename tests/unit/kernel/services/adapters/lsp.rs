@@ -686,7 +686,7 @@ fn descriptions_keep_the_code_and_the_docs() {
 fn python_descriptions_read_like_declarations() {
     let tidy = |text: &str| {
         let blocks = vec![LspHoverBlock::Markdown(text.to_string())];
-        let blocks = description::tidy(LspServerKind::Python, "found", blocks);
+        let blocks = description::tidy(LspServerKind::Ty, "found", blocks);
         let shown = blocks.into_iter().map(|block| match block {
             LspHoverBlock::Code { code, .. } => format!("<{code}>"),
             LspHoverBlock::Markdown(text) | LspHoverBlock::PlainText(text) => text,
@@ -694,9 +694,8 @@ fn python_descriptions_read_like_declarations() {
         shown.collect::<Vec<_>>()
     };
     let code = |code: &str| tidy(&format!("```python\n{code}\n```"));
-    // ty 只说类型，pyright 用括号写着是什么。
+    // ty 只说类型，不说名字。
     assert_eq!(code("Entry | None"), ["<found: Entry | None>"]);
-    assert_eq!(code("(variable) found: Entry"), ["<found: Entry>"]);
     assert_eq!(code("(a, b) -> int"), ["<found: (a, b) -> int>"]);
     assert_eq!(code("found"), ["<class found>"]);
     let docs = "```python\ndef found(self) -> int\n```\n---\nfound() -&gt; int";
@@ -760,7 +759,6 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
 
 fn reader(host: &KernelServiceHost) -> Reader {
     Reader {
-        name: "rust-analyzer",
         server: LspServerKind::RustAnalyzer,
         root: PathBuf::from("."),
         ctx: host.context(),
@@ -1189,63 +1187,17 @@ fn rust_analyzer_is_searched_in_path_then_cargo_home_then_rustup() {
 }
 
 #[test]
-fn python_uses_ty_and_falls_back_to_pyright() {
+fn ty_is_searched_in_the_virtual_environment_then_in_path() {
     let mut fixture = LaunchFixture::new();
     let bin = fixture.path("bin");
     fixture.env.set("PATH", bin);
-    let python = |fixture: &LaunchFixture| fixture.plan(LspServerKind::Python, "");
-    assert_eq!(python(&fixture).command, None);
-    assert!(python(&fixture).install_hint.contains("ty"));
-
-    let pyright = fixture.install("bin/pyright-langserver");
-    let plan = python(&fixture);
-    assert_eq!((plan.command, plan.args), (Some(pyright), &["--stdio"][..]));
-    let ty = fixture.install("bin/ty");
-    let plan = python(&fixture);
-    assert_eq!((plan.command, plan.args), (Some(ty), &["server"][..]));
-    // 工程自己装的优先。
+    let ty = |fixture: &LaunchFixture| fixture.plan(LspServerKind::Ty, "").command;
+    assert_eq!(ty(&fixture), None);
+    let shared = fixture.install("bin/ty");
+    assert_eq!(ty(&fixture), Some(shared));
     let own = fixture.install(".venv/bin/ty");
-    assert_eq!(python(&fixture).command, Some(own));
-
-    // 指定了用哪个，参数也跟着它。
-    let command = |command: &str| {
-        let settings = LspServerSettings {
-            command: Some(command.to_string()),
-            ..Default::default()
-        };
-        let servers = [(LspServerKind::Python, settings)].into_iter().collect();
-        let (service, _host) = fixture.service(LspLaunchSettings {
-            servers,
-            ..Default::default()
-        });
-        let root = fixture.dir.path().to_path_buf();
-        let server = LspServerKind::Python;
-        let launch = service
-            .launch_command(&LspClientKey { server, root })
-            .unwrap();
-        (server.name_of_command(&launch.command), launch.args)
-    };
-    assert_eq!(command("/opt/ty"), ("ty", vec!["server".to_string()]));
-    assert_eq!(
-        command("pyright-langserver"),
-        ("pyright", vec!["--stdio".to_string()])
-    );
-}
-
-#[test]
-fn only_a_quick_server_is_asked_for_usages() {
-    let ask = |command: &str| {
-        let (mut client, rx) = connected_client();
-        client.server = LspServerKind::Python;
-        client.launch.command = command.to_string();
-        ask_about_symbol(&mut client, &rx, FILE)
-    };
-    let types = ["textDocument/definition", "textDocument/definition"];
-    assert_eq!(ask("/usr/bin/pyright-langserver"), types);
-    assert_eq!(
-        ask("/usr/bin/ty").last().unwrap(),
-        "textDocument/references"
-    );
+    assert_eq!(ty(&fixture), Some(own));
+    assert_eq!(fixture.plan(LspServerKind::Ty, "").args, ["server"]);
 }
 
 #[test]

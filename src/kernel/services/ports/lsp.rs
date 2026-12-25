@@ -3,15 +3,14 @@
 use ropey::{Rope, RopeSlice};
 use serde_json::Value;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LspServerKind {
     RustAnalyzer,
     Gopls,
-    /// ty，没装时是 pyright，见 `launch_plan`。
-    Python,
+    Ty,
     TypeScriptLanguageServer,
     Clangd,
     Jdtls,
@@ -22,37 +21,28 @@ impl LspServerKind {
     pub fn explains_symbols(self) -> bool {
         matches!(
             self,
-            Self::RustAnalyzer | Self::Gopls | Self::Clangd | Self::Python
+            Self::RustAnalyzer | Self::Gopls | Self::Clangd | Self::Ty
         )
     }
 
     pub const ALL: [Self; 6] = [
         Self::RustAnalyzer,
         Self::Gopls,
-        Self::Python,
+        Self::Ty,
         Self::TypeScriptLanguageServer,
         Self::Clangd,
         Self::Jdtls,
     ];
 
-    /// 界面上显示的短名。Python 的要看实际启动的是哪个，见 [`Self::name_of_command`]。
+    /// 界面上显示的短名。
     pub fn name(self) -> &'static str {
         match self {
             Self::RustAnalyzer => "rust-analyzer",
             Self::Gopls => "gopls",
-            Self::Python => "ty",
+            Self::Ty => "ty",
             Self::TypeScriptLanguageServer => "tsls",
             Self::Clangd => "clangd",
             Self::Jdtls => "jdtls",
-        }
-    }
-
-    /// 用 `command` 启动的服务器叫什么。
-    pub fn name_of_command(self, command: &str) -> &'static str {
-        let program = Path::new(command).file_stem().unwrap_or_default();
-        match self {
-            Self::Python if program.to_string_lossy().contains("pyright") => "pyright",
-            _ => self.name(),
         }
     }
 
@@ -64,7 +54,7 @@ impl LspServerKind {
             // Go
             "gopls" | "go" => Some(Self::Gopls),
             // Python
-            "ty" | "pyright" | "pyright-langserver" | "python" => Some(Self::Python),
+            "ty" | "python" => Some(Self::Ty),
             // JS/TS
             "typescript-language-server"
             | "typescript_language_server"

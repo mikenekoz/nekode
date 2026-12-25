@@ -18,13 +18,13 @@ pub(super) fn tidy(
         other => vec![other],
     });
     let mut blocks: Vec<_> = blocks.collect();
-    if let (LspServerKind::Python, Some(LspHoverBlock::Code { code, .. })) =
+    if let (LspServerKind::Ty, Some(LspHoverBlock::Code { code, .. })) =
         (server, blocks.first_mut())
     {
         *code = named(word, code.trim());
     }
     // ty 把说明里的尖括号写成了网页的样子。
-    if server == LspServerKind::Python {
+    if server == LspServerKind::Ty {
         for block in &mut blocks {
             if let LspHoverBlock::Markdown(text) = block {
                 *text = text.replace("&lt;", "<").replace("&gt;", ">");
@@ -34,15 +34,8 @@ pub(super) fn tidy(
     blocks
 }
 
-/// ty 只说类型，不说名字；pyright 在前面用括号写着是变量还是函数。写成声明的样子。
+/// ty 只说类型，不说名字。写成声明的样子。
 fn named(word: &str, code: &str) -> String {
-    let labelled = code
-        .strip_prefix('(')
-        .and_then(|rest| rest.split_once(") "));
-    let code = match labelled {
-        Some((label, rest)) if label.chars().all(|ch| ch.is_lowercase() || ch == ' ') => rest,
-        _ => code,
-    };
     if code == word {
         format!("class {word}")
     } else if word.is_empty() || find_word(code, word).is_some() {

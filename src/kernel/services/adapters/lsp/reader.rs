@@ -23,7 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct Reader {
-    pub(super) name: &'static str,
     pub(super) server: LspServerKind,
     pub(super) root: PathBuf,
     pub(super) ctx: KernelServiceContext,
@@ -82,7 +81,6 @@ impl Reader {
 
     fn report_phase(&self, phase: LspServerPhase) {
         self.ctx.dispatch(Action::LspServerPhase {
-            name: self.name,
             server: self.server,
             root: self.root.clone(),
             phase,

@@ -40,7 +40,7 @@
 * [Rust toolchain](https://rustup.rs/) 1.93 or newer (inside the repository, the version pinned in `rust-toolchain.toml` is used automatically)
 * A C compiler for building the tree-sitter grammars: `gcc` or `clang` on Linux, `xcode-select --install` on macOS
 * A terminal font with Nerd Font glyphs (recommended for UI icons)
-* Optional (for LSP features): `rust-analyzer`, `gopls`, `ty` (or `pyright-langserver`), `typescript-language-server`, `clangd`, `jdtls`
+* Optional (for LSP features): `rust-analyzer`, `gopls`, `ty`, `typescript-language-server`, `clangd`, `jdtls`
 
 ### Launching the Editor
 
@@ -476,9 +476,7 @@ You can override per-language LSP server command/args and optional initialize op
 }
 ```
 
-Server names: `rust-analyzer`, `gopls`, `ty`, `pyright`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
-
-Python uses `ty` when it is installed, and `pyright` otherwise. To always use pyright, add `"pyright": {}` to `servers`.
+Server names: `rust-analyzer`, `gopls`, `ty`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
 
 By default rust-analyzer shares the `target` folder with your own `cargo`, so while one of them compiles, the other waits. If you often read code during a build, give rust-analyzer its own `target/rust-analyzer`; the first start then compiles everything again, and it takes up more disk space:
 
@@ -558,12 +556,11 @@ On Linux, Ghostty before 1.4.0 does not pass a mouse's side wheel on to programs
   go install golang.org/x/tools/gopls@latest
   ```
 
-* Python (`ty`; it finds references in large repositories much faster than pyright, with less memory):
+* Python (`ty`):
   
   ```bash
   uv tool install ty
   # or: pipx install ty
-  # pyright works too: npm i -g pyright
   ```
 
 * JavaScript/TypeScript (`typescript-language-server`):

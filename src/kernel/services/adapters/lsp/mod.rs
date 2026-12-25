@@ -25,7 +25,7 @@ mod requests;
 mod symbol_card;
 mod sync;
 
-use launch::{launch_plan, merged, python_args, reading_options};
+use launch::{launch_plan, merged, reading_options};
 use process::LspProcess;
 use requests::InFlightRequests;
 use symbol_card::HoverOrigin;
@@ -130,12 +130,7 @@ impl LspService {
         let settings = settings.unwrap_or_default();
         let plan = launch_plan(&self.workspace_root, key);
         let found = plan.command.map(|path| path.to_string_lossy().into_owned());
-        // 只指定了用哪个 Python 服务器时，参数也跟着它。
-        let args = match (key.server, &settings.command) {
-            (LspServerKind::Python, Some(command)) => python_args(Some(Path::new(command))),
-            _ => plan.args,
-        };
-        let default_args = || args.iter().map(|arg| arg.to_string()).collect();
+        let default_args = || plan.args.iter().map(|arg| arg.to_string()).collect();
         Some(LaunchCommand {
             command: settings.command.or(found)?,
             args: settings.args.unwrap_or_else(default_args),
@@ -171,7 +166,6 @@ impl LspService {
                 );
                 self.missing.insert(key.clone());
                 self.ctx.dispatch(Action::LspServerPhase {
-                    name: key.server.name(),
                     server: key.server,
                     root: key.root,
                     phase: LspServerPhase::NotFound,
@@ -295,17 +289,6 @@ impl LspClient {
             in_flight: Arc::default(),
             hover: None,
         }
-    }
-
-    /// 启动的到底是哪个程序。
-    fn name(&self) -> &'static str {
-        self.server.name_of_command(&self.launch.command)
-    }
-
-    /// 查一次引用很快，也不耽误别的请求。pyright 一次只能做一件事，查一次可能要几十秒，
-    /// 其间悬停、跳转都没有反应。
-    fn finds_usages_quickly(&self) -> bool {
-        self.name() != "pyright"
     }
 
     fn next_id(&mut self) -> i32 {

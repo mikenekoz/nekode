@@ -189,7 +189,7 @@ impl LanguageId {
         match self {
             Self::Rust => Some(LspServerKind::RustAnalyzer),
             Self::Go => Some(LspServerKind::Gopls),
-            Self::Python => Some(LspServerKind::Python),
+            Self::Python => Some(LspServerKind::Ty),
             Self::JavaScript | Self::TypeScript | Self::Jsx | Self::Tsx => {
                 Some(LspServerKind::TypeScriptLanguageServer)
             }
@@ -246,7 +246,7 @@ impl LanguageId {
             Self::Go => &["go.work", "go.mod"],
             Self::Python => &[
                 "pyproject.toml",
-                "pyrightconfig.json",
+                "ty.toml",
                 "setup.py",
                 "setup.cfg",
                 "requirements.txt",

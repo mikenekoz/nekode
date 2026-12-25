@@ -40,7 +40,7 @@
 * [Rust toolchain](https://rustup.rs/) 1.93 或更新（在仓库里会自动使用 `rust-toolchain.toml` 固定的版本）
 * C 编译器，用来编译 tree-sitter 语法：Linux 上装 `gcc` 或 `clang`，macOS 上运行 `xcode-select --install`
 * 终端字体建议使用 Nerd Font（用于显示 UI 图标）
-* 可选（用于 LSP 智能功能）：`rust-analyzer`、`gopls`、`ty`（或 `pyright-langserver`）、`typescript-language-server`、`clangd`、`jdtls`
+* 可选（用于 LSP 智能功能）：`rust-analyzer`、`gopls`、`ty`、`typescript-language-server`、`clangd`、`jdtls`
 
 ### 启动编辑器
 
@@ -473,9 +473,7 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 }
 ```
 
-可用的 server 名称：`rust-analyzer`、`gopls`、`ty`、`pyright`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
-
-Python 装了 `ty` 就用它，没装才用 `pyright`。想一直用 pyright，在 `servers` 里写上 `"pyright": {}`。
+可用的 server 名称：`rust-analyzer`、`gopls`、`ty`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
 
 rust-analyzer 默认和你自己的 `cargo` 共用 `target` 目录，一个在编译时另一个要等着。经常一边编译一边看代码的话，可以让它单独用 `target/rust-analyzer`，代价是第一次要重新编译，也多占一份磁盘：
 
@@ -555,12 +553,11 @@ Linux 上 1.4.0 之前的 Ghostty 不会把鼠标的侧滚轮告诉终端里的�
   go install golang.org/x/tools/gopls@latest
   ```
 
-* Python（`ty`，在大仓库里查引用比 pyright 快得多，占的内存也少）：
+* Python（`ty`）：
   
   ```bash
   uv tool install ty
   # 或：pipx install ty
-  # 也可以用 pyright：npm i -g pyright
   ```
 
 * JavaScript/TypeScript（`typescript-language-server`）：

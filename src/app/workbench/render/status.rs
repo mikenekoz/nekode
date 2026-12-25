@@ -205,7 +205,7 @@ impl Workbench {
     fn lsp_status_text(&self, tab: Option<&EditorTabState>) -> Option<(String, Color)> {
         let state = self.store.state();
         let theme = &self.theme.core;
-        let (_, status) = match tab.and_then(|tab| tab.path.as_deref()) {
+        let (key, status) = match tab.and_then(|tab| tab.path.as_deref()) {
             // 每帧都要用，所以不去磁盘上找项目根目录，只在已知的服务器里挑：
             // 根目录包含这个文件、且层级最深的那个。工作区外的文件归工作区根目录。
             Some(path) => {
@@ -225,7 +225,7 @@ impl Workbench {
                 .iter()
                 .find(|(_, status)| status.current_task().is_some())?,
         };
-        let name = status.name;
+        let name = key.server.name();
         Some(match status.phase {
             LspServerPhase::NotFound => (format!("{name} not found"), theme.warning_fg),
             LspServerPhase::Stopped => (format!("{name} stopped"), theme.error_fg),

@@ -412,7 +412,7 @@ fn each_language_gets_its_own_server_and_id() {
 
     let sent = |language| traced(&trace_path, &format!("didOpen languageId {language}"));
     let servers = [
-        LspServerKind::Python,
+        LspServerKind::Ty,
         LspServerKind::Gopls,
         LspServerKind::TypeScriptLanguageServer,
     ];
@@ -565,7 +565,7 @@ fn test_completion_coalesces_inflight_requests_for_python() {
 
 #[test]
 #[ignore]
-fn test_real_python_hover_and_completion_smoke() {
+fn test_real_ty_hover_and_completion_smoke() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             "nekode::kernel::services::adapters::lsp=debug",
@@ -573,11 +573,8 @@ fn test_real_python_hover_and_completion_smoke() {
         .with_test_writer()
         .try_init();
 
-    if !["ty", "pyright-langserver"]
-        .into_iter()
-        .any(has_command_in_path)
-    {
-        eprintln!("skip: neither ty nor pyright-langserver found on PATH");
+    if !has_command_in_path("ty") {
+        eprintln!("skip: ty not found on PATH");
         return;
     }
 
@@ -606,17 +603,17 @@ fn test_real_python_hover_and_completion_smoke() {
     press(&mut workbench, KeyCode::Right);
 
     // Wait until server capabilities are published.
-    eprintln!("[e2e] waiting for python server capabilities...");
+    eprintln!("[e2e] waiting for ty capabilities...");
     drive_until(&mut workbench, &rx, Duration::from_secs(20), |w| {
         w.state()
             .lsp
             .server_capabilities
             .keys()
-            .any(|k| k.server == LspServerKind::Python)
+            .any(|k| k.server == LspServerKind::Ty)
     });
-    eprintln!("[e2e] python server capabilities ready");
+    eprintln!("[e2e] ty capabilities ready");
 
-    // Hover should produce non-empty markdown (pyright typically returns a fenced code block).
+    // Hover should produce non-empty markdown (ty returns a fenced code block).
     press(&mut workbench, KeyCode::F(2));
     eprintln!("[e2e] waiting for hover...");
     drive_until(&mut workbench, &rx, Duration::from_secs(10), |w| {
@@ -864,7 +861,7 @@ fn test_optional_lsp_requests_are_gated_by_capabilities() {
             .lsp
             .server_capabilities
             .iter()
-            .any(|(k, c)| k.server == LspServerKind::Python && !c.inlay_hints && !c.folding_range)
+            .any(|(k, c)| k.server == LspServerKind::Ty && !c.inlay_hints && !c.folding_range)
     });
     assert!(!traced(&trace_path, "request textDocument/inlayHint"));
     assert!(!traced(&trace_path, "request textDocument/foldingRange"));

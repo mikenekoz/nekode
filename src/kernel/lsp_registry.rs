@@ -22,7 +22,7 @@ pub fn matters_to_server(server: LspServerKind, path: &Path) -> bool {
     let language = match server {
         LspServerKind::RustAnalyzer => LanguageId::Rust,
         LspServerKind::Gopls => LanguageId::Go,
-        LspServerKind::Python => LanguageId::Python,
+        LspServerKind::Ty => LanguageId::Python,
         LspServerKind::TypeScriptLanguageServer => LanguageId::TypeScript,
         LspServerKind::Clangd => LanguageId::Cpp,
         LspServerKind::Jdtls => LanguageId::Java,
