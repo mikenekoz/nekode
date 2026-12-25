@@ -74,9 +74,14 @@ impl Workbench {
     /// 用户有了新动作：收起悬停说明，鼠标再动才会重新显示。返回界面是否变了。
     pub(in super::super) fn record_user_input(&mut self) -> bool {
         self.last_input_at = Instant::now();
+        self.ui.hover_popup.target = None;
+        self.close_hover()
+    }
+
+    /// 返回悬停说明原来是不是显示着。
+    pub(in super::super) fn close_hover(&mut self) -> bool {
         self.ui.hover_popup.last_request = None;
         self.ui.hover_popup.last_anchor = None;
-        self.ui.hover_popup.target = None;
         self.with_lsp(|service| service.cancel_hover());
         self.store.state().ui.hover.is_active() && self.dispatch_kernel(KernelAction::LspHoverClear)
     }

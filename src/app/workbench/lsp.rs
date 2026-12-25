@@ -12,6 +12,7 @@ use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding, LspRange, LspTextChange};
 use crate::kernel::{Action as KernelAction, FocusTarget};
 use crate::models::text_change::replay;
+use crate::views::hover::HoverLink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -255,6 +256,31 @@ impl Workbench {
         if rules.completes_at(&CodeContext::at_cursor(tab)) {
             self.run_command(Command::LspCompletion);
         }
+    }
+
+    /// 点了悬浮窗里 `(x, y)` 处的字；那里没有能点的时返回 `false`。
+    pub(super) fn click_hover_link(&mut self, (x, y): (u16, u16)) -> bool {
+        let popup = &self.ui.hover_popup;
+        let at = popup.viewport.text_at(x, y);
+        let link = at.and_then(|(row, column)| popup.text.last().link_at(row, column));
+        let Some(link) = link.map(|(link, _)| link.clone()) else {
+            return false;
+        };
+        match link {
+            HoverLink::Back(depth) => {
+                self.dispatch_kernel(KernelAction::LspHoverBack { depth });
+            }
+            HoverLink::Type { name, path, at } => {
+                let state = self.store.state();
+                let Some(home) = state.active_tab().and_then(|tab| tab.path.clone()) else {
+                    return false;
+                };
+                let encoding = state.lsp_position_encoding(&home);
+                self.dispatch_kernel(KernelAction::LspHoverFollow { name });
+                self.with_lsp_client(&home, |lsp| lsp.follow_hover(&path, at, encoding));
+            }
+        }
+        true
     }
 
     /// 鼠标在代码上停住时显示说明。光标处的说明由 `LspHover` 命令负责。

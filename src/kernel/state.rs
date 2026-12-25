@@ -326,6 +326,16 @@ pub struct HoverPopupState {
     pub usages: Option<Usages>,
     /// 用在哪里还没查到，窗口可能还会变长。
     pub awaits_usages: bool,
+    /// 是点了哪个类型名来的；鼠标直接停上去的没有。
+    pub name: Option<String>,
+    /// 一路点过来的各层，由外到内。
+    pub trail: Vec<HoverPopupState>,
+    /// 最外面那层是哪一次悬停。
+    pub root: i32,
+    /// 刚点了这个类型名，说明到了才换过去。
+    pub following: Option<String>,
+    /// 是退回来的：里面几层晚到的答复不是给它的。
+    pub is_restored: bool,
 }
 
 impl HoverPopupState {
@@ -337,6 +347,66 @@ impl HoverPopupState {
         let was_active = self.is_active();
         *self = Self::default();
         was_active
+    }
+
+    /// 收到第 `session` 次悬停的答复：旧的不要；是新的一次，就从头开始，或者往里走一层。
+    pub fn update(&mut self, session: i32, update: impl FnOnce(&mut Self)) -> bool {
+        if session < self.session || (self.is_restored && session == self.session) {
+            return false;
+        }
+        if session == self.session {
+            let before = self.clone();
+            update(self);
+            return *self != before;
+        }
+        let mut next = Self {
+            session,
+            root: session,
+            ..Default::default()
+        };
+        update(&mut next);
+        match self.following.take() {
+            Some(name) => {
+                // 什么都没问到，留在原来那层。
+                if !next.is_active() {
+                    self.following = Some(name);
+                    return false;
+                }
+                let mut from = std::mem::take(self);
+                next.root = from.root;
+                next.trail = std::mem::take(&mut from.trail);
+                next.trail.push(from);
+                next.name = Some(name);
+            }
+            // 这里的诊断还没消失。
+            None => next.problems = self.problems.take(),
+        }
+        *self = next;
+        true
+    }
+
+    /// 退回到第 `depth` 层，从 0 数起。
+    pub fn go_back(&mut self, depth: usize) -> bool {
+        if depth >= self.trail.len() {
+            return false;
+        }
+        let mut trail = std::mem::take(&mut self.trail);
+        trail.truncate(depth + 1);
+        let Some(mut level) = trail.pop() else {
+            return false;
+        };
+        level.trail = trail;
+        level.session = self.session;
+        level.is_restored = true;
+        level.awaits_usages = false;
+        *self = level;
+        true
+    }
+
+    /// 这一层说的是哪个符号。
+    pub fn title(&self) -> &str {
+        let card = self.card.as_ref().map(|card| card.name.as_str());
+        self.name.as_deref().or(card).unwrap_or_default()
     }
 
     /// 依次显示的各段内容。

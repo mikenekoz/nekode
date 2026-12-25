@@ -3000,6 +3000,152 @@ fn a_covered_hover_popup_neither_opens_nor_takes_the_wheel() {
 }
 
 #[test]
+fn clicking_in_the_hover_popup_keeps_it_open_only_on_links() {
+    use crate::kernel::editor::{CodeLine, TypeName};
+    use crate::kernel::symbol_card::{SymbolCard, SymbolQuestions};
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "fn main() {}\n")]);
+    let path = dir.path().join("a.rs");
+    let show = |workbench: &mut Workbench, session, name: &str| {
+        workbench.dispatch_kernel(KernelAction::LspHoverCard {
+            session,
+            path: path.clone(),
+            card: SymbolCard {
+                name: name.to_string(),
+                path: path.clone(),
+                signature: vec![CodeLine {
+                    text: format!("{name}: Entry"),
+                    type_names: vec![TypeName {
+                        range: name.len() + 2..name.len() + 7,
+                        at: 0,
+                    }],
+                    ..Default::default()
+                }],
+                place: "a.rs:1".to_string(),
+                ..Default::default()
+            },
+            questions: SymbolQuestions::default(),
+        });
+        workbench.ui.hover_popup.last_anchor = Some((40, 5));
+        render_once(workbench, 120, 40);
+    };
+    let popup = |workbench: &Workbench| {
+        let viewport = &workbench.ui.hover_popup.viewport;
+        let cells = (0..40).flat_map(|y| (0..120).map(move |x| (x, y)));
+        let inside: Vec<_> = cells.filter(|(x, y)| viewport.contains(*x, *y)).collect();
+        inside.first().copied().zip(inside.last().copied())
+    };
+    let send = |workbench: &mut Workbench, kind, (x, y): (u16, u16)| {
+        workbench.handle_input(&mouse(kind, x, y));
+        render_once(workbench, 120, 40);
+    };
+    let left = MouseButton::Left;
+    let click = |workbench: &mut Workbench, at| {
+        send(workbench, MouseEventKind::Down(left), at);
+        send(workbench, MouseEventKind::Up(left), at);
+    };
+
+    show(&mut workbench, 1, "a_long_field_name");
+    let (start, end) = popup(&workbench).expect("a popup");
+    let entry = (start.0 + 1 + 19, start.1 + 1);
+    click(&mut workbench, entry);
+    let hover = &workbench.store.state().ui.hover;
+    assert_eq!(hover.following.as_deref(), Some("Entry"));
+    assert_eq!(popup(&workbench), Some((start, end)));
+
+    // 里面那层短得多，窗口也不变小，鼠标还在里面。
+    show(&mut workbench, 5, "e");
+    assert_eq!(workbench.store.state().ui.hover.trail.len(), 1);
+    let (now, later) = popup(&workbench).unwrap();
+    assert!(now == start && later.0 >= end.0 && later.1 >= end.1);
+    // 点偏了不关；点第一行退回去。
+    click(&mut workbench, (start.0 + 1, later.1));
+    assert_eq!(workbench.store.state().ui.hover.trail.len(), 1);
+    click(&mut workbench, (start.0 + 2, start.1 + 1));
+    let hover = &workbench.store.state().ui.hover;
+    assert!(hover.trail.is_empty() && hover.is_active());
+
+    // 还没点进去时，点空处和以前一样：关掉，点到下面的代码上。
+    click(&mut workbench, (start.0 + 1, start.1 + 1));
+    assert!(popup(&workbench).is_none());
+    assert!(workbench.ui.hover_popup.shown.is_none());
+}
+
+#[test]
+fn the_mouse_can_travel_from_a_word_into_its_hover_popup() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "let entries = open();\n\n")]);
+    render_once(&mut workbench, 120, 40);
+    let layout = workbench.editor_pane_layout().unwrap();
+    // `entries` 从第 4 列到第 10 列，停在中间。
+    let (left, row) = (layout.content_area.x, layout.content_area.y);
+    let word = (left + 7, row);
+    let go = |workbench: &mut Workbench, (x, y): (u16, u16)| {
+        workbench.handle_input(&mouse(MouseEventKind::Moved, x, y));
+        workbench.tick();
+        render_once(workbench, 120, 40);
+        workbench.store.state().ui.hover.is_active()
+    };
+    let show = |workbench: &mut Workbench| {
+        go(workbench, word);
+        workbench.ui.hover_popup.last_anchor = Some(word);
+        workbench.dispatch_kernel(KernelAction::LspHover {
+            session: 1,
+            section: crate::kernel::state::HoverSection::Description,
+            blocks: vec![crate::kernel::services::ports::LspHoverBlock::Markdown(
+                "docs\n\nand more docs".to_string(),
+            )],
+        });
+        render_once(workbench, 120, 40);
+    };
+    let wait = |workbench: &mut Workbench| {
+        if let Some(leaving) = &mut workbench.ui.hover_popup.leaving {
+            leaving.until = Instant::now();
+        }
+        workbench.tick();
+        workbench.store.state().ui.hover.is_active()
+    };
+
+    // 在单词上怎么动、停多久都不关。
+    show(&mut workbench);
+    for x in [6, 5, 4, 8, 10] {
+        assert!(go(&mut workbench, (left + x, row)));
+        assert!(wait(&mut workbench), "column {x}");
+    }
+    // 斜着移到窗口里，经过的格子不关它；进去以后停多久都不关。
+    for at in [
+        (left + 11, row),
+        (left + 12, row),
+        (left + 12, row + 1),
+        (left + 13, row + 2),
+    ] {
+        assert!(go(&mut workbench, at), "{at:?}");
+    }
+    assert!(wait(&mut workbench));
+    assert!(workbench.ui.hover_popup.leaving.is_none());
+
+    // 移出去也等一会儿，不回来就关。
+    assert!(go(&mut workbench, (left + 60, row + 1)));
+    assert!(!wait(&mut workbench));
+
+    // 离开单词往别处去：不会因为一直在动就一直等。
+    show(&mut workbench);
+    assert!(go(&mut workbench, (left + 30, row)));
+    let until = workbench.ui.hover_popup.leaving.unwrap().until;
+    assert!(go(&mut workbench, (left + 40, row)));
+    assert_eq!(workbench.ui.hover_popup.leaving.unwrap().until, until);
+    // 往窗口靠近才多等。
+    assert!(go(&mut workbench, (left + 25, row)));
+    assert!(workbench.ui.hover_popup.leaving.unwrap().until > until);
+    assert!(!wait(&mut workbench));
+
+    // 滚轮、按键照样马上关。
+    show(&mut workbench);
+    workbench.handle_input(&mouse(MouseEventKind::ScrollDown, left + 60, row + 20));
+    assert!(!workbench.store.state().ui.hover.is_active());
+}
+
+#[test]
 fn a_refresh_that_falls_due_elsewhere_waits_for_the_editor() {
     let dir = tempdir().unwrap();
     let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "fn main() {}\n")]);

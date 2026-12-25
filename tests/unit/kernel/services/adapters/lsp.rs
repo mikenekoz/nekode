@@ -73,7 +73,7 @@ fn client() -> LspClient {
         root: PathBuf::from("."),
     };
     let ctx = KernelServiceHost::new(None).context();
-    LspClient::new(key, LaunchCommand::default(), ctx)
+    LspClient::new(key, PathBuf::from("."), LaunchCommand::default(), ctx)
 }
 
 const FILE: &str = "/tmp/a.rs";
@@ -294,14 +294,49 @@ fn clangd_is_only_asked_about_files_it_has_open() {
 }
 
 #[test]
+fn a_clicked_type_is_asked_about_where_it_is_written() {
+    let project = Project::new();
+    let digest = project.dir.path().join("digest.rs");
+    let at = DIGEST.find("Digest").unwrap();
+    let requests = ["textDocument/hover", "textDocument/definition"];
+    let follow = |server| {
+        let (mut client, rx) = connected_client();
+        client.server = server;
+        client.follow_hover(&digest, at, UTF8);
+        assert_eq!(sent(&rx), [""; 0], "nothing is being shown");
+        client.hover = Some(Arc::clone(&project.origin));
+        client.follow_hover(&digest, at, UTF8);
+        let origin = client.hover.clone().unwrap();
+        assert_eq!(
+            (&origin.home, &origin.path),
+            (&project.origin.home, &digest)
+        );
+        assert_eq!((origin.position.line, origin.position.character), (1, 9));
+        let methods = sent(&rx).into_iter();
+        let methods = methods.map(|sent| sent.rsplit(' ').next().unwrap().to_string());
+        methods.collect::<Vec<_>>()
+    };
+    assert_eq!(follow(LspServerKind::RustAnalyzer), requests);
+    // clangd 只回答打开着的文件，问完就关掉。
+    let opened = [
+        "textDocument/didOpen",
+        requests[0],
+        requests[1],
+        "textDocument/references",
+        "textDocument/didClose",
+    ];
+    assert_eq!(follow(LspServerKind::Clangd), opened);
+}
+
+#[test]
 fn slow_usages_are_given_up() {
     let (mut client, rx) = connected_client();
     ask_about_symbol(&mut client, &rx, FILE);
     client.give_up_slow_usages();
     assert_eq!(sent(&rx), [""; 0]);
     let origin = client.hover.clone().unwrap();
-    let asked_at = Instant::now() - Duration::from_millis(1100);
-    let kind = LspRequestKind::HoverUsages { origin, asked_at };
+    let until = Instant::now() - Duration::from_millis(100);
+    let kind = LspRequestKind::HoverUsages { origin, until };
     lock(&client.in_flight).insert(99, kind);
     client.give_up_slow_usages();
     assert_eq!(sent(&rx), ["cancel 99"]);
@@ -343,6 +378,12 @@ pub struct ValueId(u64);
 fn elsewhere(values: Values) {
     values.by_digest.clear();
 }
+
+struct Entry {
+    id: ValueId,
+}
+
+struct Marker;
 ";
 
 impl Project {
@@ -361,13 +402,14 @@ impl Project {
             unsaved: [(path.clone(), ropey::Rope::from_str(VALUES))]
                 .into_iter()
                 .collect(),
+            home: path.clone(),
             path,
             files: Default::default(),
             position: LspPosition {
                 line: 9,
                 character: 13,
             },
-            root,
+            project: root,
         });
         Self { dir, origin }
     }
@@ -452,6 +494,22 @@ fn an_implementation_is_placed_relative_to_the_current_file() {
 }
 
 #[test]
+fn other_crates_in_the_opened_folder_are_ours_too() {
+    let fixture = LaunchFixture::new();
+    let (service, _host) = fixture.service(LspLaunchSettings::default());
+    let opened = fixture.dir.path();
+    assert_eq!(service.project_of(&opened.join("crates/core")), opened);
+    let elsewhere = Path::new("/usr/lib/go/src");
+    assert_eq!(service.project_of(elsewhere), elsewhere);
+
+    let project = Project::new();
+    let is_own = |path: &str| project.origin.is_own(&project.dir.path().join(path));
+    assert!(is_own("crates/api/src/dtype.rs"));
+    assert!(!is_own(".cargo/registry/src/serde/lib.rs"));
+    assert!(!project.origin.is_own(Path::new("/usr/lib/map.rs")));
+}
+
+#[test]
 fn only_types_that_say_something_get_a_note() {
     let project = Project::new();
     let note = |line, name| {
@@ -459,29 +517,28 @@ fn only_types_that_say_something_get_a_note() {
         let kind = LspRequestKind::HoverType { origin, order: 1 };
         let answer = json!([project.place("digest.rs", line, name)]);
         let Some(Action::LspHoverTypes {
-            order: 1, notes, ..
+            order: 1,
+            mut notes,
+            ..
         }) = action_for(kind, answer, UTF8)
         else {
             panic!("expected type notes");
         };
-        let notes = notes
-            .into_iter()
-            .map(|note| (note.name, note.summary, note.comment));
-        notes.collect::<Vec<_>>()
+        assert!(notes.len() <= 1);
+        notes.pop()
     };
-    let digest = (
-        "Digest",
-        "Digest = [u8; 32]",
-        "What a value is computed from.",
-    );
-    let digest = (
-        digest.0.to_string(),
-        digest.1.to_string(),
-        digest.2.to_string(),
-    );
-    assert_eq!(note(1, "Digest"), [digest]);
-    // 没有注释，也不是别名。
-    assert_eq!(note(3, "ValueId"), []);
+    let digest = note(1, "Digest").unwrap();
+    assert_eq!(digest.name, "Digest");
+    assert_eq!(digest.summary.text, "Digest = [u8; 32]");
+    assert_eq!(digest.comment, "What a value is computed from.");
+    assert!(digest.members.is_empty() && digest.path.ends_with("digest.rs"));
+    // 没有注释，但看得到里面有什么。
+    let entry = note(9, "Entry").unwrap();
+    let members = entry.members.iter().map(|line| line.text.as_str());
+    let expected = ["struct Entry {", "    id: ValueId,", "}"];
+    assert_eq!(members.collect::<Vec<_>>(), expected);
+    // 光有个名字。
+    assert_eq!(note(13, "Marker"), None);
 }
 
 #[test]
@@ -491,7 +548,7 @@ fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
         let origin = Arc::clone(&project.origin);
         let kind = LspRequestKind::HoverUsages {
             origin,
-            asked_at: Instant::now(),
+            until: Instant::now(),
         };
         match action_for(kind, answer, UTF8) {
             Some(Action::LspHoverUsages {
@@ -702,7 +759,7 @@ fn usages_found_before_the_index_is_done_are_marked() {
         let origin = Arc::clone(&Project::new().origin);
         let kind = LspRequestKind::HoverUsages {
             origin,
-            asked_at: Instant::now(),
+            until: Instant::now(),
         };
         lock(&reader.in_flight).insert(1, kind);
         reader.on_response(Response::new_ok(1.into(), json!([])));

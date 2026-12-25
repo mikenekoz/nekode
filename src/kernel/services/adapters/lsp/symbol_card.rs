@@ -4,6 +4,7 @@ use super::convert::DefinitionTarget;
 use super::lock;
 use crate::kernel::editor::{
     outline_ancestors_at, CodeLine, OutlineItem, OutlineKind, SourceFile, Symbol, SymbolKind,
+    TypeDetail,
 };
 use crate::kernel::services::ports::lsp::{char_at_position, position_at_char};
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding};
@@ -32,14 +33,20 @@ impl FromIterator<(PathBuf, Rope)> for UnsavedFiles {
 /// 一次悬停是从哪里问起的。
 pub(super) struct HoverOrigin {
     pub session: i32,
-    /// 工程的根目录，外面的都是别人的代码。
-    pub root: PathBuf,
+    /// 自己的代码都在这个文件夹里。
+    pub project: PathBuf,
+    /// 用户正在看的文件，位置都相对它写。
+    pub home: PathBuf,
+    /// 问的是哪个文件里的哪个地方。在说明里点了类型名，就不是正在看的文件了。
     pub path: PathBuf,
     pub position: LspPosition,
     pub unsaved: UnsavedFiles,
-    /// 读过的文件。定义、类型和用到的地方常在同一个文件里，只解析一次。
-    pub files: Mutex<FxHashMap<PathBuf, Option<Arc<SourceFile>>>>,
+    pub files: SourceFiles,
 }
+
+/// 读过的文件，在说明里一层层点下去也接着用。定义、类型和用到的地方常在同一个文件里，
+/// 只解析一次。
+pub(super) type SourceFiles = Arc<Mutex<FxHashMap<PathBuf, Option<Arc<SourceFile>>>>>;
 
 /// 日志里不要写出整个文件。
 impl fmt::Debug for HoverOrigin {
@@ -59,6 +66,7 @@ impl HoverOrigin {
         encoding: LspPositionEncoding,
     ) -> (SymbolCard, SymbolQuestions) {
         let mut card = SymbolCard {
+            path: target.path.clone(),
             place: self.place(&target.path, target.anchor.line),
             ..Default::default()
         };
@@ -74,6 +82,8 @@ impl HoverOrigin {
         };
         questions.value_type = symbol.kind == SymbolKind::Local;
         questions.implementation = symbol.kind == SymbolKind::Abstract;
+        card.name = symbol.name;
+        card.is_function = matches!(symbol.kind, SymbolKind::Function | SymbolKind::Abstract);
         questions.usages = symbol.kind != SymbolKind::Local;
         let position = |at: &usize| position_at_char(file.rope(), *at, encoding);
         questions.type_names = symbol.type_names.iter().map(position).collect();
@@ -84,7 +94,7 @@ impl HoverOrigin {
         (card, questions)
     }
 
-    /// 只要自己工程里的，而且说得出点什么：有注释，或者是别名。
+    /// 只要自己工程里的，而且说得出点什么：有注释，或者看得到里面有什么。
     pub(super) fn type_note(
         &self,
         target: &DefinitionTarget,
@@ -93,19 +103,20 @@ impl HoverOrigin {
         if !self.is_own(&target.path) {
             return None;
         }
-        let (file, symbol) = self.symbol(target, encoding)?;
-        let says_something = symbol.is_alias || !symbol.comment.is_empty();
+        let (_, symbol) = self.symbol(target, encoding)?;
+        let says_something = symbol.detail != TypeDetail::NameOnly || !symbol.comment.is_empty();
         if symbol.kind != SymbolKind::Type || !says_something {
             return None;
         }
-        let at = char_at_position(file.rope(), target.anchor, encoding);
-        let name = file.rope().chars_at(at);
         Some(TypeNote {
-            name: name
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
-                .collect(),
+            name: symbol.name,
+            path: target.path.clone(),
             summary: symbol.summary,
             comment: symbol.comment,
+            members: match symbol.detail {
+                TypeDetail::HasMembers => symbol.signature,
+                _ => Vec::new(),
+            },
         })
     }
 
@@ -117,7 +128,7 @@ impl HoverOrigin {
         };
         let mut files: BTreeMap<(bool, PathBuf), Vec<u32>> = BTreeMap::new();
         for item in found {
-            let is_elsewhere = item.path != self.path;
+            let is_elsewhere = item.path != self.home;
             let lines = files.entry((is_elsewhere, item.path)).or_default();
             lines.push(item.line);
         }
@@ -177,7 +188,7 @@ impl HoverOrigin {
                 continue;
             }
             let row = UsageRow {
-                place: match path == self.path {
+                place: match path == self.home {
                     true => (line + 1).to_string(),
                     false => self.place(path, line),
                 },
@@ -206,7 +217,7 @@ impl HoverOrigin {
         Some((file, symbol))
     }
 
-    fn source(&self, path: &Path) -> Option<Arc<SourceFile>> {
+    pub(super) fn source(&self, path: &Path) -> Option<Arc<SourceFile>> {
         let mut files = lock(&self.files);
         let file = files.entry(path.to_path_buf()).or_insert_with(|| {
             let rope = match self.unsaved.0.get(path) {
@@ -218,15 +229,18 @@ impl HoverOrigin {
         file.clone()
     }
 
-    fn is_own(&self, path: &Path) -> bool {
-        path.starts_with(&self.root)
+    /// 点开头的文件夹里是装来的，例如 `.venv`；直接打开主目录时还有 `.cargo`。
+    pub(super) fn is_own(&self, path: &Path) -> bool {
+        let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
+        let inside = path.strip_prefix(&self.project);
+        inside.is_ok_and(|inside| !inside.iter().any(is_hidden))
     }
 
-    /// 从当前文件夹写起；不在里面的从工程的根目录写起，工程外面的只写最后两层。
+    /// 从当前文件夹写起；不在里面的从打开的文件夹写起，外面的只写最后两层。
     pub(super) fn place(&self, path: &Path, line: u32) -> String {
-        let here = self.path.parent().unwrap_or(&self.root);
+        let here = self.home.parent().unwrap_or(&self.project);
         let inside = path.strip_prefix(here);
-        let shown = match inside.or_else(|_| path.strip_prefix(&self.root)) {
+        let shown = match inside.or_else(|_| path.strip_prefix(&self.project)) {
             Ok(inside) => inside.display().to_string(),
             Err(_) => {
                 let name = path.file_name().unwrap_or_default();
@@ -238,7 +252,7 @@ impl HoverOrigin {
     }
 
     fn is_test_file(&self, path: &Path) -> bool {
-        let inside = path.strip_prefix(&self.root).unwrap_or(path);
+        let inside = path.strip_prefix(&self.project).unwrap_or(path);
         let is_test_folder = |name: &OsStr| name == "tests" || name == "test" || name == "testdata";
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         inside.iter().any(is_test_folder)

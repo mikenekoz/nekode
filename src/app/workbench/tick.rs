@@ -16,6 +16,7 @@ impl Workbench {
         changed |= self.poll_settings();
         changed |= self.store.tick();
         self.poll_lsp_refresh();
+        changed |= self.poll_left_hover();
         changed |= self.poll_idle_hover();
         self.with_lsp(|lsp| lsp.give_up_slow_usages());
         changed |= self.poll_definition_jump_highlight();

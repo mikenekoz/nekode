@@ -47,6 +47,8 @@ pub enum DocSpanKind {
     Added,
     /// 写错的公式。
     Invalid,
+    /// 能点，鼠标正停在上面。
+    Pointed,
 }
 
 /// 从 `display` 起的文字对应原文的 `source`，一直到下一条为止。
@@ -209,6 +211,7 @@ impl DocSpanKind {
             Self::Removed => style.bg(theme.deleted_word_bg),
             Self::Added => style.bg(theme.added_word_bg),
             Self::Invalid => style.fg(theme.error_fg),
+            Self::Pointed => style.add_mod(Mod::UNDERLINE),
             Self::Selection => Style::default()
                 .bg(theme.palette_selected_bg)
                 .fg(theme.palette_selected_fg),

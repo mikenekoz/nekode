@@ -1,11 +1,27 @@
 use super::*;
+use crate::kernel::editor::TypeName;
 use crate::kernel::symbol_card::SymbolCard;
 use std::collections::BTreeMap;
 
 fn code(text: &str) -> CodeLine {
     CodeLine {
         text: text.to_string(),
-        highlights: Vec::new(),
+        ..Default::default()
+    }
+}
+
+/// 一行代码，其中的 `names` 是类型名，写在源码的第 100、101…… 个字符处。
+fn linked(text: &str, names: &[&str]) -> CodeLine {
+    let names = names.iter().zip(100..).map(|(name, at)| {
+        let start = text.find(name).unwrap();
+        TypeName {
+            range: start..start + name.len(),
+            at,
+        }
+    });
+    CodeLine {
+        type_names: names.collect(),
+        ..code(text)
     }
 }
 
@@ -21,8 +37,10 @@ fn row(place: &str, function: &str, count: usize, text: &str) -> UsageRow {
 fn note(name: &str, summary: &str, comment: &str) -> TypeNote {
     TypeNote {
         name: name.to_string(),
-        summary: summary.to_string(),
+        path: PathBuf::from("digest.rs"),
+        summary: linked(summary, &[name]),
         comment: comment.to_string(),
+        members: Vec::new(),
     }
 }
 
@@ -32,9 +50,14 @@ fn field() -> HoverPopupState {
             "```rust\nby_digest: HashMap<[u8; 32], ValueId, Global>\n```".to_string(),
         ),
         card: Some(SymbolCard {
-            signature: vec![code("by_digest: HashMap<Digest, ValueId>")],
+            name: "by_digest".to_string(),
+            path: PathBuf::from("values.rs"),
+            signature: vec![linked(
+                "by_digest: HashMap<Digest, ValueId>",
+                &["Digest", "ValueId"],
+            )],
             place: "values.rs:97".to_string(),
-            comment: String::new(),
+            ..Default::default()
         }),
         types: BTreeMap::from([
             (
@@ -128,6 +151,21 @@ fn a_local_variable_shows_what_the_server_says() {
         ..Default::default()
     };
     assert_eq!(shown(&hover, 80), ["let id: ValueId  values.rs:133"]);
+    // 第一行里的类型名和下面列出来的一样能点。
+    assert_eq!(link(&hover, 0, "ValueId"), None);
+    let mut hover = hover;
+    let types = vec![
+        note("Value", "Value struct", "Docs."),
+        note("ValueId", "ValueId(u64)", ""),
+    ];
+    hover.types.insert(0, types);
+    let to = Some(HoverLink::Type {
+        name: "ValueId".to_string(),
+        path: PathBuf::from("digest.rs"),
+        at: 100,
+    });
+    assert_eq!(link(&hover, 0, "ValueId"), to);
+    assert_eq!(link(&hover, 0, "let"), None);
 }
 
 #[test]
@@ -169,4 +207,118 @@ fn only_the_first_types_are_shown_and_long_comments_are_cut() {
         .collect();
     assert_eq!(notes.len(), 6);
     assert!(notes[1].ends_with('…') && !notes[0].ends_with('…'));
+}
+
+/// `Entry` 有三个成员，其中 `ValueInfo` 能点。
+fn entry(comment: &str) -> TypeNote {
+    TypeNote {
+        members: vec![
+            linked("struct Entry {", &["Entry"]),
+            linked("    info: ValueInfo,", &["ValueInfo"]),
+            code("    ready: bool,"),
+            code("}"),
+        ],
+        ..note("Entry", "Entry struct", comment)
+    }
+}
+
+#[test]
+fn the_members_of_a_fields_type_are_listed() {
+    let mut hover = field();
+    hover.usages = None;
+    let id = note("ValueId", "ValueId(u64)", "A value.");
+    hover.types = BTreeMap::from([(0, vec![id]), (1, vec![entry("What is held.")])]);
+    let expected = [
+        "ValueId(u64)",
+        "    A value.",
+        "",
+        "What is held.",
+        "struct Entry {",
+        "    info: ValueInfo,",
+        "    ready: bool,",
+        "}",
+    ];
+    assert_eq!(shown(&hover, 80)[2..], expected);
+
+    // 函数的类型只写一句话，没有注释的不写。
+    hover.card.as_mut().unwrap().is_function = true;
+    let expected = [
+        "ValueId(u64)",
+        "    A value.",
+        "Entry struct",
+        "    What is held.",
+    ];
+    assert_eq!(shown(&hover, 80)[2..], expected);
+    hover.types.insert(1, vec![entry("")]);
+    assert_eq!(shown(&hover, 80)[2..], expected[..2]);
+}
+
+#[test]
+fn types_that_do_not_fit_are_only_named() {
+    let mut hover = field();
+    hover.usages = None;
+    let long = |name: &str| TypeNote {
+        members: vec![code("a line"); 10],
+        ..note(name, &format!("{name} struct"), "Docs.")
+    };
+    hover.types = BTreeMap::from([(0, vec![long("A"), long("B")])]);
+    let lines = shown(&hover, 80);
+    assert_eq!(lines.iter().filter(|line| *line == "a line").count(), 10);
+    assert_eq!(lines[lines.len() - 2..], ["B struct", "    Docs."]);
+}
+
+/// 写着 `text` 的地方，点了去哪里。
+fn link(hover: &HoverPopupState, row: usize, text: &str) -> Option<HoverLink> {
+    let shown = lay_out(hover, 80, 4);
+    let line = &shown.lines[row].text;
+    let column = line[..line.find(text).unwrap()].width() as u32;
+    let first = shown.link_at(row, column).map(|(link, _)| link.clone());
+    let last = shown.link_at(row, column + text.width() as u32 - 1);
+    assert_eq!(first.as_ref(), last.map(|(link, _)| link));
+    first
+}
+
+#[test]
+fn type_names_can_be_clicked() {
+    let mut hover = field();
+    hover.types.insert(3, vec![entry("")]);
+    let to = |name: &str, path: &str, at| {
+        let (name, path) = (name.to_string(), PathBuf::from(path));
+        Some(HoverLink::Type { name, path, at })
+    };
+    assert_eq!(link(&hover, 0, "Digest"), to("Digest", "values.rs", 100));
+    assert_eq!(link(&hover, 0, "ValueId"), to("ValueId", "values.rs", 101));
+    assert_eq!(link(&hover, 0, "HashMap"), None);
+    assert_eq!(link(&hover, 0, "values.rs"), None);
+    let lines = shown(&hover, 80);
+    let row = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+    assert_eq!(
+        link(&hover, row("ValueId(u64)"), "ValueId"),
+        to("ValueId", "digest.rs", 100)
+    );
+    assert_eq!(
+        link(&hover, row("info: "), "ValueInfo"),
+        to("ValueInfo", "digest.rs", 100)
+    );
+    // 说的就是这个类型时，它自己的名字不用点。
+    hover.card.as_mut().unwrap().name = "Digest".to_string();
+    assert_eq!(link(&hover, 0, "Digest"), None);
+}
+
+#[test]
+fn the_first_line_leads_back() {
+    let level = |name: &str| HoverPopupState {
+        name: Some(name.to_string()),
+        ..field()
+    };
+    let mut hover = level("ValueInfo");
+    hover.trail = vec![field(), level("Entry")];
+    let lines = shown(&hover, 80);
+    assert_eq!(lines[0], "by_digest › Entry › ValueInfo");
+    assert!(lines[1].starts_with("──") && lines[2].ends_with("  values.rs:97"));
+    assert_eq!(link(&hover, 0, "by_digest"), Some(HoverLink::Back(0)));
+    assert_eq!(link(&hover, 0, "Entry"), Some(HoverLink::Back(1)));
+    assert_eq!(link(&hover, 0, "ValueInfo"), None);
+    let narrow = lay_out(&hover, 20, 4);
+    assert_eq!(narrow.lines[0].text, "…Entry › ValueInfo");
 }

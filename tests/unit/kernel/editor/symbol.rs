@@ -89,6 +89,7 @@ fn functions_leave_out_the_body() {
     let expected = "pub fn open(\n    &mut self,\n    info: Info,\n) -> (ValueId, bool)\nwhere\n    Self: Sized";
     assert_eq!(signature(&open), expected);
     assert_eq!(open.comment, "Hold it.");
+    assert_eq!(open.kind, SymbolKind::Function);
     assert_eq!(types(RUST, &open), ["Info", "ValueId", "Sized"]);
     assert_eq!(symbol("a.rs", RUST, "get").kind, SymbolKind::Abstract);
 }
@@ -98,34 +99,38 @@ fn types_are_summed_up_in_one_line() {
     let summary = |file, source, name| {
         let symbol = symbol(file, source, name);
         assert_eq!(symbol.kind, SymbolKind::Type);
-        (symbol.summary, symbol.is_alias)
+        (symbol.summary.text, symbol.detail)
     };
-    let expect = |text: &str, is_alias| (text.to_string(), is_alias);
+    let expect = |text: &str, detail| (text.to_string(), detail);
+    use TypeDetail::{Complete, HasMembers, NameOnly};
     assert_eq!(
         summary("a.rs", RUST, "Digest"),
-        expect("Digest = [u8; 32]", true)
+        expect("Digest = [u8; 32]", Complete)
     );
     assert_eq!(
         summary("a.rs", RUST, "ValueId"),
-        expect("ValueId(u64)", false)
+        expect("ValueId(u64)", Complete)
     );
     assert_eq!(
         summary("a.rs", RUST, "Values"),
-        expect("Values struct", false)
+        expect("Values struct", HasMembers)
     );
     assert_eq!(
         summary("a.go", GO, "Key struct"),
-        expect("Key struct", false)
+        expect("Key struct", HasMembers)
     );
-    assert_eq!(summary("a.go", GO, "Dir"), expect("Dir string", true));
-    assert_eq!(summary("a.h", C, "Window;"), expect("Window struct", false));
+    assert_eq!(summary("a.go", GO, "Dir"), expect("Dir string", Complete));
+    assert_eq!(
+        summary("a.h", C, "Window;"),
+        expect("Window struct", NameOnly)
+    );
     assert_eq!(
         summary("a.h", C, "Stamp"),
-        expect("Stamp = unsigned int", true)
+        expect("Stamp = unsigned int", Complete)
     );
     assert_eq!(
         summary("a.h", C, "Callback"),
-        expect("void (*Callback) (int code)", true)
+        expect("void (*Callback) (int code)", Complete)
     );
     let id = symbol("a.rs", RUST, "ValueId");
     assert_eq!(id.comment, "A value of one rank.\nIds are not reused.");
@@ -264,9 +269,9 @@ fn a_long_struct_only_shows_its_beginning() {
     let source = format!("struct Long {{\n{fields}}}\n");
     let shown = signature(&symbol("a.rs", &source, "Long"));
     let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), 10);
-    assert_eq!((lines[0], lines[7]), ("struct Long {", "    field6: u8,"));
-    assert_eq!(lines[8..], ["    …", "}"]);
+    assert_eq!(lines.len(), 14);
+    assert_eq!((lines[0], lines[11]), ("struct Long {", "    field10: u8,"));
+    assert_eq!(lines[12..], ["    …", "}"]);
 }
 
 #[test]
@@ -276,4 +281,65 @@ fn a_place_without_a_declaration_has_no_symbol() {
     let file = file("a.rs", "// only a comment\n").unwrap();
     assert_eq!(file.symbol_at(3), None);
     assert_eq!(file.symbol_at(999), None);
+}
+
+/// 一行里能点的类型名，以及它们在源码里是不是真的写在那里。
+fn type_names(source: &str, line: &CodeLine) -> Vec<String> {
+    let names = line.type_names.iter().map(|name| {
+        let shown = line.text[name.range.clone()].to_string();
+        let there: String = source
+            .chars()
+            .skip(name.at)
+            .take(shown.chars().count())
+            .collect();
+        assert_eq!(shown, there);
+        shown
+    });
+    names.collect()
+}
+
+#[test]
+fn type_names_know_where_they_are_written() {
+    // 前面有中文，字符数和字节数不一样。
+    let source = format!("// 按摘要找\n{RUST}");
+    let field = symbol("a.rs", &source, "by_digest");
+    assert_eq!(
+        type_names(&source, &field.signature[0]),
+        ["HashMap", "Digest", "ValueId"]
+    );
+    let open = symbol("a.rs", &source, "open");
+    assert_eq!(type_names(&source, &open.signature[2]), ["Info"]);
+    assert_eq!(type_names(&source, &open.signature[3]), ["ValueId"]);
+
+    let values = symbol("a.rs", &source, "Values");
+    let lines = values
+        .signature
+        .iter()
+        .map(|line| type_names(&source, line).join(" "));
+    let expected = [
+        "Values",
+        "BTreeMap ValueId Entry",
+        "",
+        "HashMap Digest ValueId",
+        "",
+        "",
+    ];
+    assert_eq!(lines.collect::<Vec<_>>(), expected);
+    assert_eq!(type_names(&source, &values.summary), ["Values"]);
+    let field = symbol("a.go", GO, "idleConn");
+    // 对齐用的空格去掉以后，位置也跟着挪。
+    assert_eq!(type_names(GO, &field.signature[0]), ["Key", "Conn"]);
+}
+
+#[test]
+fn functions_are_told_apart_from_fields() {
+    let source = "struct A {\n  int count;\n  Window *(*find) (int id);\n};\nWindow *get (int id);\nWindow *current;\n";
+    for (name, kind) in [
+        ("count", SymbolKind::Other),
+        ("get", SymbolKind::Function),
+        ("current", SymbolKind::Other),
+        ("A {", SymbolKind::Type),
+    ] {
+        assert_eq!(symbol("a.h", source, name).kind, kind, "{name}");
+    }
 }

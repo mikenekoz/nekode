@@ -141,6 +141,15 @@ impl LspService {
         })
     }
 
+    /// 打开的整个文件夹：里面常有好几个 crate、好几个模块，互相用到的都是自己的代码。
+    /// 服务器的根目录在它外面时，就只算那个目录。
+    fn project_of(&self, root: &Path) -> PathBuf {
+        match root.starts_with(&self.workspace_root) {
+            true => self.workspace_root.clone(),
+            false => root.to_path_buf(),
+        }
+    }
+
     /// 管 `path` 的那个服务器；不是源码文件，或者没有装服务器时为空。
     pub fn client_for(&mut self, path: &Path) -> Option<&mut LspClient> {
         let key = self.roots.client_key(&self.workspace_root, path)?;
@@ -163,7 +172,8 @@ impl LspService {
                 });
                 return None;
             };
-            let client = LspClient::new(key.clone(), launch, self.ctx.clone());
+            let project = self.project_of(&key.root);
+            let client = LspClient::new(key.clone(), project, launch, self.ctx.clone());
             self.clients.insert(key.clone(), client);
         }
         self.clients.get_mut(&key)
@@ -240,6 +250,8 @@ impl Service for LspService {
 pub struct LspClient {
     server: LspServerKind,
     root: PathBuf,
+    /// 自己的代码都在这个文件夹里。
+    project: PathBuf,
     launch: LaunchCommand,
     ctx: KernelServiceContext,
     process: Option<LspProcess>,
@@ -256,10 +268,16 @@ pub struct LspClient {
 }
 
 impl LspClient {
-    fn new(key: LspClientKey, launch: LaunchCommand, ctx: KernelServiceContext) -> Self {
+    fn new(
+        key: LspClientKey,
+        project: PathBuf,
+        launch: LaunchCommand,
+        ctx: KernelServiceContext,
+    ) -> Self {
         Self {
             server: key.server,
             root: key.root,
+            project,
             launch,
             ctx,
             process: None,

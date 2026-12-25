@@ -62,6 +62,12 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
     render_drag_preview(workbench, backend, area);
     workbench.render_picture_viewer(backend, area);
 
+    let ui = &workbench.store.state().ui;
+    let shows_hover =
+        workbench.shows_cursor_popups() && ui.hover.is_active() && !ui.completion.visible;
+    if !shows_hover {
+        workbench.ui.hover_popup.hide();
+    }
     if workbench.shows_cursor_popups() {
         if workbench.store.state().ui.signature_help.text.is_some() {
             let mut painter = Painter::new();
@@ -72,14 +78,13 @@ pub(super) fn render(workbench: &mut Workbench, backend: &mut dyn Backend, area:
             let mut painter = Painter::new();
             workbench.paint_completion_popup(&mut painter, area);
             backend.draw(area, painter.cmds());
-        } else if workbench.store.state().ui.hover.is_active() {
+        } else if shows_hover {
             let mut painter = Painter::new();
             workbench.paint_hover_popup(&mut painter, area);
             backend.draw(area, painter.cmds());
         }
     } else {
         // 没画出来的小窗不能再接着滚轮。
-        workbench.ui.hover_popup.viewport.hide();
         workbench.ui.completion_doc.viewport.hide();
     }
 

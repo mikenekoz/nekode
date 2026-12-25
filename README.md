@@ -328,7 +328,7 @@ To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes
   * Scroll with the wheel, or sideways with a side wheel or `Shift + wheel`; steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
-  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second.
+  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second. Hovering a field or a variable also lists what is in its type. Click a type name in the popup to see that type in place, and a name in the first line to go back.
   * Right-click menu: Cut, Copy, Copy with Location, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
 

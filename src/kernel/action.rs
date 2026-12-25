@@ -133,6 +133,14 @@ pub enum Action {
         session: i32,
         usages: Usages,
     },
+    /// 在悬浮窗里点了一个类型名，已经去问了。
+    LspHoverFollow {
+        name: String,
+    },
+    /// 退回到点过来的第 `depth` 层。
+    LspHoverBack {
+        depth: usize,
+    },
     LspDefinition {
         path: PathBuf,
         line: u32,

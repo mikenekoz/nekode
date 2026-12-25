@@ -232,6 +232,77 @@ fn a_symbol_card_asks_on_and_waits_for_the_usages() {
 }
 
 #[test]
+fn clicking_types_goes_in_and_out() {
+    let (mut store, path) = store_with_rust_file();
+    let card = |session, name: &str| Action::LspHoverCard {
+        session,
+        path: path.clone(),
+        card: SymbolCard {
+            name: name.to_string(),
+            ..Default::default()
+        },
+        questions: SymbolQuestions::default(),
+    };
+    let usages = |session, total| Action::LspHoverUsages {
+        session,
+        usages: Usages {
+            total,
+            ..Default::default()
+        },
+    };
+    let follow = |name: &str| Action::LspHoverFollow {
+        name: name.to_string(),
+    };
+    let nothing = |session| Action::LspHover {
+        session,
+        section: HoverSection::Description,
+        blocks: Vec::new(),
+    };
+    let levels = |store: &Store| {
+        let hover = &store.state.ui.hover;
+        let levels = hover.trail.iter().chain([hover]);
+        levels
+            .map(|level| level.title().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let _ = store.dispatch(card(1, "entries"));
+    let _ = store.dispatch(usages(1, 7));
+    let _ = store.dispatch(follow("Entry"));
+    // 说明到了才换过去。
+    assert!(!store.dispatch(nothing(5)).state_changed);
+    assert_eq!(levels(&store), ["entries"]);
+    let _ = store.dispatch(card(5, "Entry"));
+    let _ = store.dispatch(follow("Info"));
+    let _ = store.dispatch(card(9, "ValueInfo"));
+    // 点的是别名，写的还是点的那个名字。
+    assert_eq!(levels(&store), ["entries", "Entry", "Info"]);
+    assert_eq!(store.state.ui.hover.root, 1);
+
+    assert!(
+        store
+            .dispatch(Action::LspHoverBack { depth: 0 })
+            .state_changed
+    );
+    assert_eq!(levels(&store), ["entries"]);
+    // 里面那层用在哪里，晚到了不算在外面这层上。
+    assert!(!store.dispatch(usages(9, 3)).state_changed);
+    assert_eq!(store.state.ui.hover.usages.as_ref().unwrap().total, 7);
+    assert!(
+        !store
+            .dispatch(Action::LspHoverBack { depth: 0 })
+            .state_changed
+    );
+
+    // 接着点，或者停到别处，都照常。
+    let _ = store.dispatch(follow("Entry"));
+    let _ = store.dispatch(card(12, "Entry"));
+    assert_eq!(levels(&store), ["entries", "Entry"]);
+    let _ = store.dispatch(card(15, "other"));
+    assert_eq!(levels(&store), ["other"]);
+}
+
+#[test]
 fn signature_help_lives_as_long_as_the_cursor_is_in_the_call() {
     let (mut store, _) = store_with_rust_file();
     let press = |store: &mut Store, command| {

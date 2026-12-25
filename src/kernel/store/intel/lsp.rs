@@ -227,26 +227,12 @@ impl super::super::Store {
         any_changed
     }
 
-    /// 更新悬停浮层。`session` 比当前的旧就丢掉；是新一次悬停则先清掉上一次的内容。
     fn update_hover(
         &mut self,
         session: i32,
         update: impl FnOnce(&mut HoverPopupState),
     ) -> DispatchResult {
-        let hover = &mut self.state.ui.hover;
-        if session < hover.session {
-            return DispatchResult::changed(false);
-        }
-        let before = hover.clone();
-        if session != hover.session {
-            *hover = HoverPopupState {
-                session,
-                problems: hover.problems.take(),
-                ..Default::default()
-            };
-        }
-        update(hover);
-        DispatchResult::changed(*hover != before)
+        DispatchResult::changed(self.state.ui.hover.update(session, update))
     }
 
     fn handle_server_capabilities(
@@ -537,7 +523,7 @@ impl super::super::Store {
                     hover.card = Some(card);
                     hover.awaits_usages = awaits_usages;
                 });
-                if self.state.ui.hover.session == session {
+                if result.state_changed {
                     result.effects.push(Effect::LspHoverDetailsRequest {
                         path,
                         session,
@@ -545,6 +531,13 @@ impl super::super::Store {
                     });
                 }
                 result
+            }
+            Action::LspHoverFollow { name } => {
+                self.state.ui.hover.following = Some(name);
+                DispatchResult::changed(false)
+            }
+            Action::LspHoverBack { depth } => {
+                DispatchResult::changed(self.state.ui.hover.go_back(depth))
             }
             Action::LspHoverTypes {
                 session,

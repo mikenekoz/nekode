@@ -1,7 +1,7 @@
 //! 从语法树看一个符号是怎么声明的：源码里的写法、注释，以及写法里提到的类型。
 //! 只认 Rust、Go 和 C/C++。
 
-use super::outline::{outline_of, OutlineItem};
+use super::outline::{function_declarator, outline_of, OutlineItem};
 use super::syntax::{highlight_lines, is_comment_kind, HighlightSpan, SyntaxTrees};
 use super::LanguageId;
 use ropey::Rope;
@@ -12,7 +12,7 @@ use tree_sitter::Node;
 /// 再大的文件多半是生成的，解析它不值得让人等。
 const MAX_BYTES: usize = 2 << 20;
 /// 声明最多显示这么多行，长的结构体只看开头。
-const MAX_SIGNATURE_LINES: usize = 10;
+const MAX_SIGNATURE_LINES: usize = 14;
 /// 一个声明里最多看这么多种类型。
 const MAX_TYPE_NAMES: usize = 6;
 const MAX_SUMMARY_CHARS: usize = 80;
@@ -22,6 +22,16 @@ const MAX_SUMMARY_CHARS: usize = 80;
 pub struct CodeLine {
     pub text: String,
     pub highlights: Vec<HighlightSpan>,
+    /// 写着类型名的地方，从前到后。
+    pub type_names: Vec<TypeName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeName {
+    /// 在这一行的哪几个字节。
+    pub range: Range<usize>,
+    /// 在源码里是第几个字符。
+    pub at: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,23 +43,36 @@ pub enum SymbolKind {
     Type,
     /// 只有声明的方法，做什么要看谁实现了它。
     Abstract,
-    /// 字段、函数、宏、全局变量。
+    Function,
+    /// 字段、宏、全局变量。
     Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub kind: SymbolKind,
+    pub name: String,
     /// 源码里的写法，不含函数体。
     pub signature: Vec<CodeLine>,
     /// 去掉了注释符号的注释。
     pub comment: String,
-    /// 写法里提到的类型在第几个字符。
+    /// 写法里提到的各种类型在第几个字符，同一种只算一次。
     pub type_names: Vec<usize>,
     /// 类型的一句话写法，例如 `ValueDigest = [u8; 32]`。
-    pub summary: String,
-    /// 类型的别名：没有注释，写法本身也说明了它是什么。
-    pub is_alias: bool,
+    pub summary: CodeLine,
+    pub detail: TypeDetail,
+}
+
+/// 类型的一句话写法说清楚了多少。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TypeDetail {
+    /// 只有名字，里面是什么这里看不到。
+    #[default]
+    NameOnly,
+    /// 别名、元组结构体：一句话就说完了。
+    Complete,
+    /// 要看有哪些字段、哪几种取值。
+    HasMembers,
 }
 
 /// 一份源码和它的语法树。
@@ -84,7 +107,7 @@ impl SourceFile {
 
     /// 第 `row` 行，去掉缩进。
     pub fn line(&self, row: usize) -> CodeLine {
-        let line = self.code_lines(row..row + 1).pop().unwrap_or_default();
+        let line = self.code_lines(row..row + 1, &[]).pop().unwrap_or_default();
         let indent = line.text.len() - line.text.trim_start().len();
         line.slice(indent..line.text.len())
     }
@@ -98,34 +121,40 @@ impl SourceFile {
             .rev()
             .find_map(|depth| Some((depth, kind_of(depth)?)))?;
         let node = path[depth];
+        let name = self.word_at(byte);
         if kind == SymbolKind::Local {
             return Some(Symbol {
                 kind,
+                name,
                 signature: Vec::new(),
                 comment: String::new(),
                 type_names: Vec::new(),
-                summary: String::new(),
-                is_alias: false,
+                summary: CodeLine::default(),
+                detail: TypeDetail::NameOnly,
             });
         }
 
         let whole = whole_declaration(node, &path[..depth]);
         let end = body_of(node).map_or(node.end_byte(), |body| body.start_byte());
-        let name = self.word_at(byte);
-        let (summary, is_alias) = match kind {
-            SymbolKind::Type => self.summary(node, &name),
+        let types = self.types_in(whole, end);
+        let (summary, detail) = match kind {
+            SymbolKind::Type => {
+                let (text, detail) = self.summary(node, &name);
+                (self.with_type_names(text, &types), detail)
+            }
             _ => Default::default(),
         };
         Some(Symbol {
             kind,
-            signature: self.signature(whole.start_byte()..end, kind),
+            signature: self.signature(whole.start_byte()..end, kind, &types),
             comment: self.comment(whole),
             type_names: match kind {
                 SymbolKind::Type => Vec::new(),
-                _ => self.type_names(node, end, &name),
+                _ => self.different_types(&types, &name),
             },
+            name,
             summary,
-            is_alias,
+            detail,
         })
     }
 
@@ -146,20 +175,38 @@ impl SourceFile {
             .collect()
     }
 
-    fn code_lines(&self, rows: Range<usize>) -> Vec<CodeLine> {
+    /// `types` 是可能写在这几行里的类型名。
+    fn code_lines(&self, rows: Range<usize>, types: &[Range<usize>]) -> Vec<CodeLine> {
         let rows = rows.start..rows.end.min(self.rope.len_lines());
         let whole = |_| 0..usize::MAX;
         let highlights =
             highlight_lines(self.language, &self.trees, &self.rope, rows.clone(), whole);
         let lines = rows.zip(highlights).map(|(row, highlights)| {
             let text = self.rope.line(row).to_string();
-            let line = CodeLine { text, highlights };
+            let start = self.rope.line_to_byte(row);
+            let here = types.iter().filter(|name| {
+                (start..start + text.len()).contains(&name.start) && name.end <= start + text.len()
+            });
+            let type_names = here.map(|name| TypeName {
+                range: name.start - start..name.end - start,
+                at: self.rope.byte_to_char(name.start),
+            });
+            let line = CodeLine {
+                type_names: type_names.collect(),
+                text,
+                highlights,
+            };
             line.slice(0..line.text.trim_end().len())
         });
         lines.collect()
     }
 
-    fn signature(&self, bytes: Range<usize>, kind: SymbolKind) -> Vec<CodeLine> {
+    fn signature(
+        &self,
+        bytes: Range<usize>,
+        kind: SymbolKind,
+        types: &[Range<usize>],
+    ) -> Vec<CodeLine> {
         let text = self.text(bytes.clone());
         let is_extra = |ch: char| ch.is_whitespace() || matches!(ch, ';' | ',' | '{');
         let place = |byte: usize| {
@@ -171,7 +218,7 @@ impl SourceFile {
         let blank = |line: &str| line.len() - line.trim_start().len();
         let indent = blank(&self.rope.line(first).to_string());
         let shown = |rows: Range<usize>| {
-            let lines = rows.clone().zip(self.code_lines(rows));
+            let lines = rows.clone().zip(self.code_lines(rows, types));
             lines.map(|(row, line)| {
                 let start = if row == first {
                     from
@@ -242,70 +289,115 @@ impl SourceFile {
         clean_comment(&comments.join("\n"))
     }
 
-    fn type_names(&self, node: Node<'_>, end: usize, own: &str) -> Vec<usize> {
-        let mut seen = vec![own.to_string(), "Self".to_string()];
+    /// `node` 里直到 `end` 为止的所有类型名，从前到后。
+    fn types_in(&self, node: Node<'_>, end: usize) -> Vec<Range<usize>> {
         let mut found = Vec::new();
         let mut waiting = vec![node];
         while let Some(node) = waiting.pop() {
-            if node.start_byte() >= end || found.len() == MAX_TYPE_NAMES {
+            if node.start_byte() >= end {
                 continue;
             }
             if node.kind() == "type_identifier" {
-                let name = self.text(node.byte_range());
-                if !seen.contains(&name) {
-                    seen.push(name);
-                    found.push(self.rope.byte_to_char(node.start_byte()));
-                }
+                found.push(node.byte_range());
                 continue;
             }
-            // Go 的方法属于哪个类型，看着调用的地方就知道。
-            let receiver = node.child_by_field_name("receiver");
-            let is_method = node.kind() == "method_declaration";
             let mut cursor = node.walk();
-            let children: Vec<_> = node
-                .named_children(&mut cursor)
-                .filter(|child| !is_method || Some(*child) != receiver)
-                .collect();
+            let children: Vec<_> = node.named_children(&mut cursor).collect();
             waiting.extend(children.into_iter().rev());
         }
         found
     }
 
-    /// 类型的一句话写法，以及它是不是别名。
-    fn summary(&self, node: Node<'_>, name: &str) -> (String, bool) {
+    /// 各种类型第一次出现在第几个字符，不算自己。
+    fn different_types(&self, types: &[Range<usize>], own: &str) -> Vec<usize> {
+        let mut seen = vec![own.to_string(), "Self".to_string()];
+        let mut found = Vec::new();
+        for name in types {
+            let text = self.text(name.clone());
+            // Go 的方法属于哪个类型，看着调用的地方就知道。
+            let is_receiver = self.is_go_receiver(name.start);
+            if !is_receiver && !seen.contains(&text) && found.len() < MAX_TYPE_NAMES {
+                seen.push(text);
+                found.push(self.rope.byte_to_char(name.start));
+            }
+        }
+        found
+    }
+
+    fn is_go_receiver(&self, byte: usize) -> bool {
+        if self.language != LanguageId::Go {
+            return false;
+        }
+        let path = path_to(self.trees.main.root_node(), byte);
+        path.windows(2).any(|pair| {
+            pair[0].kind() == "method_declaration"
+                && pair[0].child_by_field_name("receiver") == Some(pair[1])
+        })
+    }
+
+    /// 一句话的写法是重新拼的，在里面找出各个类型名。
+    fn with_type_names(&self, text: String, types: &[Range<usize>]) -> CodeLine {
+        let mut line = CodeLine {
+            text,
+            ..Default::default()
+        };
+        let mut from = 0;
+        for name in types {
+            let word = self.text(name.clone());
+            let Some(start) = find_word(&line.text[from..], &word) else {
+                continue;
+            };
+            let range = from + start..from + start + word.len();
+            from = range.end;
+            line.type_names.push(TypeName {
+                range,
+                at: self.rope.byte_to_char(name.start),
+            });
+        }
+        line
+    }
+
+    /// 类型的一句话写法。
+    fn summary(&self, node: Node<'_>, name: &str) -> (String, TypeDetail) {
+        use TypeDetail::{Complete, HasMembers, NameOnly};
         let field = |name: &str| node.child_by_field_name(name);
-        let is = |what: &str| (format!("{name} {what}"), false);
-        let alias = |target: String| (shortened(format!("{name} = {target}")), true);
+        let is = |what: &str, has_members: bool| {
+            let detail = if has_members { HasMembers } else { NameOnly };
+            (format!("{name} {what}"), detail)
+        };
+        let has_body = field("body").is_some();
+        let alias = |target: String| (shortened(format!("{name} = {target}")), Complete);
         match node.kind() {
             "struct_item" => match field("body") {
                 Some(body) if body.kind() == "ordered_field_declaration_list" => {
                     let fields = self.text_of(body).replace("pub ", "");
-                    (shortened(format!("{name}{fields}")), false)
+                    (shortened(format!("{name}{fields}")), Complete)
                 }
-                _ => is("struct"),
+                _ => is("struct", has_body),
             },
-            "enum_item" | "enum_specifier" => is("enum"),
-            "union_item" | "union_specifier" => is("union"),
-            "trait_item" => is("trait"),
-            "struct_specifier" => is("struct"),
-            "class_specifier" => is("class"),
+            "enum_item" | "enum_specifier" => is("enum", has_body),
+            "union_item" | "union_specifier" => is("union", has_body),
+            "trait_item" => is("trait", has_body),
+            "struct_specifier" => is("struct", has_body),
+            "class_specifier" => is("class", has_body),
             "type_item" | "type_alias" | "alias_declaration" => match field("type") {
                 Some(target) => alias(self.text_of(target)),
-                None => is("type"),
+                None => is("type", false),
             },
             "type_spec" => match field("type") {
-                Some(target) if target.kind() == "struct_type" => is("struct"),
-                Some(target) if target.kind() == "interface_type" => is("interface"),
-                Some(target) => (shortened(format!("{name} {}", self.text_of(target))), true),
-                None => is("type"),
+                Some(target) if target.kind() == "struct_type" => is("struct", true),
+                Some(target) if target.kind() == "interface_type" => is("interface", true),
+                Some(target) => {
+                    let text = format!("{name} {}", self.text_of(target));
+                    (shortened(text), Complete)
+                }
+                None => is("type", false),
             },
             "type_definition" => match (field("type"), field("declarator")) {
-                (Some(target), _)
-                    if target.kind().ends_with("_specifier")
-                        && target.kind() != "sized_type_specifier" =>
-                {
-                    is(target.kind().trim_end_matches("_specifier"))
-                }
+                (Some(target), _) if is_c_record(target) => is(
+                    target.kind().trim_end_matches("_specifier"),
+                    target.child_by_field_name("body").is_some(),
+                ),
                 (Some(target), Some(own)) if own.kind() == "type_identifier" => {
                     alias(self.text_of(target))
                 }
@@ -313,10 +405,10 @@ impl SourceFile {
                 _ => {
                     let text = self.text_of(node);
                     let text = text.trim_start_matches("typedef ").trim_end_matches(';');
-                    (shortened(text.to_string()), true)
+                    (shortened(text.to_string()), Complete)
                 }
             },
-            _ => is("type"),
+            _ => is("type", false),
         }
     }
 }
@@ -332,9 +424,17 @@ impl CodeLine {
                 kind: span.kind,
             })
         });
+        let type_names = self.type_names.iter();
+        let type_names = type_names
+            .filter(|name| part.start <= name.range.start && name.range.end <= part.end)
+            .map(|name| TypeName {
+                range: name.range.start - part.start..name.range.end - part.start,
+                at: name.at,
+            });
         Self {
             text: self.text[part.clone()].to_string(),
             highlights: highlights.collect(),
+            type_names: type_names.collect(),
         }
     }
 
@@ -360,8 +460,15 @@ impl CodeLine {
             end: moved[span.end.min(self.text.len())],
             kind: span.kind,
         });
-        let highlights = highlights.filter(|span| span.start < span.end).collect();
-        Self { text, highlights }
+        let type_names = self.type_names.iter().map(|name| TypeName {
+            range: moved[name.range.start]..moved[name.range.end],
+            at: name.at,
+        });
+        Self {
+            highlights: highlights.filter(|span| span.start < span.end).collect(),
+            type_names: type_names.collect(),
+            text,
+        }
     }
 }
 
@@ -387,11 +494,12 @@ fn path_to(root: Node<'_>, byte: usize) -> Vec<Node<'_>> {
 
 /// `node` 声明的是什么；它不是声明时没有。
 fn kind_of(language: LanguageId, node: Node<'_>, ancestors: &[Node<'_>]) -> Option<SymbolKind> {
-    use SymbolKind::{Abstract, Constant, Local, Other, Type};
+    use SymbolKind::{Abstract, Constant, Function, Local, Other, Type};
     let is_inside = |kind: &str| ancestors.iter().any(|node| node.kind() == kind);
     Some(match language {
         LanguageId::Rust => match node.kind() {
-            "function_item" | "field_declaration" | "enum_variant" | "macro_definition" => Other,
+            "function_item" => Function,
+            "field_declaration" | "enum_variant" | "macro_definition" => Other,
             "function_signature_item" => Abstract,
             "const_item" | "static_item" => Constant,
             "struct_item" | "enum_item" | "union_item" | "trait_item" | "type_item" => Type,
@@ -401,7 +509,8 @@ fn kind_of(language: LanguageId, node: Node<'_>, ancestors: &[Node<'_>]) -> Opti
             _ => return None,
         },
         LanguageId::Go => match node.kind() {
-            "function_declaration" | "method_declaration" | "field_declaration" => Other,
+            "function_declaration" | "method_declaration" => Function,
+            "field_declaration" => Other,
             "method_elem" | "method_spec" => Abstract,
             "const_spec" => Constant,
             "type_spec" | "type_alias" => Type,
@@ -416,16 +525,14 @@ fn kind_of(language: LanguageId, node: Node<'_>, ancestors: &[Node<'_>]) -> Opti
             _ => return None,
         },
         _ => match node.kind() {
-            "function_definition"
-            | "field_declaration"
-            | "preproc_def"
-            | "preproc_function_def" => Other,
-            "declaration" if !is_inside("compound_statement") => Other,
+            "function_definition" => Function,
+            "declaration" if is_inside("compound_statement") => Local,
+            "declaration" | "field_declaration" if function_declarator(node).is_some() => Function,
+            "declaration" | "field_declaration" | "preproc_def" | "preproc_function_def" => Other,
             "enumerator" => Constant,
             "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier"
             | "type_definition" | "alias_declaration" => Type,
-            "declaration"
-            | "parameter_declaration"
+            "parameter_declaration"
             | "optional_parameter_declaration"
             | "compound_statement"
             | "for_range_loop"
@@ -470,6 +577,24 @@ fn whole_declaration<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> Node<'t> {
 /// 节点后面已经换行了：Rust 的文档注释包括行尾的换行。
 fn ends_line(node: Node<'_>) -> bool {
     node.end_position().column == 0
+}
+
+/// C 的 struct、union、enum，以及 C++ 的 class。
+fn is_c_record(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier"
+    )
+}
+
+/// `word` 作为一个完整的词第一次出现在哪里。
+pub fn find_word(text: &str, word: &str) -> Option<usize> {
+    let is_part = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut places = text.match_indices(word);
+    let place = places.find(|(at, _)| {
+        !text[..*at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+    });
+    place.map(|(at, _)| at)
 }
 
 fn shortened(text: String) -> String {

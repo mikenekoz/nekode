@@ -1,8 +1,8 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
-use super::super::state::{IdleHoverTarget, ScrollTarget};
-use super::super::Workbench;
+use super::super::state::{IdleHoverTarget, LeavingHover, ScrollTarget};
+use super::super::{Workbench, HOVER_LEAVE_DELAY};
 use crate::app::EventResult;
-use crate::core::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crate::core::event::{InputEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
 use crate::core::Command;
 use crate::kernel::editor::{EditorTabState, OldRow, ScreenRow, TabId};
@@ -397,6 +397,63 @@ impl Workbench {
                 granularity: Granularity::Word,
             });
         }
+    }
+
+    /// 鼠标在悬浮窗外面动了一下，窗口先不关：还在那个单词上，或者可能正要移进去。
+    /// 离开之后每靠近一点就多等一会儿，不靠近的话由 [`Self::poll_left_hover`] 关掉。
+    pub(in super::super) fn keeps_hover_for(&mut self, event: &InputEvent) -> bool {
+        let InputEvent::Mouse(event) = event else {
+            return false;
+        };
+        if event.kind != MouseEventKind::Moved || !self.store.state().ui.hover.is_active() {
+            return false;
+        }
+        let at = (event.column, event.row);
+        let Some(distance) = self.ui.hover_popup.viewport.distance(at) else {
+            return false;
+        };
+        let now = Instant::now();
+        self.last_input_at = now;
+        let is_on_word = self.is_on_hovered_word(at);
+        let popup = &mut self.ui.hover_popup;
+        popup.mouse = None;
+        popup.leaving = match popup.leaving {
+            _ if is_on_word => None,
+            Some(leaving) if distance >= leaving.distance => Some(leaving),
+            _ => Some(LeavingHover {
+                distance,
+                until: now + HOVER_LEAVE_DELAY,
+            }),
+        };
+        true
+    }
+
+    /// 从悬停的地方到 `(x, y)` 都是同一个单词。
+    fn is_on_hovered_word(&self, (x, y): (u16, u16)) -> bool {
+        let anchor = self.ui.hover_popup.last_anchor;
+        let anchor = anchor.or_else(|| self.cursor_on_screen());
+        let Some((start, _)) = anchor.filter(|(_, row)| *row == y) else {
+            return false;
+        };
+        let (Some(layout), Some(tab)) = (self.editor_pane_layout(), self.active_editor_tab())
+        else {
+            return false;
+        };
+        (start.min(x)..=start.max(x)).all(|x| {
+            let place = hit_test_editor_mouse(&layout, x, y);
+            let place = place.and_then(|(x, y)| self.source_pos(x, y));
+            place.is_some_and(|place| tab.identifier_pos_at(place).is_some())
+        })
+    }
+
+    /// 鼠标离开单词好一会儿了，也没移到悬浮窗里。
+    pub(in super::super) fn poll_left_hover(&mut self) -> bool {
+        let leaving = self.ui.hover_popup.leaving;
+        if leaving.is_none_or(|leaving| Instant::now() < leaving.until) {
+            return false;
+        }
+        self.ui.hover_popup.leaving = None;
+        self.close_hover()
     }
 
     fn hover_in_editor(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) {

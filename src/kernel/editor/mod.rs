@@ -37,7 +37,7 @@ pub use state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState, ReloadCause,
     ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
-pub use symbol::{CodeLine, SourceFile, Symbol, SymbolKind};
+pub use symbol::{find_word, CodeLine, SourceFile, Symbol, SymbolKind, TypeDetail, TypeName};
 pub use syntax::{
     highlight_lines, CodeSnippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax, SyntaxTrees,
 };

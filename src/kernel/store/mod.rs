@@ -92,6 +92,8 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspHoverCard { .. } => "kernel.action.lsp_hover_card",
         Action::LspHoverTypes { .. } => "kernel.action.lsp_hover_types",
         Action::LspHoverUsages { .. } => "kernel.action.lsp_hover_usages",
+        Action::LspHoverFollow { .. } => "kernel.action.lsp_hover_follow",
+        Action::LspHoverBack { .. } => "kernel.action.lsp_hover_back",
         Action::LspDefinition { .. } => "kernel.action.lsp_definition",
         Action::LspReferences { .. } => "kernel.action.lsp_references",
         Action::LspCodeActions { .. } => "kernel.action.lsp_code_actions",
@@ -436,6 +438,8 @@ impl Store {
             | Action::LspHoverCard { .. }
             | Action::LspHoverTypes { .. }
             | Action::LspHoverUsages { .. }
+            | Action::LspHoverFollow { .. }
+            | Action::LspHoverBack { .. }
             | Action::LspDefinition { .. }
             | Action::LspReferences { .. }
             | Action::LspCodeActions { .. }

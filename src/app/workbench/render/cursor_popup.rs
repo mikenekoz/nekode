@@ -1,5 +1,6 @@
 //! 跟着光标的浮窗：悬停说明、参数提示、补全列表和它的说明。
 
+use super::super::state::ShownHover;
 use super::super::Workbench;
 use super::{paint_popup, popup_style};
 use crate::core::color::SyntaxColorGroup;
@@ -10,7 +11,7 @@ use crate::ui::core::layout::Insets;
 use crate::ui::core::painter::Painter;
 use crate::ui::core::style::Color;
 use crate::ui::core::theme::Theme;
-use crate::views::doc::paint_doc_lines;
+use crate::views::doc::{paint_doc_line, paint_doc_lines, DocSpan, DocSpanKind};
 use crate::views::{compute_editor_pane_layout, cursor_position_editor};
 use unicode_width::UnicodeWidthStr;
 
@@ -30,14 +31,11 @@ impl Workbench {
         let cursor = self.ui.hover_popup.last_anchor;
         let cursor = cursor.or_else(|| self.cursor_on_screen());
         let popup = &mut self.ui.hover_popup;
-        popup.viewport.hide();
+        let Some(cursor) = cursor else {
+            return popup.hide();
+        };
         let state = self.store.state();
         let hover = &state.ui.hover;
-        let Some(cursor) = cursor.filter(|_| hover.is_active()) else {
-            popup.viewport.scroll_to_top();
-            popup.shown = None;
-            return;
-        };
 
         let max_width = screen.w.saturating_sub(2).min(MAX_TEXT_WIDTH);
         let tab_size = state.editor.config.tab_size;
@@ -45,18 +43,33 @@ impl Workbench {
         // 再长就滚动着看。
         let max_height = (screen.h * 2 / 3).max(5);
         let height = rows(text.lines.len()).saturating_add(2).min(max_height);
-        // 定义到了才知道窗口会变多长，在那之前可以换边。
-        let current = (hover.session, hover.card.is_some());
-        let is_below = match popup.shown {
-            Some((shown, is_below)) if shown == current => is_below,
-            _ => {
-                popup.viewport.scroll_to_top();
+        let mut size = (text.width + 2, height);
+        let level = (hover.session, hover.trail.len());
+        let before = popup.shown.filter(|shown| shown.root == hover.root);
+        if before.is_none_or(|shown| shown.level != level) {
+            popup.viewport.scroll_to_top();
+        }
+        let settled = before.filter(|shown| shown.is_settled);
+        let is_below = match settled {
+            // 用在哪里最后才到，窗口变长了也不换边；点进去看别的类型时不变小，
+            // 不然鼠标就到窗口外面了。
+            Some(shown) => {
+                size = (size.0.max(shown.size.0), size.1.max(shown.size.1));
+                shown.is_below
+            }
+            None => {
                 let to_come = if hover.awaits_usages { USAGES_ROWS } else { 0 };
                 opens_below(screen, cursor.1, (height + to_come).min(max_height), false)
             }
         };
-        popup.shown = Some((current, is_below));
-        let area = beside(screen, cursor, (text.width + 2, height), is_below);
+        popup.shown = Some(ShownHover {
+            root: hover.root,
+            level,
+            is_settled: settled.is_some() || hover.card.is_some(),
+            is_below,
+            size,
+        });
+        let area = beside(screen, cursor, size, is_below);
         let inner = area.inset(Insets::all(1));
         if inner.is_empty() {
             return;
@@ -66,6 +79,17 @@ impl Workbench {
         paint_popup(painter, theme, area);
         let first = popup.viewport.show(area, inner.h, text.lines.len());
         paint_doc_lines(painter, inner, &text.lines[first..], tab_size, theme, base);
+
+        let pointed = popup.mouse.and_then(|(x, y)| popup.viewport.text_at(x, y));
+        let link = pointed.and_then(|(row, column)| Some((row, text.link_at(row, column)?.1)));
+        if let Some((row, range)) = link {
+            let mut line = text.lines[row].clone();
+            let kind = DocSpanKind::Pointed;
+            line.spans.push(DocSpan { range, kind });
+            let y = inner.y + (row - first) as u16;
+            let row = Rect::new(inner.x, y, inner.w, 1);
+            paint_doc_line(painter, row, &line, 0, tab_size, theme, base);
+        }
     }
 
     pub(super) fn paint_signature_help_popup(&self, painter: &mut Painter, screen: Rect) {
@@ -187,7 +211,7 @@ impl Workbench {
         paint_doc_lines(painter, inner, &text.lines[first..], tab_size, theme, base);
     }
 
-    fn cursor_on_screen(&self) -> Option<(u16, u16)> {
+    pub(in crate::app::workbench) fn cursor_on_screen(&self) -> Option<(u16, u16)> {
         let editor = &self.store.state().editor;
         let pane = &editor.pane;
         let area = self.frame_layout.editor_area?;

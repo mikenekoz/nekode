@@ -318,7 +318,7 @@ fn node_text(node: Node<'_>, rope: &Rope) -> Option<String> {
 }
 
 /// 沿 declarator 链找到函数声明符：`static int *foo(int a)` 里 `foo` 外面套着指针声明符。
-fn function_declarator<'t>(node: Node<'t>) -> Option<Node<'t>> {
+pub(super) fn function_declarator<'t>(node: Node<'t>) -> Option<Node<'t>> {
     let mut node = node.child_by_field_name("declarator")?;
     for _ in 0..MAX_DEPTH {
         if node.kind() == "function_declarator" {

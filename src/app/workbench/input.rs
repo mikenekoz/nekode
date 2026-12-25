@@ -1,7 +1,7 @@
 use super::dnd_rules::WorkbenchDragDropRules;
 use super::Workbench;
 use crate::app::EventResult;
-use crate::core::event::{InputEvent, KeyEventKind, MouseEvent, MouseEventKind};
+use crate::core::event::{InputEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use crate::ui::core::tree::NodeKind;
 
 pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
@@ -10,24 +10,41 @@ pub(super) fn handle_input(workbench: &mut Workbench, event: &InputEvent) -> Eve
         return EventResult::Ignored;
     }
 
-    // 在悬浮窗里移动或滚动不算新的输入，否则悬浮窗会被关掉。
-    if let InputEvent::Mouse(me) = event {
-        let state = workbench.store.state();
-        let viewport = &mut workbench.ui.hover_popup.viewport;
-        if state.ui.hover.is_active() && viewport.contains(me.column, me.row) {
-            let step = state.editor.config.scroll_step().max(1) as isize;
-            match me.kind {
-                MouseEventKind::ScrollUp => viewport.scroll_by(-step),
-                MouseEventKind::ScrollDown => viewport.scroll_by(step),
-                MouseEventKind::Moved
-                | MouseEventKind::ScrollLeft
-                | MouseEventKind::ScrollRight => {}
-                _ => return dispatch_input(workbench, event),
-            }
+    // 在悬浮窗里移动、滚动、点类型名不算新的输入，否则悬浮窗会被关掉。
+    if let InputEvent::Mouse(mouse) = event {
+        if workbench.store.state().ui.hover.is_active() && handle_in_hover(workbench, mouse) {
             return EventResult::Consumed;
         }
     }
     dispatch_input(workbench, event)
+}
+
+/// 鼠标在悬浮窗里做的事。返回 `false` 时照常交给下面的界面。
+fn handle_in_hover(workbench: &mut Workbench, mouse: &MouseEvent) -> bool {
+    let at = (mouse.column, mouse.row);
+    let state = workbench.store.state();
+    let step = state.editor.config.scroll_step().max(1) as isize;
+    let is_deeper = !state.ui.hover.trail.is_empty();
+    let popup = &mut workbench.ui.hover_popup;
+    if !popup.viewport.contains(at.0, at.1) {
+        return false;
+    }
+    popup.leaving = None;
+    match mouse.kind {
+        MouseEventKind::ScrollUp => popup.viewport.scroll_by(-step),
+        MouseEventKind::ScrollDown => popup.viewport.scroll_by(step),
+        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {}
+        MouseEventKind::Moved => popup.mouse = Some(at),
+        MouseEventKind::Down(button) => {
+            // 已经点进去看了，点偏了也不关。
+            let is_link = button == MouseButton::Left && workbench.click_hover_link(at);
+            workbench.ui.hover_popup.is_pressed = is_link || is_deeper;
+            return is_link || is_deeper;
+        }
+        MouseEventKind::Drag(_) => return popup.is_pressed,
+        MouseEventKind::Up(_) => return std::mem::take(&mut popup.is_pressed),
+    }
+    true
 }
 
 fn dispatch_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult {
@@ -40,7 +57,7 @@ fn dispatch_input(workbench: &mut Workbench, event: &InputEvent) -> EventResult 
             if !is_scrolling_on {
                 workbench.smooth_scroll.stop();
             }
-            workbench.record_user_input()
+            !workbench.keeps_hover_for(event) && workbench.record_user_input()
         }
         InputEvent::Resize => return EventResult::Consumed,
         _ => return EventResult::Ignored,
