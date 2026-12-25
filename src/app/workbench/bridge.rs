@@ -249,6 +249,11 @@ impl Workbench {
             }
 
             KernelEffect::LspHoverRequest { path, position } => self.request_hover(&path, position),
+            KernelEffect::LspHoverDetailsRequest {
+                path,
+                session,
+                questions,
+            } => self.with_lsp_client(&path, |lsp| lsp.request_hover_details(session, questions)),
             KernelEffect::LspDefinitionRequest { path, position } => {
                 self.with_lsp_client(&path, |lsp| lsp.request_definition(&path, position))
             }

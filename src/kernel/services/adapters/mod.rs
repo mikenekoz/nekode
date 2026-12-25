@@ -20,7 +20,7 @@ pub use git::{
     text_on_disk, Blob, ChangedFile, CommittedChange, CopyStep, GitRepo, HeadStamp, Snapshot,
 };
 pub use keybinding::{KeybindingContext, KeybindingService};
-pub use lsp::{LspLaunchSettings, LspServerSettings, LspService};
+pub use lsp::{LspLaunchSettings, LspServerSettings, LspService, UnsavedFiles};
 pub use recent_files::RecentFiles;
 pub use runtime::{free_copy_name, is_same_entry, AppMessage, AsyncRuntime, FileOp, Task};
 pub use session::{SavedSession, SavedTab};

@@ -1,32 +1,58 @@
 //! 发给语言服务器的请求。同类请求只认最后一个，前面还没答复的会撤掉。
 
 use super::convert::{completion_item_to_lsp, path_to_url, position_to_lsp, range_to_lsp};
+use super::symbol_card::{HoverOrigin, UnsavedFiles};
 use super::{lock, DocVersions, LspClient};
 use crate::kernel::language::IndentUnit;
 use crate::kernel::services::ports::{
     LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspCompletionTriggerKind,
-    LspPosition, LspRange,
+    LspPosition, LspRange, LspServerKind,
 };
+use crate::kernel::symbol_card::SymbolQuestions;
 use lsp_server::{Message, Request, RequestId};
 use lsp_types::notification::Cancel;
 use lsp_types::request;
 use lsp_types::{TextDocumentIdentifier, TextDocumentPositionParams};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// 查用在哪里最多等这么久，再久就不显示了，也别让服务器白忙。
+const MAX_USAGES_WAIT: Duration = Duration::from_secs(1);
+/// 说明里的实现只看个开头。
+const IMPLEMENTATION_LINES: usize = 10;
 
 /// 请求的种类，连同处理答复时要用的信息。
 #[derive(Debug, Clone)]
 pub(super) enum LspRequestKind {
     Hover {
         session: i32,
+        /// 内容按哪个服务器的习惯整理；没有就照原样显示。
+        tidied_for: Option<LspServerKind>,
     },
     HoverImplementation {
         session: i32,
         max_lines: usize,
+        /// 有它就写成相对当前文件的位置。
+        origin: Option<Arc<HoverOrigin>>,
     },
     HoverDefinition {
         session: i32,
         max_lines: usize,
+    },
+    /// 定义整理成符号的说明，见 [`HoverOrigin`]。
+    HoverSymbol {
+        origin: Arc<HoverOrigin>,
+    },
+    /// 声明里提到的第 `order` 种类型，几种一起问。
+    HoverType {
+        origin: Arc<HoverOrigin>,
+        order: usize,
+    },
+    HoverUsages {
+        origin: Arc<HoverOrigin>,
+        asked_at: Instant,
     },
     Definition,
     References,
@@ -80,15 +106,20 @@ impl LspRequestKind {
     }
 
     fn replaces(&self, older: &Self) -> bool {
-        // 命令有副作用，每一条都要执行完。
+        // 命令有副作用，每一条都要执行完；几种类型是一起问的。
         std::mem::discriminant(self) == std::mem::discriminant(older)
-            && !matches!(self, Self::ExecuteCommand)
+            && !matches!(self, Self::ExecuteCommand | Self::HoverType { .. })
     }
 
     fn is_hover(&self) -> bool {
         matches!(
             self,
-            Self::Hover { .. } | Self::HoverImplementation { .. } | Self::HoverDefinition { .. }
+            Self::Hover { .. }
+                | Self::HoverImplementation { .. }
+                | Self::HoverDefinition { .. }
+                | Self::HoverSymbol { .. }
+                | Self::HoverType { .. }
+                | Self::HoverUsages { .. }
         )
     }
 }
@@ -159,12 +190,14 @@ impl LspClient {
         Some(TextDocumentPositionParams::new(document, position))
     }
 
-    /// `preview_lines` 不为空时，把定义和实现的源码也取来，各自最多这么多行。
+    /// `preview_lines` 不为空时，把定义和实现的源码也取来，各自最多这么多行；
+    /// 会整理说明的服务器只先问定义，看了是什么再由 [`Self::request_hover_details`] 接着问。
     pub fn request_hover(
         &mut self,
         path: &Path,
         position: LspPosition,
         preview_lines: Option<usize>,
+        unsaved: UnsavedFiles,
     ) {
         let Some(at) = self.document_position(path, position) else {
             return;
@@ -173,15 +206,39 @@ impl LspClient {
         // 三个答复拼成一个弹窗，用第一个请求的编号认领。
         let session = self.next_id;
         self.request::<request::HoverRequest>(
-            LspRequestKind::Hover { session },
+            LspRequestKind::Hover {
+                session,
+                tidied_for: preview_lines
+                    .map(|_| self.server)
+                    .filter(|server| server.explains_symbols()),
+            },
             lsp_types::HoverParams {
                 text_document_position_params: at.clone(),
                 work_done_progress_params: Default::default(),
             },
         );
-        if let Some(max_lines) = preview_lines {
+        let Some(max_lines) = preview_lines else {
+            return;
+        };
+        if self.server.explains_symbols() {
+            let origin = Arc::new(HoverOrigin {
+                session,
+                root: self.root.clone(),
+                path: path.to_path_buf(),
+                position,
+                unsaved,
+                files: Default::default(),
+            });
+            self.hover = Some(Arc::clone(&origin));
+            let kind = LspRequestKind::HoverSymbol { origin };
+            self.request::<request::GotoDefinition>(kind, definition_params(at));
+        } else {
             self.request::<request::GotoImplementation>(
-                LspRequestKind::HoverImplementation { session, max_lines },
+                LspRequestKind::HoverImplementation {
+                    session,
+                    max_lines,
+                    origin: None,
+                },
                 definition_params(at.clone()),
             );
             self.request::<request::GotoDefinition>(
@@ -191,8 +248,62 @@ impl LspClient {
         }
     }
 
+    /// 知道悬停的是什么了，再问它用到的类型、实现和用在哪里。
+    pub fn request_hover_details(&mut self, session: i32, questions: SymbolQuestions) {
+        // 答复来的路上，鼠标可能已经移走了。
+        let origin = self
+            .hover
+            .clone()
+            .filter(|origin| origin.session == session);
+        let Some(origin) = origin else {
+            return;
+        };
+        let Some(at) = self.document_position(&origin.path, origin.position) else {
+            return;
+        };
+        // clangd 只回答打开着的文件，不然只能问值的类型。
+        let is_readable =
+            self.server != LspServerKind::Clangd || self.doc_versions.contains_key(&questions.path);
+        let asks_value = questions.value_type || !questions.type_names.is_empty() && !is_readable;
+        if asks_value {
+            let origin = Arc::clone(&origin);
+            let kind = LspRequestKind::HoverType { origin, order: 0 };
+            self.request::<request::GotoTypeDefinition>(kind, definition_params(at.clone()));
+        } else if let Some(url) = path_to_url(&questions.path) {
+            for (order, position) in questions.type_names.into_iter().enumerate() {
+                let origin = Arc::clone(&origin);
+                let document = TextDocumentIdentifier::new(url.clone());
+                let at = TextDocumentPositionParams::new(document, position_to_lsp(position));
+                let kind = LspRequestKind::HoverType { origin, order };
+                self.request::<request::GotoDefinition>(kind, definition_params(at));
+            }
+        }
+        if questions.implementation {
+            let kind = LspRequestKind::HoverImplementation {
+                session,
+                max_lines: IMPLEMENTATION_LINES,
+                origin: Some(Arc::clone(&origin)),
+            };
+            self.request::<request::GotoImplementation>(kind, definition_params(at.clone()));
+        }
+        if questions.usages {
+            let asked_at = Instant::now();
+            let kind = LspRequestKind::HoverUsages { origin, asked_at };
+            self.request::<request::References>(kind, reference_params(at, false));
+        }
+    }
+
     pub fn cancel_hover(&mut self) {
+        self.hover = None;
         self.cancel(LspRequestKind::is_hover);
+    }
+
+    /// 用在哪里查得太久就算了。
+    pub(super) fn give_up_slow_usages(&mut self) {
+        self.cancel(|kind| match kind {
+            LspRequestKind::HoverUsages { asked_at, .. } => asked_at.elapsed() > MAX_USAGES_WAIT,
+            _ => false,
+        });
     }
 
     pub fn request_definition(&mut self, path: &Path, position: LspPosition) {
@@ -206,17 +317,7 @@ impl LspClient {
         let Some(at) = self.document_position(path, position) else {
             return;
         };
-        self.request::<request::References>(
-            LspRequestKind::References,
-            lsp_types::ReferenceParams {
-                text_document_position: at,
-                context: lsp_types::ReferenceContext {
-                    include_declaration: true,
-                },
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            },
-        );
+        self.request::<request::References>(LspRequestKind::References, reference_params(at, true));
     }
 
     pub fn request_document_symbols(&mut self, path: &Path) {
@@ -420,6 +521,20 @@ impl LspClient {
         if self.process.is_some() && !self.exiting.swap(true, Ordering::Relaxed) {
             self.request::<request::Shutdown>(LspRequestKind::Shutdown, ());
         }
+    }
+}
+
+fn reference_params(
+    at: TextDocumentPositionParams,
+    include_declaration: bool,
+) -> lsp_types::ReferenceParams {
+    lsp_types::ReferenceParams {
+        text_document_position: at,
+        context: lsp_types::ReferenceContext {
+            include_declaration,
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
     }
 }
 

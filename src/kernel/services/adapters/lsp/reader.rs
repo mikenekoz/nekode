@@ -35,10 +35,14 @@ pub(super) struct Reader {
     pub(super) encoding: Cell<LspPositionEncoding>,
     /// 服务器说工程还没加载完。
     pub(super) is_loading: Cell<bool>,
+    /// clangd 还在后台建索引，没看过的文件里用到的它不知道。
+    pub(super) is_indexing: Cell<bool>,
 }
 
 /// rust-analyzer 自己加的通知，协议里没有。
 const SERVER_STATUS: &str = "experimental/serverStatus";
+/// clangd 报告建索引的进度时用的名字。
+const CLANGD_INDEXING: &str = "backgroundIndexProgress";
 
 #[derive(Deserialize)]
 struct ServerStatus {
@@ -113,7 +117,10 @@ impl Reader {
             failure = kind.is_asked_by_user().then(text);
         }
         let result = response.result.unwrap_or_default();
-        let answer = action_for(kind, result, self.encoding.get());
+        let mut answer = action_for(kind, result, self.encoding.get());
+        if let Some(Action::LspHoverUsages { usages, .. }) = &mut answer {
+            usages.is_partial = self.is_loading.get() || self.is_indexing.get();
+        }
         for action in answer.into_iter().chain(failure.map(Action::ShowNotice)) {
             self.ctx.dispatch(action);
         }
@@ -187,6 +194,10 @@ impl Reader {
             },
             lsp_types::WorkDoneProgress::End(_) => LspProgressUpdate::End,
         };
+        if token == CLANGD_INDEXING {
+            self.is_indexing
+                .set(!matches!(update, LspProgressUpdate::End));
+        }
         self.ctx.dispatch(Action::LspProgress {
             server: self.server,
             root: self.root.clone(),

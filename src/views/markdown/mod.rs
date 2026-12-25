@@ -7,7 +7,7 @@ mod popup;
 
 pub use math::MathBlock;
 pub use picture::MarkdownPicture;
-pub use popup::{MarkdownText, MarkdownTextCache};
+pub use popup::{lay_out as lay_out_markdown, MarkdownText, MarkdownTextCache};
 
 use crate::core::text_window::column_of;
 use crate::kernel::editor::{CodeSnippet, HighlightKind, HighlightSpan};

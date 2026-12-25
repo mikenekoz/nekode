@@ -2,6 +2,7 @@
 
 use crate::kernel::services::ports::LspPosition;
 use crate::ui::core::geom::{Pos, Rect};
+use crate::views::hover::HoverTextCache;
 use crate::views::markdown::MarkdownTextCache;
 use std::path::PathBuf;
 
@@ -18,7 +19,10 @@ pub(in crate::app::workbench) struct HoverPopupRenderState {
     pub(in crate::app::workbench) last_anchor: Option<(u16, u16)>,
     pub(in crate::app::workbench) target: Option<IdleHoverTarget>,
     pub(in crate::app::workbench) viewport: PopupViewport,
-    pub(in crate::app::workbench) text: MarkdownTextCache,
+    pub(in crate::app::workbench) text: HoverTextCache,
+    /// 正显示着哪一次悬停、定义到了没有，以及窗口是不是在光标下面。
+    /// 用在哪里最后才到，窗口变长了也不换边。
+    pub(in crate::app::workbench) shown: Option<((i32, bool), bool)>,
 }
 
 #[derive(Debug, Default)]

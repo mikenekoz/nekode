@@ -17,6 +17,11 @@ pub enum LspServerKind {
 }
 
 impl LspServerKind {
+    /// 悬停时把定义整理成说明，见 [`crate::kernel::symbol_card`]。别的服务器还只是照抄定义。
+    pub fn explains_symbols(self) -> bool {
+        matches!(self, Self::RustAnalyzer | Self::Gopls | Self::Clangd)
+    }
+
     pub const ALL: [Self; 6] = [
         Self::RustAnalyzer,
         Self::Gopls,

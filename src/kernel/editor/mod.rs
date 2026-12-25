@@ -15,6 +15,7 @@ mod reducer;
 mod search;
 mod snippet;
 mod state;
+mod symbol;
 pub(crate) mod syntax;
 mod viewport;
 mod vim;
@@ -36,6 +37,7 @@ pub use state::{
     DiskState, EditorPaneState, EditorState, EditorTabState, EditorViewportState, ReloadCause,
     ReloadRequest, SearchBarField, SearchBarMode, SearchBarState, TabId,
 };
+pub use symbol::{CodeLine, SourceFile, Symbol, SymbolKind};
 pub use syntax::{
     highlight_lines, CodeSnippet, HighlightKind, HighlightSpan, ParseJob, ParsedSyntax, SyntaxTrees,
 };

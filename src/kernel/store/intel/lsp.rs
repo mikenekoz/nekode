@@ -3,7 +3,7 @@ use crate::kernel::completion::{rules_for, CodeContext, CompletionItem};
 use crate::kernel::editor::{EditorTabState, TabDiagnostics};
 use crate::kernel::services::ports::lsp::{char_at_position, char_edits, position_at_char};
 use crate::kernel::services::ports::{
-    LspClientKey, LspCompletionItem, LspFoldingRange, LspInlayHint, LspPosition,
+    LspClientKey, LspCompletionItem, LspFoldingRange, LspHoverBlock, LspInlayHint, LspPosition,
     LspPositionEncoding, LspRange, LspResolvedCompletion, LspResourceOp, LspServerCapabilities,
     LspServerKind, LspSignatureHelpPayload, LspWorkspaceEdit, LspWorkspaceFileEdit,
 };
@@ -514,12 +514,49 @@ impl super::super::Store {
                 blocks,
             } => {
                 let text = hover_text(&blocks);
+                let docs = blocks.into_iter();
+                let docs = docs.filter(|block| !matches!(block, LspHoverBlock::Code { .. }));
+                let docs = hover_text(&docs.collect::<Vec<_>>());
                 self.update_hover(session, |hover| match section {
-                    HoverSection::Description => hover.description = text,
+                    HoverSection::Description => {
+                        hover.description = text;
+                        hover.docs = docs;
+                    }
                     HoverSection::Definition => hover.definition = text,
                     HoverSection::Implementation => hover.implementation = text,
                 })
             }
+            Action::LspHoverCard {
+                session,
+                path,
+                card,
+                questions,
+            } => {
+                let awaits_usages = questions.usages;
+                let mut result = self.update_hover(session, |hover| {
+                    hover.card = Some(card);
+                    hover.awaits_usages = awaits_usages;
+                });
+                if self.state.ui.hover.session == session {
+                    result.effects.push(Effect::LspHoverDetailsRequest {
+                        path,
+                        session,
+                        questions,
+                    });
+                }
+                result
+            }
+            Action::LspHoverTypes {
+                session,
+                order,
+                notes,
+            } => self.update_hover(session, |hover| {
+                hover.types.insert(order, notes);
+            }),
+            Action::LspHoverUsages { session, usages } => self.update_hover(session, |hover| {
+                hover.usages = Some(usages);
+                hover.awaits_usages = false;
+            }),
             Action::LspDefinition { path, line, column } => {
                 // 等了很久才答，用户已经去看别处了，就不要再跳。
                 let is_unwanted = self.state.awaited_question().is_none();

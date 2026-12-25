@@ -307,7 +307,7 @@ fn test_lsp_spawn_sync_requests_and_diagnostics_are_wired() {
 #[test]
 fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     let dir = tempdir().unwrap();
-    let a_path = dir.path().join("a.rs");
+    let a_path = dir.path().join("a.py");
     let def_path = dir.path().join("definition_target.rs");
     let impl_path = dir.path().join("implementation_target.rs");
     let trace_path = dir.path().join("lsp_trace.txt");
@@ -332,7 +332,7 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     )
     .unwrap();
 
-    std::fs::write(&a_path, "fn main() { target(); }\n").unwrap();
+    std::fs::write(&a_path, "target()\n").unwrap();
     std::fs::write(
         &def_path,
         "pub fn target() {\n    let value = 1;\n    println!(\"{}\", value);\n}\n",
@@ -363,6 +363,29 @@ fn test_hover_appends_definition_preview_when_enabled_by_settings() {
     });
     assert!(traced(&trace_path, "request textDocument/implementation"));
     assert!(traced(&trace_path, "request textDocument/definition"));
+}
+
+#[test]
+fn hovering_a_rust_symbol_explains_it() {
+    let dir = tempdir().unwrap();
+    let a_path = dir.path().join("a.rs");
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    std::fs::write(&a_path, "fn main() { target(); }\n").unwrap();
+    let target = "/// Hits it.\npub fn other() {}\n";
+    std::fs::write(dir.path().join("definition_target.rs"), target).unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    open(&mut workbench, &a_path);
+    press(&mut workbench, KeyCode::F(2));
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |w| {
+        let hover = &w.state().ui.hover;
+        hover.card.is_some() && hover.description.is_some()
+    });
+    let hover = &workbench.state().ui.hover;
+    assert_eq!(hover.card.as_ref().unwrap().place, "definition_target.rs:1");
+    assert!(hover.definition.is_none() && hover.implementation.is_none());
+    assert!(!traced(&trace_path, "request textDocument/implementation"));
 }
 
 #[test]

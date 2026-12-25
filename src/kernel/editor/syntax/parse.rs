@@ -24,7 +24,7 @@ pub struct SyntaxTrees {
 impl SyntaxTrees {
     /// `old` 是改动之前的树，并且已经用 [`Self::edit`] 告知过改动，有它就只解析变了的部分。
     /// 没有这种语言的语法，或者花的时间超过 `budget` 时返回 `None`。
-    pub(super) fn parse(
+    pub(in crate::kernel::editor) fn parse(
         language: LanguageId,
         rope: &Rope,
         old: Option<&Self>,

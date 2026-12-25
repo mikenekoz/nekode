@@ -327,26 +327,37 @@ pub(super) struct DefinitionTarget {
 pub(super) fn definition_target(
     response: lsp_types::GotoDefinitionResponse,
 ) -> Option<DefinitionTarget> {
-    let (uri, name, whole) = match response {
-        lsp_types::GotoDefinitionResponse::Scalar(at) => (at.uri, at.range, at.range),
+    definition_targets(response).into_iter().next()
+}
+
+pub(super) fn definition_targets(
+    response: lsp_types::GotoDefinitionResponse,
+) -> Vec<DefinitionTarget> {
+    let target = |uri: lsp_types::Url, name: lsp_types::Range, whole: lsp_types::Range| {
+        Some(DefinitionTarget {
+            path: uri.to_file_path().ok()?,
+            anchor: position_from_lsp(name.start),
+            range: range_from_lsp(whole),
+        })
+    };
+    let location = |at: lsp_types::Location| target(at.uri, at.range, at.range);
+    match response {
+        lsp_types::GotoDefinitionResponse::Scalar(at) => location(at).into_iter().collect(),
         lsp_types::GotoDefinitionResponse::Array(locations) => {
-            let at = locations.into_iter().next()?;
-            (at.uri, at.range, at.range)
+            locations.into_iter().filter_map(location).collect()
         }
         lsp_types::GotoDefinitionResponse::Link(links) => {
-            let link = links.into_iter().next()?;
-            (
-                link.target_uri,
-                link.target_selection_range,
-                link.target_range,
-            )
+            let links = links.into_iter();
+            let targets = links.filter_map(|link| {
+                target(
+                    link.target_uri,
+                    link.target_selection_range,
+                    link.target_range,
+                )
+            });
+            targets.collect()
         }
-    };
-    Some(DefinitionTarget {
-        path: uri.to_file_path().ok()?,
-        anchor: position_from_lsp(name.start),
-        range: range_from_lsp(whole),
-    })
+    }
 }
 
 /// 补全的列表，和“列表不完整，接着打字要重新问”。

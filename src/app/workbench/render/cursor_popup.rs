@@ -20,6 +20,8 @@ const MAX_COMPLETION_ROWS: usize = 8;
 /// 补全列表最宽多少列，再长的附加信息截掉，好在旁边留出放说明的地方。
 const MAX_COMPLETION_WIDTH: usize = 64;
 const MAX_DOC_ROWS: u16 = 15;
+/// “用在哪里”最多占的行数，连同分隔线。
+const USAGES_ROWS: u16 = 8;
 /// 补全列表右边至少剩这么宽，说明才放在右边。
 const MIN_SIDE_DOC_WIDTH: u16 = 30;
 
@@ -30,21 +32,31 @@ impl Workbench {
         let popup = &mut self.ui.hover_popup;
         popup.viewport.hide();
         let state = self.store.state();
-        let (Some(markdown), Some(cursor)) = (state.ui.hover.display_text(), cursor) else {
+        let hover = &state.ui.hover;
+        let Some(cursor) = cursor.filter(|_| hover.is_active()) else {
             popup.viewport.scroll_to_top();
+            popup.shown = None;
             return;
         };
 
         let max_width = screen.w.saturating_sub(2).min(MAX_TEXT_WIDTH);
         let tab_size = state.editor.config.tab_size;
-        let (text, is_new) = popup.text.get(&markdown, max_width, tab_size);
-        if is_new {
-            popup.viewport.scroll_to_top();
-        }
+        let text = popup.text.get(hover, max_width, tab_size);
         // 再长就滚动着看。
         let max_height = (screen.h * 2 / 3).max(5);
         let height = rows(text.lines.len()).saturating_add(2).min(max_height);
-        let area = beside_cursor(screen, cursor, (text.width + 2, height), false);
+        // 定义到了才知道窗口会变多长，在那之前可以换边。
+        let current = (hover.session, hover.card.is_some());
+        let is_below = match popup.shown {
+            Some((shown, is_below)) if shown == current => is_below,
+            _ => {
+                popup.viewport.scroll_to_top();
+                let to_come = if hover.awaits_usages { USAGES_ROWS } else { 0 };
+                opens_below(screen, cursor.1, (height + to_come).min(max_height), false)
+            }
+        };
+        popup.shown = Some((current, is_below));
+        let area = beside(screen, cursor, (text.width + 2, height), is_below);
         let inner = area.inset(Insets::all(1));
         if inner.is_empty() {
             return;
@@ -189,19 +201,24 @@ fn rows(len: usize) -> u16 {
 }
 
 /// 放在光标下面，放不下就放上面；`prefers_above` 反过来。都放不下时选宽敞的一边，变矮一些。
-fn beside_cursor(
-    screen: Rect,
-    (x, y): (u16, u16),
-    (width, height): (u16, u16),
-    prefers_above: bool,
-) -> Rect {
+fn beside_cursor(screen: Rect, cursor: (u16, u16), size: (u16, u16), prefers_above: bool) -> Rect {
+    let is_below = opens_below(screen, cursor.1, size.1, prefers_above);
+    beside(screen, cursor, size, is_below)
+}
+
+fn opens_below(screen: Rect, y: u16, height: u16, prefers_above: bool) -> bool {
     let above = y.saturating_sub(screen.y);
     let below = screen.bottom().saturating_sub(y + 1);
-    let is_below = match (height <= above, height <= below) {
+    match (height <= above, height <= below) {
         (true, true) => !prefers_above,
         (false, false) => below >= above,
         (_, fits_below) => fits_below,
-    };
+    }
+}
+
+fn beside(screen: Rect, (x, y): (u16, u16), (width, height): (u16, u16), is_below: bool) -> Rect {
+    let above = y.saturating_sub(screen.y);
+    let below = screen.bottom().saturating_sub(y + 1);
     let width = width.min(screen.w);
     let height = height.min(if is_below { below } else { above });
     let top = if is_below { y + 1 } else { y - height };

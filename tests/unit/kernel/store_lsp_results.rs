@@ -5,6 +5,7 @@ use crate::kernel::services::ports::{
     LspPosition, LspRange, LspServerCapabilities, LspSignatureHelpPayload, LspSignatureInfo,
 };
 use crate::kernel::state::HoverSection;
+use crate::kernel::symbol_card::{SymbolCard, SymbolQuestions, Usages};
 use crate::models::FileTree;
 use std::path::Path;
 
@@ -185,6 +186,49 @@ fn hover_sections_keep_their_order_no_matter_which_comes_first() {
     assert_eq!(shown, Some(both));
     let shown = answer(3, HoverSection::Description, &[text("next")]);
     assert_eq!(shown.as_deref(), Some("next"));
+}
+
+#[test]
+fn a_symbol_card_asks_on_and_waits_for_the_usages() {
+    let (mut store, path) = store_with_rust_file();
+    let questions = SymbolQuestions {
+        usages: true,
+        ..Default::default()
+    };
+    let card = |session| Action::LspHoverCard {
+        session,
+        path: path.clone(),
+        card: SymbolCard::default(),
+        questions: questions.clone(),
+    };
+    let result = store.dispatch(card(5));
+    assert!(matches!(
+        &result.effects[..],
+        [Effect::LspHoverDetailsRequest { session: 5, questions, .. }] if questions.usages
+    ));
+    assert!(store.state.ui.hover.is_active() && store.state.ui.hover.awaits_usages);
+    // 上一次悬停的来晚了。
+    let stale = store.dispatch(card(4));
+    assert!(stale.effects.is_empty() && !stale.state_changed);
+
+    let _ = store.dispatch(Action::LspHoverUsages {
+        session: 5,
+        usages: Usages::default(),
+    });
+    assert!(!store.state.ui.hover.awaits_usages);
+    let blocks = vec![
+        LspHoverBlock::Code {
+            language: None,
+            code: "fn a()".to_string(),
+        },
+        LspHoverBlock::Markdown("docs".to_string()),
+    ];
+    let _ = store.dispatch(Action::LspHover {
+        session: 5,
+        section: HoverSection::Description,
+        blocks,
+    });
+    assert_eq!(store.state.ui.hover.docs.as_deref(), Some("docs"));
 }
 
 #[test]

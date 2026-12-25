@@ -17,15 +17,19 @@ use std::time::Instant;
 mod answers;
 mod convert;
 mod definition_preview;
+mod description;
 mod launch;
 mod process;
 mod reader;
 mod requests;
+mod symbol_card;
 mod sync;
 
 use launch::{launch_plan, merged, reading_options};
 use process::LspProcess;
 use requests::InFlightRequests;
+use symbol_card::HoverOrigin;
+pub use symbol_card::UnsavedFiles;
 
 /// 打开着的文档各是哪个版本。
 type DocVersions = FxHashMap<PathBuf, u64>;
@@ -198,6 +202,11 @@ impl LspService {
         self.clients.values_mut().for_each(LspClient::cancel_hover);
     }
 
+    pub fn give_up_slow_usages(&mut self) {
+        let clients = self.clients.values_mut();
+        clients.for_each(LspClient::give_up_slow_usages);
+    }
+
     /// 所有服务器都问一遍，除了 `unable` 里那些不会的。
     pub fn request_workspace_symbols(&mut self, query: &str, unable: &[LspClientKey]) {
         let clients = self.clients.iter_mut();
@@ -242,6 +251,8 @@ pub struct LspClient {
     /// 服务器手里各个文档的版本。
     doc_versions: DocVersions,
     in_flight: Arc<Mutex<InFlightRequests>>,
+    /// 正显示着说明的那次悬停。
+    hover: Option<Arc<HoverOrigin>>,
 }
 
 impl LspClient {
@@ -258,6 +269,7 @@ impl LspClient {
             next_id: 1,
             doc_versions: DocVersions::default(),
             in_flight: Arc::default(),
+            hover: None,
         }
     }
 

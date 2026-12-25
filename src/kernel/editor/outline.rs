@@ -5,7 +5,7 @@
 
 use super::{EditorTabState, LanguageId};
 use ropey::Rope;
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutlineKind {
@@ -37,15 +37,12 @@ pub fn outline_for_tab(tab: &EditorTabState) -> Vec<OutlineItem> {
     let Some(syntax) = tab.syntax() else {
         return Vec::new();
     };
+    outline_of(syntax.language(), syntax.tree(), tab.buffer.rope())
+}
+
+pub(super) fn outline_of(language: LanguageId, tree: &Tree, rope: &Rope) -> Vec<OutlineItem> {
     let mut out = Vec::new();
-    collect(
-        syntax.language(),
-        syntax.tree().root_node(),
-        tab.buffer.rope(),
-        0,
-        0,
-        &mut out,
-    );
+    collect(language, tree.root_node(), rope, 0, 0, &mut out);
     out
 }
 

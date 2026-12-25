@@ -89,6 +89,9 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspDiagnostics { .. } => "kernel.action.lsp_diagnostics",
         Action::LspHoverClear => "kernel.action.lsp_hover_clear",
         Action::LspHover { .. } => "kernel.action.lsp_hover",
+        Action::LspHoverCard { .. } => "kernel.action.lsp_hover_card",
+        Action::LspHoverTypes { .. } => "kernel.action.lsp_hover_types",
+        Action::LspHoverUsages { .. } => "kernel.action.lsp_hover_usages",
         Action::LspDefinition { .. } => "kernel.action.lsp_definition",
         Action::LspReferences { .. } => "kernel.action.lsp_references",
         Action::LspCodeActions { .. } => "kernel.action.lsp_code_actions",
@@ -430,6 +433,9 @@ impl Store {
             | Action::HoverProblemsAt { .. }
             | Action::LspHoverClear
             | Action::LspHover { .. }
+            | Action::LspHoverCard { .. }
+            | Action::LspHoverTypes { .. }
+            | Action::LspHoverUsages { .. }
             | Action::LspDefinition { .. }
             | Action::LspReferences { .. }
             | Action::LspCodeActions { .. }

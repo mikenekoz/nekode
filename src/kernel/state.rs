@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -27,6 +28,7 @@ use super::lsp_status::LspServerStatus;
 use super::notes::{CitedCommit, Notes, Place};
 use super::search::SearchState;
 use super::store::{SubstituteAnswer, Substituting};
+use super::symbol_card::{SymbolCard, TypeNote, Usages};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusTarget {
@@ -315,11 +317,20 @@ pub struct HoverPopupState {
     pub description: Option<String>,
     pub definition: Option<String>,
     pub implementation: Option<String>,
+    /// 服务器说明里的文字部分，不含代码。
+    pub docs: Option<String>,
+    /// 有它的时候，`definition` 就没有。
+    pub card: Option<SymbolCard>,
+    /// 声明里提到的各种类型，按出现的顺序。
+    pub types: BTreeMap<usize, Vec<TypeNote>>,
+    pub usages: Option<Usages>,
+    /// 用在哪里还没查到，窗口可能还会变长。
+    pub awaits_usages: bool,
 }
 
 impl HoverPopupState {
     pub fn is_active(&self) -> bool {
-        self.sections().next().is_some()
+        self.sections().next().is_some() || self.card.is_some()
     }
 
     pub fn clear(&mut self) -> bool {

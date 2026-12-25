@@ -42,7 +42,8 @@ impl MarkdownTextCache {
     }
 }
 
-pub(super) fn lay_out(markdown: &str, max_width: u16, tab_size: u8) -> MarkdownText {
+/// 每行不超过 `max_width` 列。
+pub fn lay_out(markdown: &str, max_width: u16, tab_size: u8) -> MarkdownText {
     let rope = Rope::from_str(markdown.trim_end());
     let doc = MarkdownDocument::new(&rope, 0, None);
     let mut lines = Vec::new();

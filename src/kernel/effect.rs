@@ -8,6 +8,7 @@ use crate::kernel::services::ports::{
     LspClientKey, LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition,
     LspPositionEncoding, LspRange, LspResourceOp, LspWorkspaceFileEdit,
 };
+use crate::kernel::symbol_card::SymbolQuestions;
 use crate::models::{Matcher, Revision};
 use ropey::Rope;
 
@@ -98,6 +99,12 @@ pub enum Effect {
     LspHoverRequest {
         path: PathBuf,
         position: LspPosition,
+    },
+    /// 知道悬停的是什么之后接着问。
+    LspHoverDetailsRequest {
+        path: PathBuf,
+        session: i32,
+        questions: SymbolQuestions,
     },
     LspDefinitionRequest {
         path: PathBuf,

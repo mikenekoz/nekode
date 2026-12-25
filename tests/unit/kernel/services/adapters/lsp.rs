@@ -9,6 +9,7 @@ use crate::kernel::services::ports::{
 };
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::HoverSection;
+use crate::kernel::symbol_card::{SymbolQuestions, Usages};
 use crate::test_support::{write_executable, TestEnv};
 use convert::{definition_target, hover_blocks, resolved_completion};
 use lsp_server::{ErrorCode, Message, Response};
@@ -217,7 +218,8 @@ fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
         character: 5,
     };
 
-    client.request_hover(path, at, Some(400));
+    client.server = LspServerKind::Pyright;
+    client.request_hover(path, at, Some(400), UnsavedFiles::default());
     assert_eq!(
         sent(&rx),
         [
@@ -226,13 +228,356 @@ fn a_hover_asks_for_source_only_when_wanted_and_is_cancelled_as_a_whole() {
             "3 textDocument/definition",
         ]
     );
-    client.request_hover(path, at, None);
+    client.request_hover(path, at, None, UnsavedFiles::default());
     assert_eq!(
         sent(&rx),
         ["cancel 1", "cancel 2", "cancel 3", "4 textDocument/hover"]
     );
     client.cancel_hover();
     assert_eq!(sent(&rx), ["cancel 4"]);
+}
+
+/// 问 `FILE` 里的一个符号，它的定义在 `path` 里，提到两种类型。
+fn ask_about_symbol(client: &mut LspClient, rx: &Receiver<Message>, path: &str) -> Vec<String> {
+    let at = |line| LspPosition { line, character: 5 };
+    client.request_hover(Path::new(FILE), at(3), Some(400), UnsavedFiles::default());
+    let session = client.hover.as_ref().expect("a hover").session;
+    let asked = |rx| {
+        let sent = sent(rx).into_iter();
+        let requests = sent.filter(|sent| !sent.starts_with("cancel"));
+        let methods = requests.map(|sent| sent.split(' ').nth(1).unwrap().to_string());
+        methods.collect::<Vec<_>>()
+    };
+    assert_eq!(asked(rx), ["textDocument/hover", "textDocument/definition"]);
+    let questions = SymbolQuestions {
+        path: PathBuf::from(path),
+        type_names: vec![at(7), at(8)],
+        usages: true,
+        ..Default::default()
+    };
+    // 上一次悬停的定义来晚了，不再接着问。
+    client.request_hover_details(session - 1, questions.clone());
+    assert_eq!(sent(rx), [""; 0]);
+    client.request_hover_details(session, questions);
+    asked(rx)
+}
+
+#[test]
+fn a_symbol_is_asked_about_in_two_rounds() {
+    let (mut client, rx) = connected_client();
+    let every_type = [
+        "textDocument/definition",
+        "textDocument/definition",
+        "textDocument/references",
+    ];
+    assert_eq!(
+        ask_about_symbol(&mut client, &rx, "/tmp/other.rs"),
+        every_type
+    );
+    client.cancel_hover();
+    assert_eq!(
+        sent(&rx),
+        ["cancel 1", "cancel 2", "cancel 3", "cancel 4", "cancel 5"]
+    );
+}
+
+#[test]
+fn clangd_is_only_asked_about_files_it_has_open() {
+    let (mut client, rx) = connected_client();
+    client.server = LspServerKind::Clangd;
+    let value_type = ["textDocument/typeDefinition", "textDocument/references"];
+    assert_eq!(
+        ask_about_symbol(&mut client, &rx, "/tmp/other.h"),
+        value_type
+    );
+    assert_eq!(ask_about_symbol(&mut client, &rx, FILE).len(), 3);
+}
+
+#[test]
+fn slow_usages_are_given_up() {
+    let (mut client, rx) = connected_client();
+    ask_about_symbol(&mut client, &rx, FILE);
+    client.give_up_slow_usages();
+    assert_eq!(sent(&rx), [""; 0]);
+    let origin = client.hover.clone().unwrap();
+    let asked_at = Instant::now() - Duration::from_millis(1100);
+    let kind = LspRequestKind::HoverUsages { origin, asked_at };
+    lock(&client.in_flight).insert(99, kind);
+    client.give_up_slow_usages();
+    assert_eq!(sent(&rx), ["cancel 99"]);
+}
+
+/// 一个小工程，`values.rs` 是打开着的文件，改过还没保存。
+struct Project {
+    dir: tempfile::TempDir,
+    origin: Arc<HoverOrigin>,
+}
+
+const VALUES: &str = "\
+use crate::digest::Digest;
+
+pub struct Values {
+    /// Finds what is already there.
+    by_digest: HashMap<Digest, ValueId>,
+}
+
+impl Values {
+    fn open(&mut self) {
+        self.by_digest.get(1);
+        self.by_digest.insert(1);
+    }
+}
+
+mod tests {
+    fn opens() {
+        values.by_digest.len();
+    }
+}
+";
+const DIGEST: &str = "\
+/// What a value is computed from.
+pub type Digest = [u8; 32];
+
+pub struct ValueId(u64);
+
+fn elsewhere(values: Values) {
+    values.by_digest.clear();
+}
+";
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("sub/tests")).unwrap();
+        // 磁盘上的还是旧的，行号对不上。
+        std::fs::write(root.join("values.rs"), "// old\n").unwrap();
+        for file in ["digest.rs", "sub/other.rs", "sub/tests/a.rs"] {
+            std::fs::write(root.join(file), DIGEST).unwrap();
+        }
+        let path = root.join("values.rs");
+        let origin = Arc::new(HoverOrigin {
+            session: 42,
+            unsaved: [(path.clone(), ropey::Rope::from_str(VALUES))]
+                .into_iter()
+                .collect(),
+            path,
+            files: Default::default(),
+            position: LspPosition {
+                line: 9,
+                character: 13,
+            },
+            root,
+        });
+        Self { dir, origin }
+    }
+
+    /// `file` 里第 `line` 行（从 0 数起）第一次出现 `name` 的地方。
+    fn place(&self, file: &str, line: u32, name: &str) -> serde_json::Value {
+        let path = self.dir.path().join(file);
+        let text = if file == "values.rs" { VALUES } else { DIGEST };
+        let column = text.lines().nth(line as usize).unwrap().find(name).unwrap();
+        let start = lsp_types::Position::new(line, column as u32);
+        let uri = lsp_types::Url::from_file_path(path).unwrap();
+        json!({ "uri": uri, "range": lsp_types::Range::new(start, start) })
+    }
+}
+
+#[test]
+fn a_definition_becomes_a_card_and_more_questions() {
+    let project = Project::new();
+    let kind = LspRequestKind::HoverSymbol {
+        origin: Arc::clone(&project.origin),
+    };
+    let answer = json!([project.place("values.rs", 4, "by_digest")]);
+    let Some(Action::LspHoverCard {
+        session: 42,
+        card,
+        questions,
+        ..
+    }) = action_for(kind, answer, UTF8)
+    else {
+        panic!("expected a card");
+    };
+    assert_eq!(
+        card.signature[0].text,
+        "by_digest: HashMap<Digest, ValueId>"
+    );
+    assert_eq!(card.place, "values.rs:5");
+    assert_eq!(card.comment, "Finds what is already there.");
+    let columns = questions
+        .type_names
+        .iter()
+        .map(|at| (at.line, at.character));
+    assert_eq!(columns.collect::<Vec<_>>(), [(4, 15), (4, 23), (4, 31)]);
+    assert!(questions.usages && !questions.implementation && !questions.value_type);
+
+    // 工程外面的只说在哪里。
+    let outside = lsp_types::Url::from_file_path("/usr/lib/hash/map.rs").unwrap();
+    let range = lsp_types::Range::default();
+    let kind = LspRequestKind::HoverSymbol {
+        origin: Arc::clone(&project.origin),
+    };
+    let answer = json!([{ "uri": outside, "range": range }]);
+    let Some(Action::LspHoverCard {
+        card, questions, ..
+    }) = action_for(kind, answer, UTF8)
+    else {
+        panic!("expected a card");
+    };
+    assert_eq!(
+        (card.place.as_str(), card.signature.len()),
+        ("…/hash/map.rs:1", 0)
+    );
+    assert!(questions.type_names.is_empty() && !questions.usages);
+}
+
+#[test]
+fn an_implementation_is_placed_relative_to_the_current_file() {
+    let project = Project::new();
+    let kind = LspRequestKind::HoverImplementation {
+        session: 42,
+        max_lines: 2,
+        origin: Some(Arc::clone(&project.origin)),
+    };
+    let answer = json!([project.place("sub/other.rs", 5, "elsewhere")]);
+    let Some(Action::LspHover { blocks, .. }) = action_for(kind, answer, UTF8) else {
+        panic!("expected the implementation");
+    };
+    let [LspHoverBlock::PlainText(title), LspHoverBlock::Code { code, .. }] = &blocks[..] else {
+        panic!("expected a title and code, got {blocks:?}");
+    };
+    assert_eq!(title, "Implementation: sub/other.rs:6");
+    assert_eq!(code.lines().count(), 2);
+}
+
+#[test]
+fn only_types_that_say_something_get_a_note() {
+    let project = Project::new();
+    let note = |line, name| {
+        let origin = Arc::clone(&project.origin);
+        let kind = LspRequestKind::HoverType { origin, order: 1 };
+        let answer = json!([project.place("digest.rs", line, name)]);
+        let Some(Action::LspHoverTypes {
+            order: 1, notes, ..
+        }) = action_for(kind, answer, UTF8)
+        else {
+            panic!("expected type notes");
+        };
+        let notes = notes
+            .into_iter()
+            .map(|note| (note.name, note.summary, note.comment));
+        notes.collect::<Vec<_>>()
+    };
+    let digest = (
+        "Digest",
+        "Digest = [u8; 32]",
+        "What a value is computed from.",
+    );
+    let digest = (
+        digest.0.to_string(),
+        digest.1.to_string(),
+        digest.2.to_string(),
+    );
+    assert_eq!(note(1, "Digest"), [digest]);
+    // 没有注释，也不是别名。
+    assert_eq!(note(3, "ValueId"), []);
+}
+
+#[test]
+fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
+    let project = Project::new();
+    let usages = |answer| {
+        let origin = Arc::clone(&project.origin);
+        let kind = LspRequestKind::HoverUsages {
+            origin,
+            asked_at: Instant::now(),
+        };
+        match action_for(kind, answer, UTF8) {
+            Some(Action::LspHoverUsages {
+                session: 42,
+                usages,
+            }) => usages,
+            other => panic!("expected usages, got {other:?}"),
+        }
+    };
+    let rows = |usages: &Usages| {
+        let rows = usages.rows.iter();
+        let rows = rows.map(|row| (row.place.clone(), row.function.clone(), row.count));
+        rows.collect::<Vec<_>>()
+    };
+    let row = |place: &str, function: &str, count| (place.to_string(), function.to_string(), count);
+    let elsewhere = |file| project.place(file, 6, "by_digest");
+    let here = |line| project.place("values.rs", line, "by_digest");
+    let mut answer = vec![
+        elsewhere("sub/tests/a.rs"),
+        elsewhere("sub/other.rs"),
+        elsewhere("digest.rs"),
+        here(16),
+        here(10),
+        here(9),
+        project.place("values.rs", 0, "Digest"),
+        project.place("values.rs", 7, "Values"),
+    ];
+    let few = usages(json!(answer));
+    let expected = [
+        row("10", "open", 1),
+        row("11", "open", 1),
+        row("digest.rs:7", "elsewhere", 1),
+        row("sub/other.rs:7", "elsewhere", 1),
+    ];
+    assert_eq!(rows(&few), expected);
+    assert_eq!(few.rows[0].code.text, "self.by_digest.get(1);");
+    // 引入和 `impl` 那两行不算用到。
+    assert_eq!((few.total, few.in_tests, few.more), (8, 2, 2));
+
+    answer.extend([here(9), here(10)]);
+    let many = usages(json!(answer));
+    let expected = [
+        row("10", "open", 4),
+        row("digest.rs:7", "elsewhere", 1),
+        row("sub/other.rs:7", "elsewhere", 1),
+    ];
+    assert_eq!(rows(&many), expected);
+    assert_eq!((many.total, many.in_tests, many.more), (10, 2, 2));
+}
+
+#[test]
+fn descriptions_keep_the_code_and_the_docs() {
+    let tidy = |server, text: &str| {
+        let blocks = description::tidy(server, vec![LspHoverBlock::Markdown(text.to_string())]);
+        let shown = blocks.into_iter().map(|block| match block {
+            LspHoverBlock::Code { code, .. } => format!("<{}>", code.trim()),
+            LspHoverBlock::Markdown(text) | LspHoverBlock::PlainText(text) => text,
+        });
+        shown.collect::<Vec<_>>()
+    };
+    let rust = "\n```rust\nlet id: ValueId\n```\n\n---\n\nsize = 8, align = 0x8, no Drop";
+    assert_eq!(
+        tidy(LspServerKind::RustAnalyzer, rust),
+        ["<let id: ValueId>"]
+    );
+    let rust = "```rust\nm\n```\n\n```rust\nfn a()\n```\n\n---\n\nDocs.\n\n```rust\na();\n---\n```";
+    let docs = "Docs.\n\n```rust\na();\n---\n```";
+    assert_eq!(
+        tidy(LspServerKind::RustAnalyzer, rust),
+        ["<m\nfn a()>", docs]
+    );
+
+    let go = "```go\ntype T struct\n```\n\n---\n\nT is it.\n\n\n```go\nfunc (t *T) A()\n```";
+    assert_eq!(
+        tidy(LspServerKind::Gopls, go),
+        ["<type T struct>", "T is it.", "<func (t *T) A()>"]
+    );
+
+    let c = "### function `get`  \nprovided by `\"a.h\"`  \n\n---\n→ `void`  \nParameters:  \n- `int x (aka long)`\n\nGets it:  \n- quickly\n\n---\n```cpp\nvoid get(int x)\n```";
+    assert_eq!(
+        tidy(LspServerKind::Clangd, c),
+        ["<void get(int x)>", "Gets it:\n- quickly"]
+    );
+    let c =
+        "### enumerator `NONE`  \n\n---\nType: `int`  \nValue = `0`  \n\n---\n```cpp\nNONE\n```";
+    assert_eq!(tidy(LspServerKind::Clangd, c), ["<NONE>", "Value = `0`"]);
 }
 
 #[test]
@@ -273,7 +618,7 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
         Some(Action::LspCompletion { items, is_incomplete: false }) if items.is_empty()
     ));
     assert!(matches!(
-        action_for(Kind::Hover { session: 7 }, null(), UTF8),
+        action_for(Kind::Hover { session: 7, tidied_for: None }, null(), UTF8),
         Some(Action::LspHover { session: 7, blocks, .. }) if blocks.is_empty()
     ));
     let (path, version, versions) = (PathBuf::from(FILE), None, DocVersions::default());
@@ -305,6 +650,7 @@ fn reader(host: &KernelServiceHost) -> Reader {
         },
         encoding: Default::default(),
         is_loading: Default::default(),
+        is_indexing: Default::default(),
     }
 }
 
@@ -346,6 +692,35 @@ fn finding_nothing_does_not_count_until_the_project_is_loaded() {
     load(true);
     let nothing = answer(LspRequestKind::Definition, Value::Null);
     assert!(matches!(nothing[..], [Action::ShowNotice(_)]));
+}
+
+#[test]
+fn usages_found_before_the_index_is_done_are_marked() {
+    let host = KernelServiceHost::new(None);
+    let reader = reader(&host);
+    let is_partial = || {
+        let origin = Arc::clone(&Project::new().origin);
+        let kind = LspRequestKind::HoverUsages {
+            origin,
+            asked_at: Instant::now(),
+        };
+        lock(&reader.in_flight).insert(1, kind);
+        reader.on_response(Response::new_ok(1.into(), json!([])));
+        std::iter::from_fn(|| host.next_action()).find_map(|action| match action {
+            Action::LspHoverUsages { usages, .. } => Some(usages.is_partial),
+            _ => None,
+        })
+    };
+    let report = |value: serde_json::Value| {
+        let params = json!({ "token": "backgroundIndexProgress", "value": value });
+        let method = "$/progress".to_string();
+        reader.on_notification(lsp_server::Notification::new(method, params));
+    };
+    assert_eq!(is_partial(), Some(false));
+    report(json!({ "kind": "begin", "title": "indexing" }));
+    assert_eq!(is_partial(), Some(true));
+    report(json!({ "kind": "end" }));
+    assert_eq!(is_partial(), Some(false));
 }
 
 #[test]

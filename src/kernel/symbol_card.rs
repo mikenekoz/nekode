@@ -1,0 +1,59 @@
+//! 悬浮窗里对一个符号的说明：它是什么、用到的类型是什么意思、用在哪里。
+
+use crate::kernel::editor::CodeLine;
+use crate::kernel::services::ports::LspPosition;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SymbolCard {
+    /// 源码里的写法。局部变量、常量和别的库里的东西没有，看服务器的说明。
+    pub signature: Vec<CodeLine>,
+    /// 定义在哪里，例如 `values.rs:97`。
+    pub place: String,
+    /// 源码里的注释，服务器没给说明时用。
+    pub comment: String,
+}
+
+/// 一种类型是什么意思。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeNote {
+    pub name: String,
+    /// 一句话的写法，例如 `ValueDigest = [u8; 32]`。
+    pub summary: String,
+    pub comment: String,
+}
+
+/// 用在哪里。`rows` 里的次数、`in_tests`、`more` 加起来就是 `total`。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Usages {
+    pub total: usize,
+    pub rows: Vec<UsageRow>,
+    pub in_tests: usize,
+    /// 没有列出来的。
+    pub more: usize,
+    /// 服务器还没看完整个工程，实际可能更多。
+    pub is_partial: bool,
+}
+
+/// 用到的地方多时，同一个函数里的都算在一行里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageRow {
+    /// 第一次用到的地方。同一个文件里只有行号，别的文件带上文件名。
+    pub place: String,
+    pub function: String,
+    pub count: usize,
+    pub code: CodeLine,
+}
+
+/// 知道了符号是什么之后，还要向服务器问什么。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SymbolQuestions {
+    /// 定义在哪个文件里。
+    pub path: PathBuf,
+    /// 这个文件里，声明提到的各个类型写在哪里。
+    pub type_names: Vec<LspPosition>,
+    /// 直接问它的值是什么类型。
+    pub value_type: bool,
+    pub implementation: bool,
+    pub usages: bool,
+}

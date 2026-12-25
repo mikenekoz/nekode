@@ -22,6 +22,7 @@ use crate::kernel::services::ports::LspWorkspaceEdit;
 use crate::kernel::services::ports::{LspHoverBlock, LspResolvedCompletion};
 use crate::kernel::state::OverlayKind;
 use crate::kernel::state::{ConfirmDialog, HoverSection};
+use crate::kernel::symbol_card::{SymbolCard, SymbolQuestions, TypeNote, Usages};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -114,6 +115,23 @@ pub enum Action {
         session: i32,
         section: HoverSection,
         blocks: Vec<LspHoverBlock>,
+    },
+    /// 悬停的是什么符号，以及接着要问的。`path` 是问的时候所在的文件。
+    LspHoverCard {
+        session: i32,
+        path: PathBuf,
+        card: SymbolCard,
+        questions: SymbolQuestions,
+    },
+    /// 声明里提到的第 `order` 种类型是什么意思。
+    LspHoverTypes {
+        session: i32,
+        order: usize,
+        notes: Vec<TypeNote>,
+    },
+    LspHoverUsages {
+        session: i32,
+        usages: Usages,
     },
     LspDefinition {
         path: PathBuf,

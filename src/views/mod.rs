@@ -4,6 +4,7 @@
 //! - ExplorerView: 文件浏览器
 //! - Editor: 纯渲染/命中测试
 //! - doc: 排版好的一行文字，以及怎样画出来
+//! - hover: 悬浮窗里的符号说明
 //! - markdown: Markdown 所见即所得，建立在 doc 之上
 //! - math: 排版 LaTeX 公式
 //! - notes: 底部的批注栏
@@ -14,6 +15,7 @@
 pub mod doc;
 pub mod editor;
 pub mod explorer;
+pub mod hover;
 pub mod markdown;
 pub mod math;
 mod notes;

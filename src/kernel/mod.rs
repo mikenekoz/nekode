@@ -18,6 +18,7 @@ pub mod search;
 pub mod services;
 pub mod state;
 pub mod store;
+pub mod symbol_card;
 pub mod vim;
 
 pub use action::Action;

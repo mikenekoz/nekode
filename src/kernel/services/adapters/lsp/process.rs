@@ -192,6 +192,7 @@ impl LspClient {
             workspace_folder: folder.clone(),
             encoding: Default::default(),
             is_loading: Default::default(),
+            is_indexing: Default::default(),
         };
         spawn_thread("nekode-lsp-writer", move || write_loop(stdin, rx))?;
         spawn_thread("nekode-lsp-reader", move || reader.run(stdout))?;

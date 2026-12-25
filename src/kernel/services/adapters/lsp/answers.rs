@@ -1,14 +1,16 @@
 //! 服务器的答复变成要派发的动作。
 
 use super::convert::{
-    code_actions_from_lsp, completion_items, definition_target, document_symbols, edit_asked_at,
-    folding_ranges, hover_blocks, inlay_hints_from_lsp, language_id_for_path, locations_from_lsp,
-    resolved_completion, signature_help_payload, text_edits_from_lsp, workspace_symbols,
-    DefinitionTarget,
+    code_actions_from_lsp, completion_items, definition_target, definition_targets,
+    document_symbols, edit_asked_at, folding_ranges, hover_blocks, inlay_hints_from_lsp,
+    language_id_for_path, locations_from_lsp, resolved_completion, signature_help_payload,
+    text_edits_from_lsp, workspace_symbols, DefinitionTarget,
 };
 use super::definition_preview::definition_window;
+use super::description::tidy;
 use super::reader::parse;
 use super::requests::LspRequestKind;
+use super::symbol_card::HoverOrigin;
 use crate::core::Command;
 use crate::kernel::services::ports::{
     LspHoverBlock, LspPositionEncoding, LspWorkspaceEdit, LspWorkspaceFileEdit,
@@ -26,20 +28,58 @@ pub(super) fn action_for(
 ) -> Option<Action> {
     let result = Some(result);
     Some(match kind {
-        LspRequestKind::Hover { session } => Action::LspHover {
+        LspRequestKind::Hover {
             session,
-            section: HoverSection::Description,
-            blocks: parse(result).map(hover_blocks).unwrap_or_default(),
-        },
-        LspRequestKind::HoverImplementation { session, max_lines } => Action::LspHover {
+            tidied_for,
+        } => {
+            let blocks = parse(result).map(hover_blocks).unwrap_or_default();
+            Action::LspHover {
+                session,
+                section: HoverSection::Description,
+                blocks: match tidied_for {
+                    Some(server) => tidy(server, blocks),
+                    None => blocks,
+                },
+            }
+        }
+        LspRequestKind::HoverImplementation {
+            session,
+            max_lines,
+            origin,
+        } => Action::LspHover {
             session,
             section: HoverSection::Implementation,
-            blocks: source_preview("Implementation", result, max_lines).unwrap_or_default(),
+            blocks: source_preview("Implementation", result, max_lines, origin.as_deref())
+                .unwrap_or_default(),
         },
         LspRequestKind::HoverDefinition { session, max_lines } => Action::LspHover {
             session,
             section: HoverSection::Definition,
-            blocks: source_preview("Definition", result, max_lines).unwrap_or_default(),
+            blocks: source_preview("Definition", result, max_lines, None).unwrap_or_default(),
+        },
+        LspRequestKind::HoverSymbol { origin } => {
+            let target = parse(result).and_then(definition_target)?;
+            let (card, questions) = origin.card(&target, encoding);
+            Action::LspHoverCard {
+                session: origin.session,
+                path: origin.path.clone(),
+                card,
+                questions,
+            }
+        }
+        LspRequestKind::HoverType { origin, order } => {
+            let targets = parse(result).map(definition_targets).unwrap_or_default();
+            let notes = targets.iter();
+            let notes = notes.filter_map(|target| origin.type_note(target, encoding));
+            Action::LspHoverTypes {
+                session: origin.session,
+                order,
+                notes: notes.collect(),
+            }
+        }
+        LspRequestKind::HoverUsages { origin, .. } => Action::LspHoverUsages {
+            session: origin.session,
+            usages: origin.usages(parse(result).map(locations_from_lsp).unwrap_or_default()),
         },
         LspRequestKind::Definition => match parse(result).and_then(definition_target) {
             Some(DefinitionTarget { path, anchor, .. }) => Action::LspDefinition {
@@ -153,6 +193,7 @@ fn source_preview(
     label: &str,
     result: Option<Value>,
     max_lines: usize,
+    origin: Option<&HoverOrigin>,
 ) -> Option<Vec<LspHoverBlock>> {
     let target = definition_target(parse(result)?)?;
     let content = std::fs::read_to_string(&target.path).ok()?;
@@ -162,8 +203,12 @@ fn source_preview(
     if code.trim().is_empty() {
         return None;
     }
+    let place = match origin {
+        Some(origin) => origin.place(&target.path, start as u32),
+        None => format!("{}:{}", target.path.display(), start + 1),
+    };
     Some(vec![
-        LspHoverBlock::PlainText(format!("{label}: {}:{}", target.path.display(), start + 1)),
+        LspHoverBlock::PlainText(format!("{label}: {place}")),
         LspHoverBlock::Code {
             language: Some(language_id_for_path(&target.path).to_string()),
             code,

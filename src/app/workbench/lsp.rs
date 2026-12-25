@@ -179,7 +179,15 @@ impl Workbench {
         let preview_lines = config
             .show_definition_source
             .then(|| config.definition_max_lines_clamped());
-        self.with_lsp_client(path, |lsp| lsp.request_hover(path, position, preview_lines));
+        let tabs = self.store.state().editor.pane.tabs.iter();
+        let unsaved = tabs.filter(|tab| tab.dirty).filter_map(|tab| {
+            let path = tab.path.clone()?;
+            Some((path, tab.buffer.rope().clone()))
+        });
+        let unsaved = unsaved.collect();
+        self.with_lsp_client(path, |lsp| {
+            lsp.request_hover(path, position, preview_lines, unsaved)
+        });
     }
 
     /// 内容或可见范围变了：等手停下来，再重新请求 inlay hint 和折叠范围。
