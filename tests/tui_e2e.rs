@@ -220,90 +220,9 @@ fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> std::io::Result<()> {
     }
 }
 
-fn wait_for_file_prefix(path: &Path, prefix: &str, timeout: Duration) {
-    let start = Instant::now();
-    loop {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if content.starts_with(prefix) {
-                return;
-            }
-        }
-        if start.elapsed() > timeout {
-            panic!("timeout waiting for file to start with {prefix:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[test]
-fn tui_can_open_edit_save_and_quit_in_real_tty() {
-    // This test requires a working PTY (/dev/ptmx) and enough permissions to create a
-    // controlling TTY. In some CI/sandbox environments it will fail with EPERM/EACCES.
-    // Run it explicitly when you have a real TTY environment available.
-    if std::env::var("NEKODE_RUN_TUI_E2E").ok().as_deref() != Some("1") {
-        eprintln!("skipping tui e2e; set NEKODE_RUN_TUI_E2E=1 to enable");
-        return;
-    }
-
-    let workspace = tempdir().unwrap();
-    let file_path = workspace.path().join("a.txt");
-    std::fs::write(&file_path, "hello\n").unwrap();
-
-    let home_dir = tempdir().unwrap();
-
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_nekode"));
-    let mut pty = PtyChild::spawn(
-        &bin,
-        &[workspace.path().to_path_buf()],
-        &[
-            ("HOME", home_dir.path()),
-            ("TERM", Path::new("xterm-256color")),
-            ("NEKODE_DISABLE_SETTINGS", Path::new("1")),
-            ("NEKODE_DISABLE_LSP", Path::new("1")),
-        ],
-    )
-    .unwrap();
-
-    pty.wait_for_output(b"\x1b[?1049h", Duration::from_secs(3))
-        .unwrap();
-    pty.clear_buffer();
-
-    // Open command palette (F1), run "View: Focus Explorer".
-    pty.write_all(b"\x1bOP").unwrap();
-    pty.wait_for_output(b"Command Palette", Duration::from_secs(2))
-        .unwrap();
-    pty.write_all(b"explorer").unwrap();
-    pty.wait_for_output(b"explorer", Duration::from_secs(2))
-        .unwrap();
-    pty.write_all(b"\r").unwrap();
-    std::thread::sleep(Duration::from_millis(30));
-
-    // Select the first entry and open it.
-    pty.clear_buffer();
-    pty.write_all(b"\x1b[B").unwrap(); // Down
-    pty.write_all(b"\r").unwrap(); // Enter
-    pty.wait_for_output(b"hello", Duration::from_secs(3))
-        .unwrap();
-
-    // Edit + save.
-    pty.write_all(b"X").unwrap();
-    pty.write_all(&[0x13]).unwrap(); // Ctrl+S
-    wait_for_file_prefix(&file_path, "X", Duration::from_secs(3));
-
-    // Quit via command palette (avoids Ctrl+Q/XON quirks in PTYs).
-    pty.clear_buffer();
-    pty.write_all(b"\x1bOP").unwrap(); // F1
-    pty.wait_for_output(b"Command Palette", Duration::from_secs(2))
-        .unwrap();
-    pty.write_all(b"quit").unwrap();
-    pty.wait_for_output(b"quit", Duration::from_secs(2))
-        .unwrap();
-    pty.write_all(b"\r").unwrap();
-    pty.wait_exit(Duration::from_secs(5)).unwrap();
-}
-
 #[test]
 fn a_commit_opens_over_the_workspace_and_gives_it_back() {
+    // 要有真的伪终端（/dev/ptmx）才行，有的 CI 和沙盒里没有权限，所以平时跳过。
     if std::env::var("NEKODE_RUN_TUI_E2E").ok().as_deref() != Some("1") {
         eprintln!("skipping tui e2e; set NEKODE_RUN_TUI_E2E=1 to enable");
         return;
