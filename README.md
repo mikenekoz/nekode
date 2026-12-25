@@ -258,7 +258,7 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `r` | Revert this change; a deleted file is restored |
 | `u` | Undo the last revert |
 | `j` / `k`, `PageUp` / `PageDown`, `g` / `G` | Scroll |
-| `h` / `l` | Scroll sideways |
+| `h` / `l`, a side wheel, or `Shift + wheel` | Scroll sideways |
 | `Esc` / `q` | Close |
 
 nekode only reads from git: it never stages, commits, or switches branches.
@@ -325,7 +325,7 @@ To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes
 * **Editor**:
   * Click to place the cursor, double-click to select a word, triple-click to select a line, drag to select text.
   * `Alt + Click` adds a cursor.
-  * Scroll with the wheel (horizontal scrolling is supported); steps of several lines move line by line at an even pace. Or drag the scrollbar.
+  * Scroll with the wheel, or sideways with a side wheel or `Shift + wheel`; steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
   * Resting the mouse on a symbol shows the LSP hover.
@@ -534,6 +534,10 @@ Install one of the following:
   tmux keeps `Ctrl + B` for itself as the default prefix key. Inside tmux, toggle the sidebar with `F9`, or press `Ctrl + B` twice.
 
 * **SSH**: on a slow connection, add `Compression yes` for that server to `~/.ssh/config` on your own computer to make scrolling more responsive.
+
+### The side wheel does nothing
+
+On Linux, Ghostty before 1.4.0 does not pass a mouse's side wheel on to programs in the terminal; upgrade Ghostty. Until then, use `Shift + wheel`.
 
 ### LSP server not found
 

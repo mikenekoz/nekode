@@ -411,13 +411,10 @@ impl Workbench {
 
     fn scroll_by_wheel(&mut self, layout: &EditorPaneLayout, event: &MouseEvent) -> bool {
         let lines = self.wheel_step();
-        let columns = lines * COLUMNS_PER_LINE;
-        let sideways = event.modifiers.contains(KeyModifiers::SHIFT);
-        let (lines, columns) = match event.kind {
-            MouseEventKind::ScrollUp if !sideways => (-lines, 0),
-            MouseEventKind::ScrollDown if !sideways => (lines, 0),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollLeft => (0, -columns),
-            _ => (0, columns),
+        let (lines, columns) = match event.sideways() {
+            Some(step) => (0, step * lines * COLUMNS_PER_LINE),
+            None if event.kind == MouseEventKind::ScrollUp => (-lines, 0),
+            None => (lines, 0),
         };
 
         if layout.tab_area.contains(Pos::from(event)) {

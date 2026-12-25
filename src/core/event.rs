@@ -108,6 +108,20 @@ pub struct MouseEvent {
     pub modifiers: KeyModifiers,
 }
 
+impl MouseEvent {
+    /// 横着滚：侧滚轮，或者按住 Shift 滚主滚轮。往右是 1，往左是 -1，不是横着滚就没有。
+    pub fn sideways(&self) -> Option<isize> {
+        let is_shifted = self.modifiers.contains(KeyModifiers::SHIFT);
+        match self.kind {
+            MouseEventKind::ScrollLeft => Some(-1),
+            MouseEventKind::ScrollRight => Some(1),
+            MouseEventKind::ScrollUp if is_shifted => Some(-1),
+            MouseEventKind::ScrollDown if is_shifted => Some(1),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyEvent),

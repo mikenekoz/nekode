@@ -185,16 +185,9 @@ impl Workbench {
                 return EventResult::Consumed;
             }
         }
-        match event.kind {
-            MouseEventKind::ScrollLeft => {
-                self.review.scroll_sideways(-SIDEWAYS_STEP);
-                return EventResult::Consumed;
-            }
-            MouseEventKind::ScrollRight => {
-                self.review.scroll_sideways(SIDEWAYS_STEP);
-                return EventResult::Consumed;
-            }
-            _ => {}
+        if let Some(step) = event.sideways() {
+            self.review.scroll_sideways(step * SIDEWAYS_STEP);
+            return EventResult::Consumed;
         }
         if self.scroll_by_event(ScrollTarget::Review, event) {
             return EventResult::Consumed;

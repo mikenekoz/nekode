@@ -2803,6 +2803,21 @@ fn a_collapsed_change_is_shown_before_it_can_be_reverted() {
 }
 
 #[test]
+fn the_review_scrolls_sideways_with_the_side_wheel_or_shift() {
+    let (_test, mut workbench) = review_of(&["a.txt"]);
+    let (none, shift) = (KeyModifiers::NONE, KeyModifiers::SHIFT);
+    let mut scroll = |kind, modifiers| {
+        let _ = workbench.handle_input(&mouse_with_modifiers(kind, 10, 5, modifiers));
+        workbench.review.skip
+    };
+    assert_eq!(scroll(MouseEventKind::ScrollRight, none), 4);
+    assert_eq!(scroll(MouseEventKind::ScrollDown, shift), 8);
+    assert_eq!(scroll(MouseEventKind::ScrollDown, none), 8);
+    assert_eq!(scroll(MouseEventKind::ScrollLeft, none), 4);
+    assert_eq!(scroll(MouseEventKind::ScrollUp, shift), 0);
+}
+
+#[test]
 fn an_open_list_does_not_cover_the_review() {
     let (_test, mut workbench) = review_of(&["a.txt"]);
     press(&mut workbench, KeyCode::Esc);
