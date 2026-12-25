@@ -23,6 +23,8 @@ pub struct RowProblems {
 pub struct ExplorerPaintCtx<'a> {
     pub area: Rect,
     pub rows: &'a [FileTreeRow],
+    /// 一行都没有时写什么。
+    pub if_empty: &'a str,
     pub selected_id: Option<NodeId>,
     pub active_open_file_id: Option<NodeId>,
     pub scroll_offset: usize,
@@ -44,6 +46,7 @@ impl ExplorerView {
         let ExplorerPaintCtx {
             area,
             rows,
+            if_empty,
             selected_id,
             active_open_file_id,
             scroll_offset,
@@ -63,7 +66,7 @@ impl ExplorerView {
             let style = Style::default()
                 .bg(theme.sidebar_bg)
                 .fg(theme.palette_muted_fg);
-            painter.text_clipped(Pos::new(area.x, area.y), "Empty folder", style, area);
+            painter.text_clipped(Pos::new(area.x, area.y), if_empty, style, area);
             return;
         }
 

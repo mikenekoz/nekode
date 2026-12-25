@@ -14,7 +14,7 @@ use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::Viewing;
 use crate::kernel::{Action as KernelAction, EditorAction, Store};
-use crate::models::build_file_tree;
+use crate::models::{build_file_tree, FileTree};
 use crate::tui::osc52::Osc52Env;
 use crate::tui::window::Progress;
 use crate::ui::backend::Backend;
@@ -108,6 +108,12 @@ fn lsp_enabled() -> bool {
     true
 }
 
+fn watch(root: &Path) -> Option<FileWatcherService> {
+    FileWatcherService::new(root)
+        .inspect_err(|error| tracing::warn!(%error, "File watcher unavailable"))
+        .ok()
+}
+
 pub struct Workbench {
     store: Store,
     explorer: ExplorerView,
@@ -164,7 +170,11 @@ impl Workbench {
         snapshot: Option<Arc<Snapshot>>,
         runtime: AsyncRuntime,
     ) -> std::io::Result<Self> {
-        let file_tree = build_file_tree(root_path)?;
+        let file_tree = match &snapshot {
+            // 代码还没抄好，到齐了再读。
+            Some(_) => FileTree::new(root_path.to_path_buf()),
+            None => build_file_tree(root_path)?,
+        };
         let absolute_root = file_tree.absolute_root().to_path_buf();
         let terminal_colors = TerminalColors {
             support: detect_terminal_color_support(),
@@ -200,7 +210,7 @@ impl Workbench {
 
         let completion_ranker =
             crate::kernel::services::adapters::settings::load_completion_ranker();
-        let watcher_root = absolute_root.clone();
+        let watched = snapshot.is_none().then(|| absolute_root.clone());
         let recent_files = RecentFiles::load(
             absolute_root.clone(),
             // 看历史提交时打开过什么，过后就不用记得了。
@@ -245,13 +255,7 @@ impl Workbench {
             pending_restart: None,
             palette_refresh_requested: false,
             pending_completion_rank_save_deadline: None,
-            file_watcher: match FileWatcherService::new(watcher_root.as_path()) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    tracing::warn!(error = %e, "File watcher unavailable");
-                    None
-                }
-            },
+            file_watcher: watched.and_then(|root| watch(&root)),
             tab_row: TabRow::default(),
             smooth_scroll: SmoothScroll::new(is_remote),
             vim: VimInput::default(),
@@ -319,6 +323,9 @@ impl Workbench {
 
     /// 打开文件：图片放进查看器，其余读进编辑器。
     pub fn open_file(&mut self, path: PathBuf) {
+        if self.read_from_commit(&path) {
+            return;
+        }
         if is_picture(&path) {
             self.pictures.view(path);
         } else {
@@ -329,6 +336,9 @@ impl Workbench {
 
     /// 打开文件；还没有这个文件就先开一个空的，存盘时才建。
     pub fn edit_file(&mut self, path: PathBuf) {
+        if self.read_from_commit(&path) {
+            return;
+        }
         if is_picture(&path) {
             self.pictures.view(path);
         } else {

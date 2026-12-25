@@ -141,7 +141,7 @@ impl Workbench {
             }
             None => with_tilde(&state.workspace_root),
         };
-        if state.explorer.rows.is_empty() {
+        if state.explorer.rows.is_empty() && self.commit.has_code() {
             path.push_str("  (empty folder)");
         }
         let style = Style::default().fg(theme.palette_muted_fg);

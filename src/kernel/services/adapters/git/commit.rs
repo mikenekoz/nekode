@@ -2,9 +2,9 @@
 
 use super::{git, text, GitRepo};
 use crate::kernel::services::ports::{Commit, FileChange};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const EXECUTABLE: &str = "100755";
 const SUBMODULE: &str = "160000";
@@ -81,6 +81,20 @@ impl GitRepo {
         Some(changes)
     }
 
+    /// 那次提交里有没有文件夹 `path`，相对仓库的根目录。
+    pub(super) fn has_folder(&self, hash: &str, path: &Path) -> bool {
+        let object = object_in(hash, path);
+        let kind = git(&self.root, ["cat-file".as_ref(), "-t".as_ref(), &*object]);
+        kind.is_some_and(|kind| kind.trim_ascii() == b"tree")
+    }
+
+    /// 那次提交里的文件 `path`；没有它，或者不是文本时没有。
+    pub(super) fn text_in(&self, hash: &str, path: &Path) -> Option<String> {
+        let object = object_in(hash, path);
+        let args = ["cat-file".as_ref(), "blob".as_ref(), &*object];
+        text(git(&self.root, args)?)
+    }
+
     /// 不是文本，或者太大时没有。
     pub fn text_of(&self, blob: &Blob) -> Option<String> {
         // 子模块只记着它在哪次提交，和 git 一样写成一行字。
@@ -89,6 +103,13 @@ impl GitRepo {
         }
         text(git(&self.root, ["cat-file", "blob", &blob.id])?)
     }
+}
+
+/// `hash:path`，git 用它指某次提交里的文件或文件夹。
+fn object_in(hash: &str, path: &Path) -> OsString {
+    let mut object = OsString::from(format!("{hash}:"));
+    object.push(path);
+    object
 }
 
 fn parse_commit(output: &str) -> Option<Commit> {

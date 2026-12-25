@@ -1,6 +1,13 @@
 use super::*;
 use crate::test_support::TestRepo;
 
+/// 打开，并且等全部代码抄好。
+fn copy(workspace: &Path, name: &str, store: &Path) -> (Snapshot, Option<File>) {
+    let snapshot = Snapshot::open(workspace, name, store).unwrap();
+    let in_use = snapshot.copy(|_| {}).unwrap();
+    (snapshot, in_use)
+}
+
 fn names(dir: &Path) -> Vec<String> {
     let entries = fs::read_dir(dir).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -33,7 +40,7 @@ fn everything_in_the_commit_is_copied_and_the_repository_stays_as_it_was() {
     let files_before = names(&test.root.join(".git"));
 
     let store = tempfile::tempdir().unwrap();
-    let snapshot = Snapshot::open(&test.root, "HEAD", store.path()).unwrap();
+    let (snapshot, _in_use) = copy(&test.root, "HEAD", store.path());
     let read = |name: &str| fs::read_to_string(snapshot.root.join(name)).unwrap();
     assert_eq!(
         names(&snapshot.root),
@@ -59,9 +66,10 @@ fn a_workspace_inside_the_repository_stays_inside() {
     test.write("sub/b.txt", "b\n");
     test.commit_all();
     let store = tempfile::tempdir().unwrap();
-    let open = |name| Snapshot::open(&test.root.join("sub"), name, store.path()).unwrap();
+    let open = |name| copy(&test.root.join("sub"), name, store.path()).0;
     let now = open("HEAD");
     assert_eq!(now.copied_workspace, now.root.join("sub"));
+    assert!(now.copied_workspace.is_dir());
     // 那时还没有这个文件夹。
     let then = open("HEAD~1");
     assert_eq!(then.copied_workspace, then.root);
@@ -83,6 +91,12 @@ fn a_file_knows_what_it_was_before_the_commit() {
     assert_eq!(before("added.txt"), None);
     assert_eq!(before("same.txt"), None);
     assert_eq!(snapshot.text_before(&test.root.join("new.txt")), None);
+    // 不等拷贝也看得到整个文件，没改过的也行。
+    assert!(!snapshot.root.exists());
+    let after = |name: &str| snapshot.text_after(&snapshot.root.join(name));
+    assert_eq!(after("new.txt"), Some(format!("{long}more\n")));
+    assert_eq!(after("same.txt").as_deref(), Some("same\n"));
+    assert_eq!(after("old.txt"), None);
 }
 
 #[test]
@@ -90,11 +104,12 @@ fn a_copy_is_used_again_and_mistakes_are_explained() {
     let test = TestRepo::with_files(&[("a.txt", "a\n")]);
     let store = tempfile::tempdir().unwrap();
     let open = |name| Snapshot::open(&test.root, name, store.path());
-    let first = open("HEAD").unwrap().root;
+    let first = copy(&test.root, "HEAD", store.path()).0.root;
     // 语言服务器编译出来的东西还在，不用从头再来。
     fs::write(first.join("built"), "").unwrap();
-    let again = open("HEAD").unwrap();
+    let (again, in_use) = copy(&test.root, "HEAD", store.path());
     assert_eq!(again.root, first);
+    assert!(in_use.is_some());
     assert!(first.join("built").exists());
 
     let failure = |result: Result<Snapshot, String>| result.unwrap_err();
@@ -107,29 +122,34 @@ fn a_copy_is_used_again_and_mistakes_are_explained() {
 fn old_copies_are_removed_unless_someone_is_looking() {
     let store = tempfile::tempdir().unwrap();
     let day = Duration::from_secs(24 * 60 * 60);
-    let add = |name: &str, days: u32| {
+    let add = |name: &str, age: Duration| {
         let entry = store.path().join(name);
         fs::create_dir_all(entry.join("repo/src")).unwrap();
         let file = File::create(entry.join(IN_USE)).unwrap();
-        file.set_modified(SystemTime::now() - day * days).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
         file
     };
-    add("a", 0);
-    add("b", 1);
-    add("c", 2);
-    add("ancient", 30);
-    let held = add("held", 40);
+    add("a", Duration::ZERO);
+    add("b", day);
+    add("c", day * 2);
+    add("ancient", day * 30);
+    add("broken.1-0.tmp", LOCKED_BY * 2);
+    add("starting.1-1.tmp", Duration::ZERO);
+    let (held, copying) = (add("held", day * 40), add("copying.1-2.tmp", day));
     held.lock_shared().unwrap();
-    fs::create_dir(store.path().join("copying.1-0.tmp")).unwrap();
+    copying.lock_shared().unwrap();
 
     remove_unused(store.path(), 5, day * 7).unwrap();
-    assert_eq!(
-        names(store.path()),
-        ["a", "b", "c", "copying.1-0.tmp", "held"]
-    );
+    let working = ["copying.1-2.tmp", "held", "starting.1-1.tmp"];
+    let left = |others: &[&str]| {
+        let mut left = [others, &working].concat();
+        left.sort();
+        assert_eq!(names(store.path()), left);
+    };
+    left(&["a", "b", "c"]);
     remove_unused(store.path(), 2, day * 7).unwrap();
-    assert_eq!(names(store.path()), ["a", "b", "copying.1-0.tmp", "held"]);
-    drop(held);
+    left(&["a", "b"]);
+    drop((held, copying));
     remove_unused(store.path(), 2, day * 7).unwrap();
-    assert_eq!(names(store.path()), ["a", "b", "copying.1-0.tmp"]);
+    assert_eq!(names(store.path()), ["a", "b", "starting.1-1.tmp"]);
 }

@@ -102,10 +102,11 @@ impl Workbench {
             view.paint_list(&mut painter, list, list_top, current);
         }
         if view.files.is_empty() {
-            let text = match review.is_loaded {
-                true if review.is_of_commit() => "This commit changes no files",
-                true => "No uncommitted changes",
-                false => "Reading changes…",
+            let text = match (&review.failure, review.is_loaded) {
+                (Some(reason), _) => reason.as_str(),
+                (None, true) if review.is_of_commit() => "This commit changes no files",
+                (None, true) => "No uncommitted changes",
+                (None, false) => "Reading changes…",
             };
             let x = body.x + body.w.saturating_sub(text.width() as u16) / 2;
             let style = Style::default().fg(theme.palette_muted_fg);

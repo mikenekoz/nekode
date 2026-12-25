@@ -83,6 +83,17 @@ impl TestRepo {
         repo
     }
 
+    /// 部分克隆一份，文件内容都还没下载。返回它的根目录。
+    pub(crate) fn partial_clone(&self) -> std::path::PathBuf {
+        self.git(&["config", "uploadpack.allowFilter", "true"]);
+        self.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        let clone = self.root.join(".git/partial");
+        let from = format!("file://{}", self.root.display());
+        let to = clone.to_str().unwrap();
+        self.git(&["clone", "-q", "--filter=blob:none", "-n", &from, to]);
+        clone
+    }
+
     /// 缓存放在仓库的 `.git` 里，不碰用户自己的，用完一起删掉。返回放在哪里。
     pub(crate) fn use_own_cache(&mut self) -> std::path::PathBuf {
         let home = self.root.join(".git/home");

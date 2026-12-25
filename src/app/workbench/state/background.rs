@@ -25,6 +25,16 @@ impl<T: Send + 'static> Background<T> {
         self.executor.spawn_blocking(move || finished.send(job()));
     }
 
+    /// 要等网络或者外部命令的，放在单独的线程里：退出时会等线程池做完，不能让它等这些。
+    /// `job` 可以陆续送回好几个结果。
+    pub(in crate::app::workbench) fn detach(
+        &self,
+        job: impl FnOnce(&WakingSender<T>) + Send + 'static,
+    ) {
+        let finished = self.finished_tx.clone();
+        std::thread::spawn(move || job(&finished));
+    }
+
     /// 上次之后算完的结果。
     pub(in crate::app::workbench) fn finished(&self) -> impl Iterator<Item = T> + '_ {
         self.finished.try_iter()

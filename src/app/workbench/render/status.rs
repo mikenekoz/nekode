@@ -1,3 +1,4 @@
+use super::super::commit::Code;
 use super::super::Workbench;
 use crate::core::text_window::truncate_to_width;
 use crate::core::vim::{VimMode, VisualKind};
@@ -46,7 +47,7 @@ impl Workbench {
             }],
             None => self.status_left(tab),
         };
-        left.splice(..0, self.commit_segment());
+        left.splice(..0, self.commit_segments());
         left.splice(..0, self.vim_segments());
         let mut right = self.status_right(tab);
         while segments_width(&left) + segments_width(&right) + 1 > area.w as usize {
@@ -76,14 +77,27 @@ impl Workbench {
         paint(right_x.max(area.x), right);
     }
 
-    /// 看的是哪次提交。一直写着，免得和现在的代码弄混。
-    fn commit_segment(&self) -> Option<Segment> {
-        let commit = &self.store.state().viewing.as_ref()?.commit;
-        Some(Segment {
-            text: format!("@{} read-only", commit.short),
-            color: self.theme.core.accent_fg,
+    /// 看的是哪次提交，它的代码到齐了没有。一直写着，免得和现在的代码弄混，也知道在等什么。
+    fn commit_segments(&self) -> Vec<Segment> {
+        let theme = &self.theme.core;
+        let segment = |text, color| Segment {
+            text,
+            color,
             rank: 0,
-        })
+        };
+        let viewing = self.store.state().viewing.as_ref();
+        let viewing = viewing.map(|viewing| {
+            let text = format!("@{} read-only", viewing.commit.short);
+            segment(text, theme.accent_fg)
+        });
+        let code = match &self.commit.code {
+            Code::Ready => None,
+            Code::Copying(step) => Some(segment(step.clone(), theme.header_fg)),
+            Code::Failed(_) => Some(segment("code unavailable".to_string(), theme.warning_fg)),
+        };
+        let opening = self.commit.opening.as_ref();
+        let opening = opening.map(|name| segment(format!("Opening {name}…"), theme.header_fg));
+        viewing.into_iter().chain(code).chain(opening).collect()
     }
 
     /// vim 处在什么模式、正在往哪里录宏。

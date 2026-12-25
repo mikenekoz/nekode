@@ -102,6 +102,11 @@ impl Workbench {
             crate::views::ExplorerPaintCtx {
                 area: tree_area,
                 rows: &explorer_state.rows,
+                if_empty: match self.commit.has_code() {
+                    true => "Empty folder",
+                    // 等什么写在状态栏上。
+                    false => "Not here yet",
+                },
                 selected_id: explorer_state.selected(),
                 active_open_file_id,
                 scroll_offset: explorer_state.scroll_offset,

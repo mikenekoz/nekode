@@ -94,6 +94,10 @@ fn position_after(start: LspPosition, text: &str, encoding: LspPositionEncoding)
 
 impl Workbench {
     pub(super) fn with_lsp(&mut self, run: impl FnOnce(&mut LspService)) {
+        // 历史提交的代码还没到齐，这时启动的话，它会当作工程里什么都没有。
+        if !self.commit.has_code() {
+            return;
+        }
         if let Some(service) = self.kernel_services.get_mut::<LspService>() {
             run(service);
         }
@@ -128,6 +132,9 @@ impl Workbench {
     }
 
     pub(super) fn sync_lsp(&mut self) {
+        if !self.commit.has_code() {
+            return;
+        }
         let Some(service) = self.kernel_services.get_mut::<LspService>() else {
             return;
         };

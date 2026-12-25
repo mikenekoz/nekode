@@ -8,7 +8,7 @@ use crate::kernel::{Action as KernelAction, EditorAction};
 use crate::test_support::TestRepo;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -54,7 +54,7 @@ impl Window {
     fn review(&mut self, name: &str) -> Window {
         self.0.review_commit(name.to_string(), None);
         let mut window = self.enter();
-        window.wait(|w| w.review.is_loaded);
+        window.wait(|w| w.review.is_loaded && w.commit.has_code());
         window
     }
 
@@ -108,7 +108,7 @@ fn a_commit_opens_next_to_the_code_of_its_time() {
     }
     window.press(KeyCode::Enter, KeyModifiers::NONE);
     let mut commit = window.enter();
-    commit.wait(|w| w.review.is_loaded);
+    commit.wait(|w| w.review.is_loaded && w.commit.has_code());
     let short = test.ask_git(&["rev-parse", "--short", "HEAD~1"]);
 
     let rows = commit.screen();
@@ -155,15 +155,9 @@ fn a_commit_opens_next_to_the_code_of_its_time() {
 fn a_wrong_name_is_explained_and_nothing_opens() {
     let (_test, mut window) = repo();
     window.0.review_commit("nope".to_string(), None);
-    window.wait(|w| {
-        !w.state()
-            .ui
-            .notice
-            .as_ref()
-            .unwrap()
-            .text
-            .starts_with("Opening")
-    });
+    assert!(window.shows("Opening nope…"));
+    window.wait(|w| w.state().ui.notice.is_some());
+    assert!(!window.shows("Opening nope…"));
     assert_eq!(window.notice(), "No such commit: nope");
     assert_eq!(window.0.take_exit(), None);
 }
@@ -349,7 +343,7 @@ fn unsaved_work_waits_behind_the_commit() {
     commit = next;
     // 重新载入时还是这次提交，不会变成可以改的普通窗口。
     commit.0.run_command(Command::HardReload);
-    assert_eq!(commit.0.take_exit(), Some(EventResult::ViewCommit));
+    commit = commit.enter();
 
     commit.0.dispatch_editor(EditorAction::EndSelectionGesture);
     window.0.return_from(commit.0);
@@ -374,4 +368,50 @@ fn a_note_never_moves_with_later_edits_when_it_cites_a_commit() {
         crate::kernel::notes::summary(notes.all(), |place| window.0.state().place_label(place));
     let short = &place.commit.as_ref().unwrap().short;
     assert!(text.contains(&format!("a.txt:2（提交 {short}）")), "{text}");
+}
+
+#[test]
+fn the_changes_do_not_wait_for_the_code_and_leaving_does_not_either() {
+    let (test, _) = repo();
+    let clone = test.partial_clone();
+    let git = |args: &[&str]| test.git(&[&["-C", ".git/partial"], args].concat());
+    // 改动已经下载过了，剩下的要等很久。
+    git(&["checkout", "-q", "HEAD~1", "--", "a.txt"]);
+    git(&["checkout", "-q", "HEAD~2", "--", "a.txt"]);
+    let slow = "sleep 60; git-upload-pack";
+    git(&["config", "remote.origin.uploadpack", slow]);
+
+    let (runtime, messages) = create_test_runtime();
+    let mut window = Window(Workbench::new(&clone, runtime).unwrap(), messages);
+    window.0.review_commit("HEAD~1".to_string(), None);
+    let mut commit = window.enter();
+    commit.wait(|w| w.review.is_loaded);
+    assert!(commit.shows("+ TWO"));
+    commit.wait(|w| {
+        w.commit
+            .why_no_code()
+            .is_some_and(|why| why.contains("Downloading"))
+    });
+    assert!(commit.shows("Downloading code…"));
+
+    commit.0.run_command(Command::OpenFile);
+    assert!(commit.notice().starts_with("Not all code is here yet"));
+    commit.press(KeyCode::Esc, KeyModifiers::NONE);
+    commit.press(KeyCode::Enter, KeyModifiers::NONE);
+    commit.wait(|w| w.active_editor_tab().is_some());
+    assert_eq!(commit.text(), "one\nTWO\n");
+    assert!(!commit.0.commit.has_code());
+    assert!(commit.shows("Not here yet") && !commit.shows("Empty folder"));
+
+    let left = Instant::now();
+    window.0.return_from(commit.0);
+    // 还在准备打开的时候直接退出，也不用等。
+    git(&["config", "remote.origin.url", "ext::sleep 60"]);
+    window.0.review_commit("HEAD".to_string(), None);
+    drop(window);
+    assert!(
+        left.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        left.elapsed()
+    );
 }

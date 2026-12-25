@@ -274,7 +274,11 @@ The keys are the same as above, with these differences:
 * A merge is compared with its first parent.
 * Notes remember the commit they cite. `Enter` in the notes list takes you back to it.
 
-Your working tree, index, and branches are not touched: the code is copied to `commits` in nekode's cache folder (`~/.cache/.nekode` on Linux, `~/Library/Caches/.nekode` on macOS). nekode keeps the last 5 commits you looked at, for up to 7 days. The language server indexes each copy separately, so the first jump in a large project can take a while, and packages that are not in git, such as `node_modules`, are missing there.
+Your working tree, index, and branches are not touched: the code is copied to `commits` in nekode's cache folder (`~/.cache/.nekode` on Linux, `~/Library/Caches/.nekode` on macOS). nekode keeps the last 5 commits you looked at, for up to 7 days.
+
+The changes show up first, and the rest of the code is copied in the background; the status bar shows how far it is. In a partial clone (`git clone --filter=blob:none`), file contents that are not on disk yet are downloaded in one go, into the repository, the same place git itself would put them. Until all the code is there, `Enter` still opens files, while quick open, search, and the language server have to wait. Leaving stops the download.
+
+The language server indexes each copy separately, so the first jump in a large project can take a while, and packages that are not in git, such as `node_modules`, are missing there.
 
 ### Notes
 

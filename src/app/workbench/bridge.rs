@@ -140,6 +140,14 @@ impl Workbench {
     }
 
     fn run_effect(&mut self, effect: KernelEffect) {
+        if let Some(reason) = self
+            .commit
+            .why_no_code()
+            .filter(|_| needs_all_code(&effect))
+        {
+            self.notify(reason);
+            return;
+        }
         match effect {
             KernelEffect::LoadFile(path) => self.open_file(path),
             KernelEffect::EditFile(path) => self.edit_file(path),
@@ -314,4 +322,17 @@ impl Workbench {
         );
         self.lsp_sync.file_watcher_open_paths_version = editor.open_paths_version;
     }
+}
+
+/// 用户自己要做的事里，要有全部代码才做得了的。
+fn needs_all_code(effect: &KernelEffect) -> bool {
+    matches!(
+        effect,
+        KernelEffect::ListFiles { .. }
+            | KernelEffect::StartGlobalSearch { .. }
+            | KernelEffect::LspDefinitionRequest { .. }
+            | KernelEffect::LspReferencesRequest { .. }
+            | KernelEffect::LspDocumentSymbolsRequest { .. }
+            | KernelEffect::LspWorkspaceSymbolsRequest { .. }
+    )
 }

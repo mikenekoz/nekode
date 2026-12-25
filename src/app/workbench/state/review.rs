@@ -67,6 +67,9 @@ pub(in crate::app::workbench) struct Revert {
     pub(in crate::app::workbench) edit: (Range<usize>, String),
 }
 
+/// 读到的文件，或者给用户看的失败原因。
+type ReadFiles = Result<Vec<Arc<ReadFile>>, String>;
+
 pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) is_open: bool,
     /// 看的是历史上的哪次提交；没有就是还没提交的改动。
@@ -102,8 +105,10 @@ pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) pending_revert: Option<Revert>,
     /// 撤回过的标签页，以及撤回之后有没有替用户保存。
     pub(in crate::app::workbench) reverted: Vec<(TabId, bool)>,
+    /// 读不出来的原因。
+    pub(in crate::app::workbench) failure: Option<String>,
     /// `None` 表示读的时候崩溃了。
-    background: Background<Option<Vec<Arc<ReadFile>>>>,
+    background: Background<Option<ReadFiles>>,
 }
 
 impl ReviewState {
@@ -135,6 +140,7 @@ impl ReviewState {
             look_for: None,
             pending_revert: None,
             reverted: Vec::new(),
+            failure: None,
             background: Background::new(executor, wakeup),
         }
     }
@@ -150,6 +156,7 @@ impl ReviewState {
             return;
         }
         self.is_loaded = false;
+        self.failure = None;
         self.is_stale = true;
         self.came_from = came_from;
         self.folds = ReviewFolds::default();
@@ -189,8 +196,13 @@ impl ReviewState {
         };
         self.is_loading = true;
         self.is_stale = false;
-        self.background
-            .spawn(move || isolate(|| read_commit(&snapshot)));
+        self.background.detach(move |read| {
+            let files = isolate(|| {
+                snapshot.download_changes()?;
+                Ok(read_commit(&snapshot))
+            });
+            read.send(files);
+        });
         true
     }
 
@@ -205,7 +217,7 @@ impl ReviewState {
         self.asked_at = Instant::now();
         let known = self.files.clone();
         self.background
-            .spawn(move || isolate(|| read_files(&repo, head, &workspace, open, &known)));
+            .spawn(move || isolate(|| Ok(read_files(&repo, head, &workspace, open, &known))));
     }
 
     /// 读好了就换上，返回画面有没有变。
@@ -214,8 +226,13 @@ impl ReviewState {
             return false;
         };
         self.is_loading = false;
-        let Some(files) = files.filter(|_| self.is_open) else {
-            return false;
+        let files = match files.filter(|_| self.is_open) {
+            Some(Ok(files)) => files,
+            Some(Err(reason)) => {
+                self.failure = Some(reason);
+                return true;
+            }
+            None => return false,
         };
         let is_first = !std::mem::replace(&mut self.is_loaded, true);
         let is_same = files.len() == self.files.len()

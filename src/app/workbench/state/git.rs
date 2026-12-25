@@ -115,9 +115,10 @@ impl GitState {
             }
             self.read.insert(tab.id, (path.clone(), head));
             let (past, path, id) = (past.clone(), path.clone(), tab.id);
-            self.background.spawn(move || {
+            self.background.detach(move |found| {
                 let text = past.text(&path);
-                Found::Committed(id, text.as_deref().map(Rope::from_str))
+                let text = text.as_deref().map(Rope::from_str);
+                found.send(Found::Committed(id, text));
             });
         }
         if let Past::Head(repo) = past {

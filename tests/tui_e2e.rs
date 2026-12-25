@@ -146,6 +146,14 @@ impl PtyChild {
     }
 }
 
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        // 测试没过时程序还开着。
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn open_pty() -> std::io::Result<(RawFd, RawFd)> {
     unsafe {
         let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);

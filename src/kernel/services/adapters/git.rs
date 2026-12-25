@@ -1,10 +1,12 @@
 //! 向 git 打听哪些文件改过、改之前是什么样。只读，不碰暂存区，也不提交。
 
 mod commit;
+mod download;
 mod snapshot;
 
 pub use commit::{Blob, CommittedChange};
-pub use snapshot::Snapshot;
+pub use download::Job;
+pub use snapshot::{CopyStep, Snapshot};
 
 use crate::kernel::services::ports::FileChange;
 use std::ffi::OsStr;
@@ -112,6 +114,9 @@ fn git_command(dir: &Path) -> Command {
         .current_dir(dir)
         // 不为了刷新缓存去写仓库，免得挡住用户自己运行的 git。
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // 部分克隆的仓库可能要联网。需要密码就算失败，不能到终端上来问。
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "force")
         .stdin(Stdio::null());
     command
 }
