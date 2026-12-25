@@ -55,6 +55,9 @@ cargo run -- .
 
 # 3. Open a specific file; one that does not exist yet starts empty and is created when you save
 cargo run -- src/main.rs
+
+# 4. Review a commit
+cargo run -- --review HEAD
 ```
 
 ### Recommended: Release Mode
@@ -225,7 +228,7 @@ Signature help and Format Document / Selection have no default key; run them fro
 * **Vim commands**: `:w` saves, `:q` quits, `:wq` saves everything and quits, `:bd` closes the tab, `:%s/old/new/g` replaces, and so on. They work without vim mode too; see [Vim Mode](#vim-mode).
 * **Line numbers**: `:42` goes to line 42, `:42:7` to column 7 of that line.
 
-Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; writing, listing, and copying notes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
+Available commands include: open, save, close, and reload from disk; back, forward, and problem navigation; going to, reverting, and reviewing changes; reviewing a commit; writing, listing, and copying notes; find, replace, and line editing; folding and multiple cursors; view toggles and focus; every LSP action (including signature help and Format Document / Selection); Explorer new / rename / delete / cut / copy / paste; opening or reloading settings, restarting the editor (`App: Hard Reload`), and quit.
 
 ### Vim Mode
 
@@ -257,6 +260,21 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `Esc` / `q` | Close |
 
 nekode only reads from git: it never stages, commits, or switches branches.
+
+#### Reviewing a Commit
+
+Press `F1` and type `review 8ed45dd` to see what one commit changed. A hash, a branch, a tag, or something like `HEAD~2` all work. From the shell, use `nekode --review 8ed45dd`.
+
+The keys are the same as above, with these differences:
+
+* The commit opens in a window of its own, next to all the code as it was right after that commit. `Enter` opens the whole file with the changed lines marked, and Go to Definition, Find References, quick open, and global search all look at that version. `Ctrl + Shift + d` goes back to the changes.
+* `m` shows the full commit message.
+* Everything is read-only, and the status bar always says which commit you are looking at.
+* `Esc` or `q` in the changes (or `Ctrl + q` anywhere) returns to your workspace. Your tabs and unsaved edits are still there.
+* A merge is compared with its first parent.
+* Notes remember the commit they cite. `Enter` in the notes list takes you back to it.
+
+Your working tree, index, and branches are not touched: the code is copied to `commits` in nekode's cache folder (`~/.cache/.nekode` on Linux, `~/Library/Caches/.nekode` on macOS). nekode keeps the last 5 commits you looked at, for up to 7 days. The language server indexes each copy separately, so the first jump in a large project can take a while, and packages that are not in git, such as `node_modules`, are missing there.
 
 ### Notes
 

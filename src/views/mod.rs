@@ -9,7 +9,7 @@
 //! - notes: 底部的批注栏
 //! - picture: 图片缩放
 //! - pixel_art: 把图片变成像素画
-//! - review: 审阅所有没提交的改动
+//! - review: 审阅没提交的改动，或者某次提交
 
 pub mod doc;
 pub mod editor;
@@ -35,7 +35,8 @@ pub use explorer::{ExplorerPaintCtx, ExplorerView, RowProblems};
 pub use notes::{count_cites, place_label, NoteBarLayout, NoteBarPainter};
 pub use picture::{pixel_art, Picture, PictureDrawing, ART_VERSION};
 pub use review::{
-    count_labels, is_side_by_side, paint_counts, review_button_at, review_rows, review_side_at,
-    ReviewButton, ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow, ReviewSelection,
+    about_commit, count_labels, is_side_by_side, paint_counts, review_button_at, review_rows,
+    review_side_at, ReviewButton, ReviewDiff, ReviewFile, ReviewFolds, ReviewPainter, ReviewRow,
+    ReviewSelection,
 };
 pub use severity::{severity_color, severity_icon, single_line};

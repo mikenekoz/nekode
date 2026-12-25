@@ -29,7 +29,7 @@ fn show(files: &[ReviewFile], folds: &ReviewFolds, side_by_side: bool) -> Vec<St
     let number = |row: Option<usize>| row.map_or("-".to_string(), |row| (row + 1).to_string());
     let rows = review_rows(files, folds, side_by_side).into_iter();
     rows.map(|row| match row {
-        ReviewRow::Blank => String::new(),
+        ReviewRow::Blank | ReviewRow::About(_) => String::new(),
         ReviewRow::File(file) => files[file].label.clone(),
         ReviewRow::Note(_) => "note".to_string(),
         ReviewRow::Gap { line, len, .. } => format!("... {}+{len}", line + 1),
@@ -125,4 +125,55 @@ fn a_long_changed_line_looks_the_same_wherever_it_is_scrolled_to() {
             .iter()
             .any(|(_, style)| style.bg == Some(theme.added_word_bg)));
     }
+}
+
+#[test]
+fn a_commit_says_who_wrote_it_and_unfolds_its_whole_message() {
+    let mut commit = Commit {
+        hash: "1234567890".to_string(),
+        short: "1234567".to_string(),
+        base: Some("abcdefabcdef".to_string()),
+        is_merge: false,
+        author: "miku".to_string(),
+        date: "2026-12-20 14:03".to_string(),
+        age: "2 days ago".to_string(),
+        subject: "Fix it".to_string(),
+        body: String::new(),
+    };
+    let first = " ▸ miku · 2026-12-20 14:03 (2 days ago)";
+    assert_eq!(about_commit(&commit, false, 80), [first]);
+    commit.body = "- one two three\n\n  \tfour\u{1b}".to_string();
+    let folded = about_commit(&commit, false, 80);
+    assert_eq!(folded, [format!("{first} · 3 more lines")]);
+    let shown = about_commit(&commit, true, 14);
+    assert_eq!(
+        shown[1..],
+        [
+            "",
+            "   Fix it",
+            "",
+            "   - one two",
+            "   three",
+            "",
+            "         four"
+        ]
+    );
+    commit.is_merge = true;
+    let merge = about_commit(&commit, false, 80);
+    assert!(merge[0].contains("compared with its first parent abcdefa ·"));
+}
+
+#[test]
+fn a_change_in_a_commit_cannot_be_reverted() {
+    let row = Rect::new(0, 0, 60, 1);
+    let has = |change, is_read_only| {
+        let buttons = (0..60).filter_map(|x| review_button_at(change, is_read_only, row, x));
+        let mut buttons: Vec<_> = buttons.collect();
+        buttons.dedup();
+        buttons
+    };
+    use ReviewButton::{Note, Open, Revert};
+    assert_eq!(has(FileChange::Modified, false), [Note, Open, Revert]);
+    assert_eq!(has(FileChange::Modified, true), [Note, Open]);
+    assert_eq!(has(FileChange::Deleted, true), [Note]);
 }

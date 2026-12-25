@@ -192,6 +192,46 @@ pub enum Command {
     Custom(String),
 }
 
+impl Command {
+    /// 会改动正文，或者改动磁盘上的文件。看历史提交时不能用。
+    pub fn changes_files(&self) -> bool {
+        match self {
+            Command::Edit(edit) => edit.operator != Operator::Yank,
+            Command::Vim(command) => command.changes_text(),
+            _ => matches!(
+                self,
+                Command::InsertChar(_)
+                    | Command::InsertNewline
+                    | Command::InsertTab
+                    | Command::Outdent
+                    | Command::MoveLineUp
+                    | Command::MoveLineDown
+                    | Command::DuplicateLineUp
+                    | Command::DuplicateLineDown
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Cut
+                    | Command::Paste
+                    | Command::Save
+                    | Command::EditorSearchBarReplaceCurrent
+                    | Command::EditorSearchBarReplaceAll
+                    | Command::RevertChange
+                    | Command::ExplorerNewFile
+                    | Command::ExplorerNewFolder
+                    | Command::ExplorerRename
+                    | Command::ExplorerDelete
+                    | Command::ExplorerCut
+                    | Command::ExplorerPaste
+                    | Command::LspCompletion
+                    | Command::LspFormat
+                    | Command::LspFormatSelection
+                    | Command::LspRename
+                    | Command::LspCodeAction
+            ),
+        }
+    }
+}
+
 /// 常规按键用的固定组合。
 impl Command {
     pub const DELETE_BACKWARD: Self = Self::Edit(Edit::new(Operator::Delete, Target::Backspace));

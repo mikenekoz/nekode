@@ -553,7 +553,7 @@ impl Workbench {
         let state = self.store.state();
         let row = state.notes.list.items().get(index)?;
         let note = state.notes.get(row.id)?;
-        let label = |place: &Place| place_label(place, &state.relative_label(&place.path));
+        let label = |place: &Place| place_label(place, &state.place_label(place));
         let color = |place: &Place| match place.is_changed {
             true => theme.warning_fg,
             false => theme.palette_muted_fg,

@@ -1,5 +1,6 @@
 use super::super::state::MAX_REVIEWED_FILES;
 use super::super::Workbench;
+use crate::core::text_window::truncate_to_width;
 use crate::core::Command;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::{Pos, Rect};
@@ -22,7 +23,7 @@ impl Workbench {
         };
         let (body, list) = below.split_left(below.w - list_width);
         self.review
-            .set_space(is_side_by_side(body.w), body.h.into());
+            .set_space(is_side_by_side(body.w), body.w, body.h.into());
 
         let review = &self.review;
         let files: Vec<_> = review.files().collect();
@@ -40,24 +41,43 @@ impl Workbench {
         let muted = base.fg(theme.palette_muted_fg);
         let mut painter = Painter::new();
         painter.fill_rect(title, base);
-        let name = " Uncommitted changes  ";
-        let at = Pos::new(title.x, title.y);
-        painter.text_clipped(at, name, base.fg(theme.header_fg).add_mod(Mod::BOLD), title);
         let summary = match files.len() {
             0 => String::new(),
             1 => "1 file  ".to_string(),
             MAX_REVIEWED_FILES => format!("first {MAX_REVIEWED_FILES} files  "),
             count => format!("{count} files  "),
         };
-        let x = title.x + name.width() as u16;
-        painter.text_clipped(Pos::new(x, title.y), summary.as_str(), muted, title);
-        let x = x + summary.width() as u16;
         let counts = files.iter().map(|file| file.counts());
         let total = counts.fold((0, 0), |sum, (added, removed)| {
             (sum.0 + added, sum.1 + removed)
         });
+        let total = count_labels(theme, total);
+        let bold = base.fg(theme.header_fg).add_mod(Mod::BOLD);
+        let mut x = title.x;
+        let mut write = |text: &str, style, room: u16| {
+            let room = Rect::new(x, title.y, room.min(title.right().saturating_sub(x)), 1);
+            painter.text_clipped(Pos::new(x, title.y), text, style, room);
+            x += (text.width() as u16).min(room.w);
+        };
+        match &self.store.state().viewing {
+            Some(viewing) => {
+                let commit = &viewing.commit;
+                write(&format!(" {}  ", commit.short), bold, u16::MAX);
+                // 标题再长也要留出地方写改了多少；完整的在说明里。
+                let counts = total.iter().map(|(text, _)| text.width() + 1);
+                let rest = summary.width() + counts.sum::<usize>() + 2;
+                let room = title
+                    .w
+                    .saturating_sub(rest as u16 + commit.short.width() as u16 + 3);
+                let text = keep_head(&commit.subject, room.into());
+                write(&text, base, room);
+                write("  ", base, u16::MAX);
+            }
+            None => write(" Uncommitted changes  ", bold, u16::MAX),
+        }
+        write(&summary, muted, u16::MAX);
         let rest = Rect::new(x, title.y, title.right().saturating_sub(x), 1);
-        let end = paint_counts(&mut painter, rest, &count_labels(theme, total), base);
+        let end = paint_counts(&mut painter, rest, &total, base);
         let hint = self.review_hint();
         let hint_x = title.right().saturating_sub(hint.width() as u16);
         if hint_x > end + 2 {
@@ -65,7 +85,9 @@ impl Workbench {
         }
 
         let view = ReviewPainter {
+            about: &review.about,
             files,
+            is_read_only: review.is_of_commit(),
             side_by_side: review.side_by_side,
             skip: review.skip,
             tab_size: self.store.state().editor.config.tab_size,
@@ -81,6 +103,7 @@ impl Workbench {
         }
         if view.files.is_empty() {
             let text = match review.is_loaded {
+                true if review.is_of_commit() => "This commit changes no files",
                 true => "No uncommitted changes",
                 false => "Reading changes…",
             };
@@ -97,7 +120,11 @@ impl Workbench {
         let note = self.key_label_for(&Command::AddNote);
         let note = note.map_or(String::new(), |key| format!("{key} note · "));
         if !self.review.is_selecting() {
-            return format!("n/p change · v select · {note}Enter open · r revert · Esc close ");
+            let other = match self.review.is_of_commit() {
+                true => "m message",
+                false => "r revert",
+            };
+            return format!("n/p change · v select · {note}Enter open · {other} · Esc close ");
         }
         let side = match self.review.side_by_side {
             true => "h/l side · ",
@@ -105,4 +132,13 @@ impl Workbench {
         };
         format!("j/k extend · o other end · {side}{note}Esc cancel ")
     }
+}
+
+/// 太宽时截掉后面，补上省略号。
+fn keep_head(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let end = truncate_to_width(text, width.saturating_sub(1));
+    format!("{}…", &text[..end])
 }

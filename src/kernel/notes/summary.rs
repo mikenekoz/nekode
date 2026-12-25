@@ -1,9 +1,8 @@
 //! 把所有批注拼成一段文字，贴给 Claude。话都是用户自己写的，这里不添别的。
 
-use super::{Note, Place, Side};
+use super::{CitedCommit, Note, Place, Side};
 use crate::kernel::code_block::{fenced, location};
 use crate::kernel::language::LanguageId;
-use std::path::Path;
 
 /// 一段代码超过这么多行就只留开头和结尾。
 const MAX_LINES: usize = 24;
@@ -16,7 +15,7 @@ pub fn summary_count(notes: &[Note]) -> usize {
 }
 
 /// 意见在前，代码在后。`file` 给出路径该怎么写。
-pub fn summary(notes: &[Note], file: impl Fn(&Path) -> String) -> String {
+pub fn summary(notes: &[Note], file: impl Fn(&Place) -> String) -> String {
     let mut text = String::new();
     let notes = notes.iter().filter(|note| !note.is_draft);
     for (index, note) in notes.enumerate() {
@@ -27,8 +26,8 @@ pub fn summary(notes: &[Note], file: impl Fn(&Path) -> String) -> String {
             if is_numbered {
                 text.push_str(&format!("[{}] ", index + 1));
             }
-            text.push_str(&location(&file(&place.path), &place.rows));
-            text.push_str(remark(place));
+            text.push_str(&location(&file(place), &place.rows));
+            text.push_str(&remark(place));
             text.push('\n');
             text.push_str(&fenced(
                 LanguageId::from_path(&place.path),
@@ -39,12 +38,17 @@ pub fn summary(notes: &[Note], file: impl Fn(&Path) -> String) -> String {
     text
 }
 
-fn remark(place: &Place) -> &'static str {
-    match place.side {
-        Side::Before => "（改动前）",
-        Side::Now if place.is_changed => "（已改动，下面是原来的代码）",
-        Side::Now => "",
-    }
+fn remark(place: &Place) -> String {
+    let remark = match (&place.commit, place.side) {
+        (Some(CitedCommit { short, .. }), Side::Before) => {
+            return format!("（提交 {short} 改动前）")
+        }
+        (Some(CitedCommit { short, .. }), Side::Now) => return format!("（提交 {short}）"),
+        (None, Side::Before) => "（改动前）",
+        (None, Side::Now) if place.is_changed => "（已改动，下面是原来的代码）",
+        (None, Side::Now) => "",
+    };
+    remark.to_string()
 }
 
 fn code(lines: &[String]) -> String {

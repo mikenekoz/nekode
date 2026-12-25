@@ -8,7 +8,6 @@ use crate::kernel::{EditorAction, OverlayKind};
 use crate::test_support::TestRepo;
 use crate::ui::backend::test::TestBackend;
 use crate::ui::core::geom::Rect;
-use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -174,7 +173,7 @@ impl Screen {
 
     fn summary(&self) -> String {
         let state = self.workbench.store.state();
-        summary(state.notes.all(), |path: &Path| state.relative_label(path))
+        summary(state.notes.all(), |place| state.place_label(place))
     }
 
     fn active_text(&self) -> String {
@@ -511,7 +510,7 @@ fn files_opened_from_a_string_work_without_a_repository() {
     workbench.dispatch_note(NoteAction::Input("why".to_string()));
     workbench.dispatch_note(NoteAction::Save);
     let state = workbench.store.state();
-    let text = summary(state.notes.all(), |path: &Path| state.relative_label(path));
+    let text = summary(state.notes.all(), |place| state.place_label(place));
     assert!(
         text.ends_with("1. why\n\na.py:1\n```python\nx = 1\n```\n"),
         "{text}"

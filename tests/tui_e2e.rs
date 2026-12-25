@@ -301,3 +301,71 @@ fn tui_can_open_edit_save_and_quit_in_real_tty() {
     pty.write_all(b"\r").unwrap();
     pty.wait_exit(Duration::from_secs(5)).unwrap();
 }
+
+#[test]
+fn a_commit_opens_over_the_workspace_and_gives_it_back() {
+    if std::env::var("NEKODE_RUN_TUI_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping tui e2e; set NEKODE_RUN_TUI_E2E=1 to enable");
+        return;
+    }
+
+    let workspace = tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(workspace.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let file_path = workspace.path().join("a.txt");
+    std::fs::write(&file_path, "committed\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "the subject"]);
+    std::fs::write(&file_path, "later\n").unwrap();
+
+    let home_dir = tempdir().unwrap();
+    let bin = std::fs::canonicalize(env!("CARGO_BIN_EXE_nekode")).unwrap();
+    // `--review` 看的是当前文件夹所在的仓库。
+    let script = home_dir.path().join("run.sh");
+    let text = format!(
+        "cd '{}' && exec '{}' --review HEAD",
+        workspace.path().display(),
+        bin.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    let mut pty = PtyChild::spawn(
+        Path::new("/bin/sh"),
+        &[script],
+        &[
+            ("HOME", home_dir.path()),
+            ("XDG_CACHE_HOME", home_dir.path()),
+            ("TERM", Path::new("xterm-256color")),
+            ("NEKODE_DISABLE_SETTINGS", Path::new("1")),
+            ("NEKODE_DISABLE_LSP", Path::new("1")),
+        ],
+    )
+    .unwrap();
+    pty.wait_for_output(b"read-only", Duration::from_secs(10))
+        .unwrap();
+    pty.wait_for_output(b"committed", Duration::from_secs(5))
+        .unwrap();
+
+    // 离开之后是原来的工作区，还能接着用；再退出才真的退出。
+    pty.clear_buffer();
+    pty.write_all(b"q").unwrap();
+    pty.wait_for_output(b"a.txt", Duration::from_secs(5))
+        .unwrap();
+    pty.clear_buffer();
+    pty.write_all(b"\x1bOP").unwrap();
+    pty.wait_for_output(b"File: Open", Duration::from_secs(5))
+        .unwrap();
+    pty.write_all(b"quit").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    pty.write_all(b"\r").unwrap();
+    pty.wait_exit(Duration::from_secs(5)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "later\n");
+}

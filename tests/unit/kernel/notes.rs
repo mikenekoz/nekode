@@ -193,7 +193,8 @@ fn overlapping_marks_show_the_one_that_starts_there() {
     assert_eq!(notes.mark_at(Path::new("a.rs"), Side::Before, 0), None);
 }
 
-fn label(path: &Path) -> String {
+fn label(place: &Place) -> String {
+    let path = &place.path;
     path.display().to_string()
 }
 

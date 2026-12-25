@@ -5,6 +5,8 @@ use crate::core::text_input;
 use crate::core::vim::VimCommand;
 use crate::core::Command;
 use crate::kernel::editor::EditorTabState;
+use crate::kernel::effect::Destination;
+use crate::kernel::notes::Notes;
 use crate::kernel::notes::{summary, summary_count, NoteAction, NoteId, NoteRow, Place, Side};
 use crate::kernel::state::EditorTarget;
 use crate::kernel::{Effect, FocusTarget, OverlayKind, PendingAction};
@@ -55,11 +57,14 @@ impl super::Store {
     pub(super) fn reduce_note_action(&mut self, action: NoteAction) -> DispatchResult {
         let notes = &mut self.state.notes;
         let changed = match action {
-            NoteAction::Add(places) => {
+            NoteAction::Add(mut places) => {
                 if places.is_empty() {
                     return DispatchResult::changed(false);
                 }
-                notes.add(places);
+                for (place, _) in &mut places {
+                    place.commit = self.state.cited_commit(&place.path);
+                }
+                self.state.notes.add(places);
                 self.focus_note_bar()
             }
             NoteAction::Open(id) => {
@@ -177,7 +182,7 @@ impl super::Store {
             };
             return self.show_notice(notice.to_string());
         }
-        let text = summary(notes, |path| self.state.relative_label(path));
+        let text = summary(notes, |place| self.state.place_label(place));
         let s = if count == 1 { "" } else { "s" };
         let left_out = match drafts {
             0 => "",
@@ -221,7 +226,14 @@ impl super::Store {
             return self.show_notice("This note has no code".to_string());
         };
         let (path, side, line) = (place.path.clone(), place.side, place.rows.start);
+        let elsewhere = self.window_with(place);
         self.close_overlay();
+        if let Some(effect) = elsewhere {
+            return DispatchResult {
+                effects: vec![effect],
+                state_changed: true,
+            };
+        }
         match side {
             Side::Now => {
                 let column = None;
@@ -232,6 +244,44 @@ impl super::Store {
                 state_changed: true,
             },
         }
+    }
+}
+
+impl super::Store {
+    /// 这处代码不在现在这个窗口里时，怎么去它在的那个。
+    fn window_with(&self, place: &Place) -> Option<Effect> {
+        let there = Destination {
+            path: place.path.clone(),
+            side: place.side,
+            row: place.rows.start,
+        };
+        let viewing = self.state.viewing.as_ref();
+        match (&place.commit, viewing) {
+            (Some(cited), viewing) => {
+                let is_here = viewing.is_some_and(|viewing| viewing.commit.hash == cited.hash);
+                (!is_here).then(|| Effect::ReviewCommit {
+                    name: cited.hash.clone(),
+                    then: Some(there),
+                })
+            }
+            (None, Some(viewing)) => place
+                .path
+                .starts_with(&viewing.workspace)
+                .then_some(Effect::ReturnToWorkspace(there)),
+            (None, None) => None,
+        }
+    }
+
+    /// 换窗口时批注跟着走，写到一半的也是。
+    pub fn take_notes(&mut self) -> Notes {
+        self.leave_note_bar();
+        self.close_overlay();
+        std::mem::take(&mut self.state.notes)
+    }
+
+    pub fn put_notes(&mut self, notes: Notes) {
+        self.state.notes = notes;
+        self.follow_notes();
     }
 }
 

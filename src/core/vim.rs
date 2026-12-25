@@ -137,6 +137,15 @@ impl VimCommand {
         )
     }
 
+    /// 会不会改动正文；打字之前的那一步也算。
+    pub fn changes_text(self) -> bool {
+        let travels = matches!(
+            self,
+            Self::Undo { .. } | Self::Redo { .. } | Self::Repeat { .. }
+        );
+        travels || self.is_repeatable()
+    }
+
     pub fn with_count(self, new: usize) -> Self {
         let mut command = self;
         use VimCommand::*;

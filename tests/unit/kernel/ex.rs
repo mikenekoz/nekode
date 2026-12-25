@@ -42,6 +42,17 @@ fn names_can_be_cut_short() {
 }
 
 #[test]
+fn a_commit_can_be_named_in_any_way_git_understands() {
+    assert_eq!(command("review"), Ex::Review(None));
+    for name in ["8ed45dd", "HEAD~2", "v1.0^", "feature/a-b"] {
+        let wanted = Ex::Review(Some(name.to_string()));
+        assert_eq!(command(&format!("review {name} ")), wanted);
+        assert_eq!(command(&format!("rev {name}")), wanted);
+    }
+    assert!(!command("review HEAD").changes_text());
+}
+
+#[test]
 fn every_name_in_the_list_is_understood() {
     for name in NAMES {
         for word in [name.short, name.long] {

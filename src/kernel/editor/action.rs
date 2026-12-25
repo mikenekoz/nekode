@@ -156,3 +156,22 @@ pub enum EditorAction {
         path: PathBuf,
     },
 }
+
+impl EditorAction {
+    /// 会改动正文。
+    pub fn changes_text(&self) -> bool {
+        match self {
+            Self::OnRow { command, .. } => command.changes_files(),
+            _ => matches!(
+                self,
+                Self::InsertText { .. }
+                    | Self::PutText { .. }
+                    | Self::ReplaceRanges { .. }
+                    | Self::PutRows { .. }
+                    | Self::EndWithNewline { .. }
+                    | Self::InsertSnippet { .. }
+                    | Self::RevertChange { .. }
+            ),
+        }
+    }
+}

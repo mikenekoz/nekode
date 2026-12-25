@@ -23,7 +23,7 @@ mod theme;
 mod ui_display;
 mod vim;
 
-use background::Background;
+pub(in crate::app::workbench) use background::Background;
 pub(in crate::app::workbench) use formula::FormulaState;
 pub(in crate::app::workbench) use frame_layout::{FrameLayout, StartAction, MAX_RECENT};
 pub(in crate::app::workbench) use git::GitState;

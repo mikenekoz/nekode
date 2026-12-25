@@ -84,6 +84,19 @@ impl super::Store {
     fn run_ex(&mut self, line: ExLine) -> Result<DispatchResult, Failure> {
         let ExLine { rows, command, .. } = line;
         let active = self.state.active_tab().map(|tab| tab.id);
+        let copies = matches!(
+            &command,
+            Ex::Operate {
+                operator: Operator::Yank,
+                ..
+            }
+        );
+        let writes = matches!(command, Ex::Write { .. });
+        if writes || command.changes_text() && !copies {
+            if let Some(reason) = self.why_read_only() {
+                return Err(reason);
+            }
+        }
         Ok(match command {
             // vim 里一整段打字算一步。
             Ex::Run(Command::Undo) if self.state.editor.config.vim_mode => {
@@ -99,6 +112,8 @@ impl super::Store {
                 DispatchResult::changed(true)
             }
             Ex::Set(settings) => return self.change_settings(&settings),
+            Ex::Review(None) => self.dispatch_command(Command::ReviewChanges),
+            Ex::Review(Some(name)) => Effect::ReviewCommit { name, then: None }.into(),
             Ex::Quit { all, force } => match force {
                 false => self.leave(PendingAction::Quit),
                 true if all => self.run_pending(PendingAction::Quit),

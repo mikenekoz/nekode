@@ -1,9 +1,9 @@
 //! 审阅改动：所有改过的文件接成一长条，只显示改动和附近几行，宽的时候新旧左右对照。
 
-use crate::core::text_window::bytes_between;
+use crate::core::text_window::{bytes_between, wrap_ranges};
 use crate::kernel::editor::{CodeSnippet, LanguageId};
 use crate::kernel::notes::{NoteId, Notes, Side};
-use crate::kernel::services::ports::FileChange;
+use crate::kernel::services::ports::{Commit, FileChange};
 use crate::models::{diff_lines, diff_words, line_at, Hunk};
 use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::painter::Painter;
@@ -141,6 +141,8 @@ fn shown_lines(text: &Rope) -> usize {
 pub enum ReviewRow {
     /// 文件之间空着的一行。
     Blank,
+    /// 提交说明的第几行，排在所有文件前面。
+    About(usize),
     File(usize),
     /// 新文件从第 `line` 行起有 `len` 行没改过，没有显示出来。
     Gap {
@@ -162,7 +164,7 @@ pub enum ReviewRow {
 impl ReviewRow {
     pub fn file(self) -> Option<usize> {
         match self {
-            Self::Blank => None,
+            Self::Blank | Self::About(_) => None,
             Self::File(file) | Self::Note(file) => Some(file),
             Self::Gap { file, .. } | Self::Line { file, .. } => Some(file),
         }
@@ -198,6 +200,44 @@ impl ReviewSelection {
 pub struct ReviewFolds {
     pub closed: BTreeSet<PathBuf>,
     pub expanded: BTreeSet<(PathBuf, usize)>,
+    /// 提交说明展开着。
+    pub shows_message: bool,
+}
+
+/// 这次提交是谁什么时候写的；展开时后面接着完整的说明，每行不超过 `width` 格。
+pub fn about_commit(commit: &Commit, shows_message: bool, width: u16) -> Vec<String> {
+    let Commit {
+        author, date, age, ..
+    } = commit;
+    let fold = if shows_message { "▾" } else { "▸" };
+    let mut first = format!(" {fold} {author} · {date} ({age})");
+    if let Some(base) = commit.base.as_ref().filter(|_| commit.is_merge) {
+        let base: String = base.chars().take(commit.short.len()).collect();
+        first.push_str(&format!(" · merge, compared with its first parent {base}"));
+    }
+    let body: Vec<&str> = commit.body.lines().collect();
+    if !shows_message {
+        match body.len() {
+            0 => {}
+            1 => first.push_str(" · 1 more line"),
+            count => first.push_str(&format!(" · {count} more lines")),
+        }
+        return vec![first];
+    }
+    let mut lines = vec![first, String::new()];
+    let gap = if body.is_empty() { None } else { Some("") };
+    for line in [commit.subject.as_str()].into_iter().chain(gap).chain(body) {
+        let line = line.replace('\t', "    ").replace(char::is_control, "");
+        let indent = "   ";
+        let room = usize::from(width).saturating_sub(indent.len() + 1).max(1);
+        let parts = wrap_ranges(&line, room);
+        if parts.is_empty() {
+            lines.push(String::new());
+        }
+        let parts = parts.into_iter();
+        lines.extend(parts.map(|part| format!("{indent}{}", &line[part])));
+    }
+    lines
 }
 
 /// 长条从上到下的各行。
@@ -290,11 +330,14 @@ pub enum ReviewButton {
     Revert,
 }
 
-fn hunk_buttons(change: FileChange) -> &'static [(ReviewButton, &'static str)] {
+/// 历史提交里的改动不能撤回，`is_read_only` 时没有那个按钮。
+fn hunk_buttons(change: FileChange, is_read_only: bool) -> &'static [(ReviewButton, &'static str)] {
     const NOTE: (ReviewButton, &str) = (ReviewButton::Note, " Note ");
     const OPEN: (ReviewButton, &str) = (ReviewButton::Open, " Open ");
     const REVERT: (ReviewButton, &str) = (ReviewButton::Revert, " Revert ");
     match change {
+        FileChange::Deleted if is_read_only => &[NOTE],
+        _ if is_read_only => &[NOTE, OPEN],
         FileChange::Added => &[NOTE, OPEN],
         FileChange::Deleted => &[NOTE, REVERT],
         FileChange::Modified | FileChange::Renamed => &[NOTE, OPEN, REVERT],
@@ -302,8 +345,13 @@ fn hunk_buttons(change: FileChange) -> &'static [(ReviewButton, &'static str)] {
 }
 
 /// 点在 `row` 这一行的第 `x` 列，点到了哪个按钮。
-pub fn review_button_at(change: FileChange, row: Rect, x: u16) -> Option<ReviewButton> {
-    let mut buttons = right_aligned(row, hunk_buttons(change));
+pub fn review_button_at(
+    change: FileChange,
+    is_read_only: bool,
+    row: Rect,
+    x: u16,
+) -> Option<ReviewButton> {
+    let mut buttons = right_aligned(row, hunk_buttons(change, is_read_only));
     let hit = buttons.find(|(_, _, area)| area.contains(Pos::new(x, row.y)));
     hit.map(|(button, ..)| button)
 }
@@ -324,7 +372,11 @@ pub fn review_side_at(row: Rect, x: u16) -> Side {
 }
 
 pub struct ReviewPainter<'a> {
+    /// 提交说明；看没提交的改动时是空的。
+    pub about: &'a [String],
     pub files: Vec<&'a ReviewFile>,
+    /// 看的是历史提交，不能撤回。
+    pub is_read_only: bool,
     pub side_by_side: bool,
     /// 向右滚过了几列。
     pub skip: u32,
@@ -367,6 +419,14 @@ impl ReviewPainter<'_> {
             let line = Rect::new(area.x, y, area.w, 1);
             match row {
                 ReviewRow::Blank => {}
+                ReviewRow::About(index) => {
+                    let color = match index {
+                        0 => theme.palette_muted_fg,
+                        _ => theme.palette_fg,
+                    };
+                    let text = self.about[index].as_str();
+                    painter.text_clipped(Pos::new(line.x, y), text, base.fg(color), line);
+                }
                 ReviewRow::File(file) => self.paint_file(painter, line, file),
                 ReviewRow::Note(file) => {
                     let text = match &self.files[file].diff {
@@ -415,7 +475,7 @@ impl ReviewPainter<'_> {
         let base = Style::default()
             .bg(theme.palette_selected_bg)
             .fg(theme.palette_selected_fg);
-        for (_, label, area) in right_aligned(row, hunk_buttons(change)) {
+        for (_, label, area) in right_aligned(row, hunk_buttons(change, self.is_read_only)) {
             let style = base.add_mod(Mod::BOLD);
             painter.text_clipped(Pos::new(area.x, area.y), label, style, row);
         }

@@ -13,10 +13,21 @@ pub enum Side {
     Now,
 }
 
+/// 历史上的哪次提交。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CitedCommit {
+    pub hash: String,
+    pub short: String,
+    /// 相对工作区的路径。
+    pub file: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub path: PathBuf,
     pub side: Side,
+    /// 看历史提交时引用的，`path` 是那份拷贝里的文件；平时没有。
+    pub commit: Option<CitedCommit>,
     /// 现在在哪几行，从 0 数起，至少一行。
     pub rows: Range<usize>,
     /// 写批注时的原文，一行一项，不含换行符。
@@ -31,10 +42,16 @@ impl Place {
         Self {
             path,
             side,
+            commit: None,
             lines: lines.collect(),
             rows,
             is_changed: false,
         }
+    }
+
+    /// 是工作区里现在的代码，会跟着变。历史上的和改动前的都不会再变了。
+    pub fn is_live(&self) -> bool {
+        self.side == Side::Now && self.commit.is_none()
     }
 
     /// 指的是不是同一段代码。

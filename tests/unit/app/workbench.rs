@@ -1982,7 +1982,7 @@ fn key_release_events_do_nothing() {
     assert_eq!(active_text(&workbench), "a");
 }
 
-fn screen(workbench: &mut Workbench, w: u16, h: u16) -> Vec<String> {
+pub(super) fn screen(workbench: &mut Workbench, w: u16, h: u16) -> Vec<String> {
     let mut backend = TestBackend::new(w, h);
     workbench.render(&mut backend, Rect::new(0, 0, w, h));
     let _ = workbench.flush_post_render_sync();

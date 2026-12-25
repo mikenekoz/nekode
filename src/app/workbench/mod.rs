@@ -8,10 +8,11 @@ use crate::kernel::editor::{EditorTabState, TabId};
 use crate::kernel::lsp_status::LspServerStatus;
 use crate::kernel::services::adapters::{
     AppMessage, AsyncRuntime, ClipboardService, DiskCache, FileOp, FileWatcherService,
-    KeybindingService, LspLaunchSettings, LspService, RecentFiles, SeenVersion, Task,
+    KeybindingService, LspLaunchSettings, LspService, RecentFiles, SeenVersion, Snapshot, Task,
 };
 use crate::kernel::services::ports::{EditorConfig, GlobalSearchMessage};
 use crate::kernel::services::KernelServiceHost;
+use crate::kernel::state::Viewing;
 use crate::kernel::{Action as KernelAction, EditorAction, Store};
 use crate::models::build_file_tree;
 use crate::tui::osc52::Osc52Env;
@@ -23,9 +24,11 @@ use crate::views::markdown::MarkdownDocument;
 use crate::views::{ExplorerView, TabRow};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod bridge;
+mod commit;
 mod dnd_rules;
 mod input;
 mod interaction;
@@ -43,6 +46,7 @@ mod tests;
 mod tick;
 mod util;
 
+use commit::CommitWindow;
 use session::SessionState;
 use settings::{settings_enabled, with_env_lsp_command, SettingsFile};
 use state::{
@@ -68,6 +72,10 @@ pub enum EventResult {
     Quit,
     /// 用新的工作区根目录重建工作台。
     Restart(PathBuf),
+    /// 另开一个窗口看历史提交，见 [`Workbench::open_commit`]。
+    ViewCommit,
+    /// 看完了，回到原来的窗口，见 [`Workbench::return_from`]。
+    LeaveCommit,
 }
 
 #[derive(Debug, Clone)]
@@ -142,10 +150,20 @@ pub struct Workbench {
     preview: PreviewState,
     recent_files: RecentFiles,
     session: SessionState,
+    commit: CommitWindow,
 }
 
 impl Workbench {
     pub fn new(root_path: &Path, runtime: AsyncRuntime) -> std::io::Result<Self> {
+        Self::build(root_path, None, runtime)
+    }
+
+    /// `snapshot` 是要看的历史提交，这时 `root_path` 在它的拷贝里。
+    fn build(
+        root_path: &Path,
+        snapshot: Option<Arc<Snapshot>>,
+        runtime: AsyncRuntime,
+    ) -> std::io::Result<Self> {
         let file_tree = build_file_tree(root_path)?;
         let absolute_root = file_tree.absolute_root().to_path_buf();
         let terminal_colors = TerminalColors {
@@ -163,8 +181,13 @@ impl Workbench {
             runtime.tokio_handle(),
             runtime.wakeup(),
         );
-        let git = GitState::new(&absolute_root, runtime.tokio_handle(), runtime.wakeup());
-        let review = ReviewState::new(runtime.tokio_handle(), runtime.wakeup());
+        let (executor, wakeup) = (runtime.tokio_handle(), runtime.wakeup());
+        let git = match snapshot.clone() {
+            Some(snapshot) => GitState::of_commit(snapshot, executor, wakeup),
+            None => GitState::new(&absolute_root, executor, wakeup),
+        };
+        let review = ReviewState::new(snapshot.clone(), runtime.tokio_handle(), runtime.wakeup());
+        let commit = CommitWindow::new(snapshot.clone(), runtime.tokio_handle(), runtime.wakeup());
         let mut kernel_services = KernelServiceHost::new(runtime.wakeup());
         let _ = kernel_services.register(ClipboardService::new());
         let _ = kernel_services.register(KeybindingService::new());
@@ -180,16 +203,18 @@ impl Workbench {
         let watcher_root = absolute_root.clone();
         let recent_files = RecentFiles::load(
             absolute_root.clone(),
-            settings_enabled()
+            // 看历史提交时打开过什么，过后就不用记得了。
+            (settings_enabled() && snapshot.is_none())
                 .then(RecentFiles::default_storage)
                 .flatten(),
         );
-        let store = Store::new(crate::kernel::AppState::new(
-            absolute_root,
-            file_tree,
-            EditorConfig::default(),
-        ))
-        .with_completion_ranker(completion_ranker);
+        let mut state =
+            crate::kernel::AppState::new(absolute_root, file_tree, EditorConfig::default());
+        state.viewing = snapshot.map(|snapshot| Viewing {
+            commit: snapshot.commit.clone(),
+            workspace: snapshot.workspace.clone(),
+        });
+        let store = Store::new(state).with_completion_ranker(completion_ranker);
         let lsp_open_paths_version = store.state().editor.open_paths_version;
         let file_watcher_open_paths_version = store.state().editor.open_paths_version;
 
@@ -242,6 +267,7 @@ impl Workbench {
             preview: PreviewState::default(),
             recent_files,
             session: SessionState::default(),
+            commit,
         };
 
         workbench.maybe_warn_clipboard_unavailable();
@@ -256,10 +282,19 @@ impl Workbench {
     /// 用户要退出或重启时，返回主循环该做的事。
     pub fn take_exit(&mut self) -> Option<EventResult> {
         if self.store.state().ui.should_quit {
-            Some(EventResult::Quit)
-        } else {
-            self.pending_restart.take().map(EventResult::Restart)
+            // 退出的只是看历史提交的窗口，原来的还在后面。
+            return Some(match self.commit.snapshot {
+                Some(_) => EventResult::LeaveCommit,
+                None => EventResult::Quit,
+            });
         }
+        if let Some(root) = self.pending_restart.take() {
+            return Some(EventResult::Restart(root));
+        }
+        self.commit
+            .opened
+            .is_some()
+            .then_some(EventResult::ViewCommit)
     }
 
     /// 关掉之前把要留到下次的东西写进磁盘。
@@ -472,13 +507,16 @@ impl Workbench {
     pub fn window_title(&self) -> String {
         let root = &self.store.state().workspace_root;
         let workspace = root.file_name().unwrap_or(root.as_os_str());
-        let workspace = workspace.to_string_lossy();
+        let mut workspace = workspace.to_string_lossy().into_owned();
+        if let Some(viewing) = &self.store.state().viewing {
+            workspace.push_str(&format!(" @{}", viewing.commit.short));
+        }
         match self.active_editor_tab() {
             Some(tab) => {
                 let mark = if tab.dirty { "● " } else { "" };
                 format!("{mark}{} — {workspace}", tab.title)
             }
-            None => workspace.into_owned(),
+            None => workspace,
         }
     }
 

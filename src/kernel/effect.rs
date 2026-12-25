@@ -3,12 +3,21 @@ use std::path::PathBuf;
 use crate::core::vim::VimCommand;
 use crate::kernel::editor::{ParseJob, ReloadRequest, TabId};
 use crate::kernel::language::IndentUnit;
+use crate::kernel::notes::Side;
 use crate::kernel::services::ports::{
     LspClientKey, LspCommand, LspCompletionItem, LspCompletionTriggerContext, LspPosition,
     LspPositionEncoding, LspRange, LspResourceOp, LspWorkspaceFileEdit,
 };
 use crate::models::{Matcher, Revision};
 use ropey::Rope;
+
+/// 换了窗口之后去看哪一行，从 0 数起。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    pub path: PathBuf,
+    pub side: Side,
+    pub row: usize,
+}
 
 #[derive(Debug, Clone)]
 pub enum Effect {
@@ -46,6 +55,14 @@ pub enum Effect {
     OpenSettings,
     ReviewChanges,
     CloseReview,
+    /// 看某次提交；`name` 是哈希、分支、标签或者 `HEAD~2` 这样的写法。
+    ReviewCommit {
+        name: String,
+        /// 打开之后去哪里；没有就看它的改动。
+        then: Option<Destination>,
+    },
+    /// 不看这次提交了，回到原来的工作区，去这个地方。
+    ReturnToWorkspace(Destination),
     /// 在审阅里显示改动前的第几行，从 0 数起。
     ShowOldCode {
         path: PathBuf,
@@ -152,4 +169,21 @@ pub enum Effect {
         root: PathBuf,
     },
     ReloadFile(ReloadRequest),
+}
+
+impl Effect {
+    /// 会改动磁盘上的文件。
+    pub fn writes_files(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveCopy { .. }
+                | Self::CreateFile(_)
+                | Self::CreateDir(_)
+                | Self::RenamePath { .. }
+                | Self::CopyPath { .. }
+                | Self::DeletePath { .. }
+                | Self::WriteFile { .. }
+                | Self::ApplyFileEdits { .. }
+        )
+    }
 }

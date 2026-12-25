@@ -46,6 +46,7 @@ impl Workbench {
             }],
             None => self.status_left(tab),
         };
+        left.splice(..0, self.commit_segment());
         left.splice(..0, self.vim_segments());
         let mut right = self.status_right(tab);
         while segments_width(&left) + segments_width(&right) + 1 > area.w as usize {
@@ -73,6 +74,16 @@ impl Workbench {
         let right_x = area.right().saturating_sub(segments_width(&right) as u16);
         paint(area.x + 1, left);
         paint(right_x.max(area.x), right);
+    }
+
+    /// 看的是哪次提交。一直写着，免得和现在的代码弄混。
+    fn commit_segment(&self) -> Option<Segment> {
+        let commit = &self.store.state().viewing.as_ref()?.commit;
+        Some(Segment {
+            text: format!("@{} read-only", commit.short),
+            color: self.theme.core.accent_fg,
+            rank: 0,
+        })
     }
 
     /// vim 处在什么模式、正在往哪里录宏。
@@ -121,6 +132,8 @@ impl Workbench {
                     DiskState::InSync => {}
                 }
             }
+            // 前面已经写着是哪次提交了，拷贝放在哪里不用管。
+            None if self.store.state().viewing.is_some() => {}
             None => {
                 let root = self.store.state().workspace_root.display().to_string();
                 push(root, theme.palette_muted_fg, 7);

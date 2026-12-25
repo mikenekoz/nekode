@@ -134,7 +134,13 @@ impl Workbench {
             return;
         };
         let state = self.store.state();
-        let mut path = with_tilde(&state.workspace_root);
+        let mut path = match &state.viewing {
+            Some(viewing) => {
+                let workspace = with_tilde(&viewing.workspace);
+                format!("{workspace} @{}", viewing.commit.short)
+            }
+            None => with_tilde(&state.workspace_root),
+        };
         if state.explorer.rows.is_empty() {
             path.push_str("  (empty folder)");
         }

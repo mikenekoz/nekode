@@ -1,5 +1,11 @@
 //! 向 git 打听哪些文件改过、改之前是什么样。只读，不碰暂存区，也不提交。
 
+mod commit;
+mod snapshot;
+
+pub use commit::{Blob, CommittedChange};
+pub use snapshot::Snapshot;
+
 use crate::kernel::services::ports::FileChange;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -30,7 +36,7 @@ pub struct ChangedFile {
 }
 
 /// 两次取到的不一样，就说明上次提交换了（提交、切换分支、重置）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeadStamp([Option<SystemTime>; 2]);
 
 impl GitRepo {
@@ -97,18 +103,22 @@ fn text(bytes: Vec<u8>) -> Option<String> {
     is_text.then(|| String::from_utf8(bytes).ok())?
 }
 
-/// 在 `dir` 里运行一条只读的 git 命令，失败时没有输出。
-fn git<A: AsRef<OsStr>>(dir: &Path, args: impl IntoIterator<Item = A>) -> Option<Vec<u8>> {
-    let output = Command::new("git")
+/// 准备在 `dir` 里运行一条不改动仓库的 git 命令。
+fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
         // 仓库里的设置可以让 git 运行任意程序来监视文件，不用它。
         .args(["-c", "core.fsmonitor=false"])
-        .args(args)
         .current_dir(dir)
         // 不为了刷新缓存去写仓库，免得挡住用户自己运行的 git。
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .output();
-    match output {
+        .stdin(Stdio::null());
+    command
+}
+
+/// 在 `dir` 里运行一条只读的 git 命令，失败时没有输出。
+fn git<A: AsRef<OsStr>>(dir: &Path, args: impl IntoIterator<Item = A>) -> Option<Vec<u8>> {
+    match git_command(dir).args(args).output() {
         Ok(output) if output.status.success() => Some(output.stdout),
         Ok(_) => None,
         Err(error) => {

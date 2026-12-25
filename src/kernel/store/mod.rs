@@ -255,6 +255,12 @@ impl Store {
         self.completion_ranker.clear_dirty();
     }
 
+    /// 看历史提交时什么都不能改，返回给用户看的说明。
+    fn why_read_only(&self) -> Option<String> {
+        let commit = &self.state.viewing.as_ref()?.commit;
+        Some(format!("Read-only: this is commit {}", commit.short))
+    }
+
     /// 在状态栏说明某件事为什么没办成。
     fn show_notice(&mut self, text: String) -> DispatchResult {
         self.set_notice(text, true)
@@ -333,6 +339,14 @@ impl Store {
         if self.state.active_tab().map(|tab| tab.id) != active_before {
             result.state_changed |= self.select_active_file_in_explorer();
         }
+        // 命令都已经拦过了，这里保证不管从哪里来的，都写不进磁盘。
+        if let Some(reason) = self.why_read_only() {
+            let count = result.effects.len();
+            result.effects.retain(|effect| !effect.writes_files());
+            if result.effects.len() < count {
+                result.state_changed |= self.show_notice(reason).state_changed;
+            }
+        }
         // 焦点去了别处，浮层就收起来，免得盖住正在用的地方。
         if self.state.ui.focus != FocusTarget::Overlay {
             result.state_changed |= self.state.ui.overlay.close();
@@ -404,6 +418,9 @@ impl Store {
             }
             Action::ListSetViewHeight { kind, height } => {
                 DispatchResult::changed(self.state.overlay_list_mut(kind).set_view_height(height))
+            }
+            Action::LspApplyWorkspaceEdit { .. } if self.state.viewing.is_some() => {
+                DispatchResult::changed(false)
             }
             action @ (Action::LspDiagnostics { .. }
             | Action::HoverProblemsAt { .. }
@@ -486,6 +503,9 @@ impl Store {
     }
 
     fn dispatch_editor_action(&mut self, action: EditorAction) -> DispatchResult {
+        if let Some(reason) = self.why_read_only().filter(|_| action.changes_text()) {
+            return self.fail(reason);
+        }
         let active = self.state.active_tab().and_then(|tab| tab.path.as_deref());
         let completion_closed = should_close_completion_on_editor_action(&action, active)
             && self.state.ui.completion.close();
@@ -534,6 +554,9 @@ impl Store {
     }
 
     fn dispatch_command(&mut self, command: Command) -> DispatchResult {
+        if let Some(reason) = self.why_read_only().filter(|_| command.changes_files()) {
+            return self.fail(reason);
+        }
         match command {
             Command::Escape => self.escape(),
             Command::Quit => self.leave(PendingAction::Quit),

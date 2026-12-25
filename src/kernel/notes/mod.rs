@@ -6,7 +6,7 @@
 mod place;
 mod summary;
 
-pub use place::{moved_rows, Place, Side};
+pub use place::{moved_rows, CitedCommit, Place, Side};
 pub use summary::{summary, summary_count};
 
 use crate::kernel::ListSelectionState;
@@ -163,7 +163,7 @@ impl Notes {
     /// 意见和光标都不动。
     pub(super) fn add(&mut self, places: Vec<(Place, Rope)>) {
         for (place, text) in &places {
-            if place.side == Side::Now {
+            if place.is_live() {
                 self.follow(&place.path, text);
                 self.seen.insert(place.path.clone(), text.clone());
             }
@@ -327,7 +327,7 @@ impl Notes {
         }
         let before = std::mem::replace(seen, text.clone());
         let places = self.notes.iter_mut().flat_map(|note| &mut note.places);
-        let places = places.filter(|place| place.side == Side::Now && place.path == path);
+        let places = places.filter(|place| place.is_live() && place.path == path);
         let mut places = places.peekable();
         if places.peek().is_none() {
             drop(places);
@@ -355,7 +355,7 @@ impl Notes {
             })
         };
         let places = self.notes.iter_mut().flat_map(|note| &mut note.places);
-        for place in places.filter(|place| place.side == Side::Now) {
+        for place in places.filter(|place| place.is_live()) {
             if let Some(path) = renamed(&place.path) {
                 place.path = path;
             }

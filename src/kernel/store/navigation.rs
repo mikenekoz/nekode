@@ -47,7 +47,10 @@ impl super::Store {
             .and_then(|tab| tab.next_change(tab.buffer.cursor().0, forward));
         match next {
             Some(line) => self.jump_to_line(line, None),
-            None => self.show_notice("No changes since the last commit".to_string()),
+            None => self.show_notice(match self.state.viewing {
+                Some(_) => "This commit does not change this file".to_string(),
+                None => "No changes since the last commit".to_string(),
+            }),
         }
     }
 

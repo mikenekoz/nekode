@@ -136,24 +136,23 @@ impl super::Store {
     }
 
     fn build_explorer_context_menu_items(&self) -> Vec<ContextMenuEntry> {
-        let can_mutate_selected = self
-            .state
-            .explorer
-            .selected_path_and_kind()
-            .is_some_and(|(path, _)| self.state.is_workspace_entry(&path));
+        let is_writable = self.state.viewing.is_none();
+        let selected = self.state.explorer.selected_path_and_kind();
+        let can_copy = selected.is_some_and(|(path, _)| self.state.is_workspace_entry(&path));
+        let can_mutate_selected = can_copy && is_writable;
         let can_copy_path = self.state.explorer.selected_path_and_kind().is_some();
-        let can_paste = self.explorer_paste_effect().is_some();
+        let can_paste = is_writable && self.explorer_paste_effect().is_some();
 
         vec![
             action_entry(
                 "New File",
                 ContextMenuAction::Explorer(ExplorerMenuAction::NewFile),
-                true,
+                is_writable,
             ),
             action_entry(
                 "New Folder",
                 ContextMenuAction::Explorer(ExplorerMenuAction::NewFolder),
-                true,
+                is_writable,
             ),
             ContextMenuEntry::separator(),
             action_entry(
@@ -164,7 +163,7 @@ impl super::Store {
             action_entry(
                 "Copy",
                 ContextMenuAction::Explorer(ExplorerMenuAction::Copy),
-                can_mutate_selected,
+                can_copy,
             ),
             action_entry(
                 "Paste",

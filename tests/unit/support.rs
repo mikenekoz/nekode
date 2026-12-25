@@ -83,6 +83,15 @@ impl TestRepo {
         repo
     }
 
+    /// 缓存放在仓库的 `.git` 里，不碰用户自己的，用完一起删掉。返回放在哪里。
+    pub(crate) fn use_own_cache(&mut self) -> std::path::PathBuf {
+        let home = self.root.join(".git/home");
+        std::fs::create_dir_all(&home).unwrap();
+        self._env.set("HOME", &home);
+        self._env.set("XDG_CACHE_HOME", home.join(".cache"));
+        crate::kernel::services::adapters::settings::app_cache_dir().unwrap()
+    }
+
     pub(crate) fn write(&self, name: &str, text: &str) {
         let path = self.root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -96,6 +105,20 @@ impl TestRepo {
     pub(crate) fn commit_all(&self) {
         self.git(&["add", "."]);
         self.git(&["commit", "-qm", "test", "--allow-empty"]);
+    }
+
+    /// git 说了什么，去掉末尾的换行。
+    pub(crate) fn ask_git(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
     }
 
     pub(crate) fn git(&self, args: &[&str]) {

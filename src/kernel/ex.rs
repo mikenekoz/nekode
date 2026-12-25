@@ -110,6 +110,8 @@ pub enum Ex {
     },
     StopHighlighting,
     Set(Vec<String>),
+    /// 看某次提交；没写是哪次，就看还没提交的改动。
+    Review(Option<String>),
     Help,
 }
 
@@ -126,6 +128,7 @@ impl Ex {
                 | Self::Edit { .. }
                 | Self::StopHighlighting
                 | Self::Set(_)
+                | Self::Review(_)
                 | Self::Help
                 | Self::Run(Command::SaveAndQuit | Command::NextTab | Command::PrevTab)
         )
@@ -189,6 +192,7 @@ enum Kind {
     Redo,
     StopHighlighting,
     Set,
+    Review,
     Help,
 }
 
@@ -294,6 +298,12 @@ pub static NAMES: &[ExName] = &[
         "Stop highlighting matches",
     ),
     name("se", "set", Kind::Set, "Change a setting for now: :set rnu"),
+    name(
+        "rev",
+        "review",
+        Kind::Review,
+        "Review changes, or a commit: :review 1a2b3c",
+    ),
     name("h", "help", Kind::Help, "List these commands"),
     name(">", ">", Kind::Operate(Operator::Indent), "Indent lines"),
     name("<", "<", Kind::Operate(Operator::Outdent), "Outdent lines"),
@@ -506,6 +516,10 @@ impl<'a> Reader<'a> {
                     numeric: flags.contains('n'),
                     ignore_case: flags.contains('i'),
                 }
+            }
+            Kind::Review => {
+                let commit = self.argument();
+                Ex::Review((!commit.is_empty()).then(|| commit.to_string()))
             }
             Kind::Set => {
                 let options = self.argument().split_whitespace();

@@ -166,14 +166,16 @@ pub fn count_cites(count: usize) -> String {
     }
 }
 
-/// 位置写成一行字：`src/main.rs:80-95 (before)`。
+/// 位置写成一行字：`src/main.rs:80-95 (before)`，历史提交里的是 `src/main.rs:80 @8ed45dd`。
 pub fn place_label(place: &Place, file: &str) -> String {
+    let commit = place.commit.as_ref();
+    let commit = commit.map_or(String::new(), |commit| format!(" @{}", commit.short));
     let remark = match place.side {
         Side::Before => " (before)",
         Side::Now if place.is_changed => " (changed)",
         Side::Now => "",
     };
-    format!("{}{remark}", location(file, &place.rows))
+    format!("{}{commit}{remark}", location(file, &place.rows))
 }
 
 /// 行号旁的批注标记：菱形在第一行，虚线连到最后一行；代码已经改过的是空心的。

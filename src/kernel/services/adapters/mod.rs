@@ -16,7 +16,7 @@ mod workspace_file;
 pub use clipboard::ClipboardService;
 pub use disk_cache::DiskCache;
 pub use file_watcher::{Expected, FileWatchEvent, FileWatcherService, SeenVersion};
-pub use git::{text_on_disk, ChangedFile, GitRepo, HeadStamp};
+pub use git::{text_on_disk, Blob, ChangedFile, CommittedChange, GitRepo, HeadStamp, Snapshot};
 pub use keybinding::{KeybindingContext, KeybindingService};
 pub use lsp::{LspLaunchSettings, LspServerSettings, LspService};
 pub use recent_files::RecentFiles;

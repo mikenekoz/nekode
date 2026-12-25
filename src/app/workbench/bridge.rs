@@ -200,7 +200,13 @@ impl Workbench {
             KernelEffect::ReviewChanges => self.open_review(),
             KernelEffect::CloseReview => self.review.close(),
             KernelEffect::ShowOldCode { path, row } => self.show_old_code(path, row),
-            KernelEffect::Restart { root } => self.pending_restart = Some(root),
+            KernelEffect::ReviewCommit { name, then } => self.review_commit(name, then),
+            KernelEffect::ReturnToWorkspace(there) => self.leave_commit_for(there),
+            KernelEffect::Restart { root } => {
+                if !self.reopen_commit() {
+                    self.pending_restart = Some(root);
+                }
+            }
 
             KernelEffect::ListFiles { root } => {
                 let recent = self.recent_labels();

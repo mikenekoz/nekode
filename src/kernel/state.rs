@@ -8,7 +8,7 @@ use crate::core::Command;
 use crate::kernel::completion::CompletionItem;
 use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{
-    DirEntryInfo, EditorConfig, FoundLine, LspClientKey, LspCodeAction, LspPosition,
+    Commit, DirEntryInfo, EditorConfig, FoundLine, LspClientKey, LspCodeAction, LspPosition,
     LspPositionEncoding, LspServerCapabilities, LspServerKind,
 };
 use crate::kernel::{ListPanel, ListSelectionState, LocationItem, ProblemsState, SymbolItem};
@@ -24,7 +24,7 @@ use super::file_finder::FileFinder;
 use super::jumps::JumpHistory;
 use super::lsp_registry::{is_lsp_source_path, ProjectRoots};
 use super::lsp_status::LspServerStatus;
-use super::notes::Notes;
+use super::notes::{CitedCommit, Notes, Place};
 use super::search::SearchState;
 use super::store::{SubstituteAnswer, Substituting};
 
@@ -517,9 +517,19 @@ impl Default for UiState {
     }
 }
 
+/// 正在看历史上的某次提交。工作区是它的一份拷贝，只能看，不能改。
+#[derive(Debug, Clone)]
+pub struct Viewing {
+    pub commit: Commit,
+    /// 原来的工作区。
+    pub workspace: PathBuf,
+}
+
 #[derive(Debug)]
 pub struct AppState {
     pub workspace_root: PathBuf,
+    /// 平时没有。
+    pub viewing: Option<Viewing>,
     pub ui: UiState,
     pub lsp: LspState,
     pub explorer: ExplorerState,
@@ -551,6 +561,7 @@ impl AppState {
         let editor = EditorState::new(editor_config);
         Self {
             workspace_root,
+            viewing: None,
             ui: UiState::default(),
             lsp: LspState::default(),
             explorer: ExplorerState::new(file_tree),
@@ -598,6 +609,30 @@ impl AppState {
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// 批注引用的代码在哪个文件里，写成给人看的样子。
+    pub fn place_label(&self, place: &Place) -> String {
+        if let Some(commit) = &place.commit {
+            return commit.file.clone();
+        }
+        // 看历史提交时，原来工作区里的文件也省去它的根目录。
+        let viewing = self.viewing.as_ref();
+        let inside = viewing.and_then(|viewing| place.path.strip_prefix(&viewing.workspace).ok());
+        match inside {
+            Some(inside) => inside.to_string_lossy().into_owned(),
+            None => self.relative_label(&place.path),
+        }
+    }
+
+    /// `path` 是正在看的那次提交里的文件时，说明是哪次提交。
+    pub(super) fn cited_commit(&self, path: &Path) -> Option<CitedCommit> {
+        let viewing = self.viewing.as_ref()?;
+        path.starts_with(&self.workspace_root).then(|| CitedCommit {
+            hash: viewing.commit.hash.clone(),
+            short: viewing.commit.short.clone(),
+            file: self.relative_label(path),
+        })
     }
 
     /// `path` 归哪个语言服务器管。

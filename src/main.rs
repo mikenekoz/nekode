@@ -16,7 +16,7 @@ use nekode::core::event::InputEvent;
 use nekode::core::isolate::ends_program;
 use nekode::core::wakeup::{wakeup_pipe, WakeupReceiver, WakeupSender};
 use nekode::kernel::services::adapters::settings::adopt_old_files;
-use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime};
+use nekode::kernel::services::adapters::{AppMessage, AsyncRuntime, GitRepo};
 use nekode::tui::host::HostTerminal;
 use nekode::tui::input::{read_keys_from_terminal, read_pending_input, wait_for_input};
 use nekode::tui::input_source::{self, InputSource, Letters};
@@ -26,7 +26,8 @@ use nekode::tui::{self, terminal_guard::TerminationSignal};
 use nekode::ui::backend::terminal::{RatatuiTerminal, TerminalFeatures};
 use nekode::ui::core::color_support::{resolve_terminal_color_support, TerminalColors};
 
-const USAGE: &str = "Usage: nekode [path]";
+const USAGE: &str = "Usage: nekode [path]\n       nekode --review <commit>";
+const REVIEW: &str = "--review";
 
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 /// 这么久没有动静，就隔久一点再看一次，省电。
@@ -45,6 +46,8 @@ fn tick_interval(quiet: Duration) -> Duration {
 struct StartupPaths {
     root: PathBuf,
     open_file: Option<PathBuf>,
+    /// 打开之后看哪次提交。
+    commit: Option<String>,
 }
 
 fn main() -> io::Result<()> {
@@ -65,18 +68,26 @@ fn main() -> io::Result<()> {
     }
 
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{USAGE}\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file. A file that does not exist yet is\ncreated when you save it.");
+        println!("{USAGE}\n\nIf no path is provided, nekode opens the current directory.\nThe path can be a directory or a file. A file that does not exist yet is\ncreated when you save it.\n\nWith --review, it shows what a commit changed, next to all the code as it was\nthen. The commit can be a hash, a branch, a tag, or something like HEAD~2.");
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("nekode {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if args.len() > 1 {
+    let (review, paths) = match &args[..] {
+        [flag] if flag == REVIEW => {
+            eprintln!("error: {REVIEW} needs a commit\n\n{USAGE}");
+            std::process::exit(2);
+        }
+        [flag, name, rest @ ..] if flag == REVIEW => (Some(name.to_string_lossy()), rest),
+        paths => (None, paths),
+    };
+    if paths.len() > usize::from(review.is_none()) {
         eprintln!("error: too many arguments\n\n{USAGE}");
         std::process::exit(2);
     }
-    let path = args.first().map(Path::new);
+    let path = paths.first().map(Path::new);
     let is_option = |path: &&Path| path.to_string_lossy().starts_with('-') && !path.exists();
     if let Some(option) = path.filter(is_option) {
         eprintln!("error: unknown option {}\n\n{USAGE}", option.display());
@@ -88,17 +99,26 @@ fn main() -> io::Result<()> {
         std::process::exit(1);
     });
 
+    // 写错了就直接说，不用等界面打开。
+    let commit = review.map(|name| {
+        commit_to_review(&cwd, &name).unwrap_or_else(|error| {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        })
+    });
+
     if !flag("NEKODE_DISABLE_SETTINGS") {
         if let Err(error) = adopt_old_files() {
             tracing::warn!(%error, "could not bring over the files of an older version");
         }
     }
 
-    let startup = resolve_startup_paths(&cwd, path).unwrap_or_else(|e| {
+    let mut startup = resolve_startup_paths(&cwd, path).unwrap_or_else(|e| {
         let path = path.unwrap_or(Path::new("."));
         eprintln!("error: cannot open {}: {e}", path.display());
         std::process::exit(1);
     });
+    startup.commit = commit;
 
     if let Err(error) = read_keys_from_terminal() {
         eprintln!("error: no terminal to read keys from: {error}");
@@ -182,6 +202,8 @@ fn image_transport(host: &HostTerminal) -> Option<ImageTransport> {
 struct Session {
     workbench: Workbench,
     messages: mpsc::Receiver<AppMessage>,
+    /// 正在看历史提交时，原来的窗口等在后面。
+    behind: Option<(Workbench, mpsc::Receiver<AppMessage>)>,
     colors: TerminalColors,
     wakeup: WakeupSender,
     input_source: InputSource,
@@ -199,6 +221,7 @@ impl Session {
         Ok(Self {
             workbench,
             messages,
+            behind: None,
             colors,
             wakeup,
             input_source: InputSource::new(Osc52Env::detect().is_ssh),
@@ -220,6 +243,42 @@ impl Session {
         }
         tracing::info!("workspace restarted");
         Ok(())
+    }
+
+    /// 打开已经准备好的历史提交。
+    fn view_commit(&mut self) -> io::Result<()> {
+        let (tx, messages) = mpsc::channel();
+        let runtime = AsyncRuntime::new(tx, Some(self.wakeup.clone()))?;
+        let mut workbench = self.workbench.open_commit(runtime)?;
+        workbench.set_terminal_colors(self.colors);
+        let workbench = std::mem::replace(&mut self.workbench, workbench);
+        let messages = std::mem::replace(&mut self.messages, messages);
+        // 从一次提交换到另一次时，等在后面的还是原来那个。
+        if !workbench.is_viewing_commit() {
+            self.behind = Some((workbench, messages));
+        }
+        Ok(())
+    }
+
+    /// 看完历史提交，回到原来的窗口。
+    fn leave_commit(&mut self) {
+        let Some((workbench, messages)) = self.behind.take() else {
+            return;
+        };
+        let window = std::mem::replace(&mut self.workbench, workbench);
+        self.messages = messages;
+        self.workbench.return_from(window);
+        self.workbench.set_terminal_colors(self.colors);
+    }
+
+    /// 等在后面的窗口也要处理后台送来的东西，不然会越攒越多。
+    fn tick_behind(&mut self) {
+        if let Some((workbench, messages)) = &mut self.behind {
+            for message in messages.try_iter() {
+                workbench.handle_message(message);
+            }
+            workbench.tick();
+        }
     }
 
     /// 终端可能换了主题，或随系统切换了深浅色。
@@ -282,6 +341,10 @@ impl Session {
             }
         }
 
+        if let Some(exit) = self.workbench.take_exit() {
+            return Ok(exit);
+        }
+
         Ok(if changed {
             EventResult::Consumed
         } else {
@@ -307,9 +370,15 @@ fn run_app(
         Some(path) => session.workbench.edit_file(path),
         None => session.workbench.restore_session(),
     }
+    if let Some(commit) = startup.commit {
+        session.workbench.review_commit(commit, None);
+    }
     let result = run_session(&mut session, terminal, host, window, term_rx, &wakeup_rx);
     // 正常退出、收到信号、终端窗口被关掉，都会走到这里。
     session.workbench.save_for_next_time();
+    if let Some((workbench, _)) = &mut session.behind {
+        workbench.save_for_next_time();
+    }
     result
 }
 
@@ -371,6 +440,16 @@ fn run_session(
                 dirty = true;
                 last_tick = Instant::now();
             }
+            EventResult::ViewCommit => {
+                if let Err(error) = session.view_commit() {
+                    session.workbench.give_up_commit(&error);
+                }
+                dirty = true;
+            }
+            EventResult::LeaveCommit => {
+                session.leave_commit();
+                dirty = true;
+            }
             EventResult::Consumed => dirty = true,
             EventResult::Ignored => {}
         }
@@ -382,6 +461,7 @@ fn run_session(
         if last_tick.elapsed() >= tick_interval(session.last_active.elapsed()) {
             last_tick = Instant::now();
             dirty |= session.workbench.tick();
+            session.tick_behind();
             let elapsed_ms = last_tick.elapsed().as_millis() as u64;
             if elapsed_ms > 5 {
                 tracing::debug!(elapsed_ms, "tick() slow");
@@ -405,6 +485,7 @@ fn resolve_startup_paths(cwd: &Path, arg: Option<impl AsRef<Path>>) -> io::Resul
         return Ok(StartupPaths {
             root: path,
             open_file: None,
+            commit: None,
         });
     }
 
@@ -415,7 +496,17 @@ fn resolve_startup_paths(cwd: &Path, arg: Option<impl AsRef<Path>>) -> io::Resul
     Ok(StartupPaths {
         root,
         open_file: Some(path),
+        commit: None,
     })
+}
+
+/// 要看的提交的哈希。先认出来，之后分支再往前走也还是它。
+fn commit_to_review(cwd: &Path, name: &str) -> Result<String, String> {
+    let repo = GitRepo::containing(cwd).ok_or("this folder is not in a git repository")?;
+    let commit = repo.commit(name);
+    commit
+        .map(|commit| commit.hash)
+        .ok_or_else(|| format!("no such commit: {name}"))
 }
 
 /// 还没有的文件，存盘时才建。放它的文件夹得已经在了。

@@ -8,10 +8,12 @@ use crate::core::isolate::isolate;
 use crate::core::wakeup::WakeupSender;
 use crate::kernel::editor::TabId;
 use crate::kernel::notes::Side;
-use crate::kernel::services::adapters::{text_on_disk, ChangedFile, GitRepo, HeadStamp};
+use crate::kernel::services::adapters::{
+    text_on_disk, Blob, ChangedFile, CommittedChange, GitRepo, HeadStamp, Snapshot,
+};
 use crate::kernel::services::ports::FileChange;
 use crate::models::Hunk;
-use crate::views::{review_rows, ReviewDiff, ReviewFile, ReviewFolds, ReviewRow};
+use crate::views::{about_commit, review_rows, ReviewDiff, ReviewFile, ReviewFolds, ReviewRow};
 use ropey::Rope;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -43,7 +45,8 @@ enum Source {
 
 #[derive(Debug)]
 struct ReadFile {
-    stamp: Stamp,
+    /// 历史提交里的不会再变，没有。
+    stamp: Option<Stamp>,
     file: ReviewFile,
 }
 
@@ -66,6 +69,10 @@ pub(in crate::app::workbench) struct Revert {
 
 pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) is_open: bool,
+    /// 看的是历史上的哪次提交；没有就是还没提交的改动。
+    snapshot: Option<Arc<Snapshot>>,
+    /// 提交说明，一行一项。
+    pub(in crate::app::workbench) about: Vec<String>,
     files: Vec<Arc<ReadFile>>,
     /// 至少读完过一遍。
     pub(in crate::app::workbench) is_loaded: bool,
@@ -76,6 +83,7 @@ pub(in crate::app::workbench) struct ReviewState {
     pub(in crate::app::workbench) folds: ReviewFolds,
     pub(in crate::app::workbench) rows: Vec<ReviewRow>,
     pub(in crate::app::workbench) side_by_side: bool,
+    width: u16,
     pub(in crate::app::workbench) top: usize,
     /// 屏幕上显示得下几行。
     height: usize,
@@ -99,9 +107,15 @@ pub(in crate::app::workbench) struct ReviewState {
 }
 
 impl ReviewState {
-    pub(in crate::app::workbench) fn new(executor: Handle, wakeup: Option<WakeupSender>) -> Self {
+    pub(in crate::app::workbench) fn new(
+        snapshot: Option<Arc<Snapshot>>,
+        executor: Handle,
+        wakeup: Option<WakeupSender>,
+    ) -> Self {
         Self {
             is_open: false,
+            snapshot,
+            about: Vec::new(),
             files: Vec::new(),
             is_loaded: false,
             is_loading: false,
@@ -110,6 +124,7 @@ impl ReviewState {
             folds: ReviewFolds::default(),
             rows: Vec::new(),
             side_by_side: false,
+            width: 0,
             top: 0,
             height: 1,
             skip: 0,
@@ -124,8 +139,16 @@ impl ReviewState {
         }
     }
 
+    pub(in crate::app::workbench) fn is_of_commit(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
     pub(in crate::app::workbench) fn open(&mut self, came_from: Option<(PathBuf, usize)>) {
         self.is_open = true;
+        // 历史提交不会再变，接着看上次看到的地方。
+        if self.is_of_commit() && self.is_loaded {
+            return;
+        }
         self.is_loaded = false;
         self.is_stale = true;
         self.came_from = came_from;
@@ -138,6 +161,10 @@ impl ReviewState {
 
     pub(in crate::app::workbench) fn close(&mut self) {
         self.is_open = false;
+        if self.is_of_commit() {
+            self.clear_selection();
+            return;
+        }
         self.files.clear();
         self.rows.clear();
         self.reverted.clear();
@@ -151,7 +178,20 @@ impl ReviewState {
     }
 
     pub(in crate::app::workbench) fn wants_refresh(&self) -> bool {
-        self.is_open && !self.is_loading && (self.is_stale || self.asked_at.elapsed() > REFRESH)
+        let is_due = !self.is_of_commit() && self.asked_at.elapsed() > REFRESH;
+        self.is_open && !self.is_loading && (self.is_stale || is_due)
+    }
+
+    /// 看历史提交时读它改过的文件，返回是不是这样。
+    pub(in crate::app::workbench) fn read_commit(&mut self) -> bool {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return false;
+        };
+        self.is_loading = true;
+        self.is_stale = false;
+        self.background
+            .spawn(move || isolate(|| read_commit(&snapshot)));
+        true
     }
 
     pub(in crate::app::workbench) fn refresh(
@@ -226,21 +266,37 @@ impl ReviewState {
 
     fn rebuild(&mut self) {
         let files = self.files.iter().map(|read| &read.file);
-        let rows = review_rows(files, &self.folds, self.side_by_side);
+        let files = review_rows(files, &self.folds, self.side_by_side);
+        let about = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| about_commit(&snapshot.commit, self.folds.shows_message, self.width));
+        self.about = about.unwrap_or_default();
+        let about = (0..self.about.len()).map(ReviewRow::About);
+        let gap = (!self.about.is_empty()).then_some(ReviewRow::Blank);
+        let rows = about.chain(gap).chain(files).collect();
         let kept = self.bookmark();
         self.rows = rows;
         self.restore_selection(kept);
     }
 
     /// 画之前告诉它有多大地方。
-    pub(in crate::app::workbench) fn set_space(&mut self, side_by_side: bool, height: usize) {
+    pub(in crate::app::workbench) fn set_space(
+        &mut self,
+        side_by_side: bool,
+        width: u16,
+        height: usize,
+    ) {
         let was_shown = self.top..self.top + self.height;
         self.height = height.max(1);
         // 批注栏占掉了底下几行，正在看的地方别被它挡住。
         if let Some(row) = self.last_row_in_use(was_shown) {
             self.top = self.top.max((row + 1).saturating_sub(self.height));
         }
-        if self.side_by_side != side_by_side {
+        // 提交说明要按宽度折行。
+        let rewraps = self.width != width && self.folds.shows_message;
+        self.width = width;
+        if self.side_by_side != side_by_side || rewraps {
             self.side_by_side = side_by_side;
             let anchor = self.rows.get(self.top).copied();
             self.rebuild();
@@ -473,6 +529,19 @@ impl ReviewState {
         self.scroll_by(0);
     }
 
+    /// 展开或收起提交说明。展开了就滚到最上面去看它，收起时回到正在看的那处改动。
+    pub(in crate::app::workbench) fn toggle_message(&mut self) {
+        if !self.is_of_commit() {
+            return;
+        }
+        self.folds.shows_message ^= true;
+        self.rebuild();
+        self.top = 0;
+        if let Some(at) = self.current.filter(|_| !self.folds.shows_message) {
+            self.show_hunk(at);
+        }
+    }
+
     /// 显示出一段没改过的地方。
     pub(in crate::app::workbench) fn expand(&mut self, file: usize, line: usize) {
         self.folds.expanded.insert((self.path_of(file), line));
@@ -497,7 +566,7 @@ fn line_of(row: ReviewRow) -> Option<usize> {
     match row {
         ReviewRow::Line { old, new, .. } => new.or(old),
         ReviewRow::Gap { line, .. } => Some(line),
-        ReviewRow::Blank | ReviewRow::File(_) | ReviewRow::Note(_) => None,
+        ReviewRow::Blank | ReviewRow::About(_) | ReviewRow::File(_) | ReviewRow::Note(_) => None,
     }
 }
 
@@ -546,11 +615,11 @@ fn read_files(
             }
         };
         let change = changed.change;
-        let stamp = Stamp {
+        let stamp = Some(Stamp {
             head,
             change,
             source,
-        };
+        });
         let same = known
             .iter()
             .find(|known| known.file.path == path && known.stamp == stamp);
@@ -592,6 +661,14 @@ fn read_files(
         }
         Some(Arc::new(ReadFile { stamp, file }))
     };
+    read_each(&changed, read)
+}
+
+/// 几个线程分着读，顺序不变。
+fn read_each<T: Sync>(
+    changed: &[T],
+    read: impl Fn(&T) -> Option<Arc<ReadFile>> + Sync,
+) -> Vec<Arc<ReadFile>> {
     std::thread::scope(|scope| {
         let share = changed.len().div_ceil(READERS).max(1);
         let read = &read;
@@ -602,4 +679,34 @@ fn read_files(
         let read = readers.into_iter().filter_map(|reader| reader.join().ok());
         read.flatten().collect()
     })
+}
+
+/// 读出这次提交改过的所有文件。
+fn read_commit(snapshot: &Snapshot) -> Vec<Arc<ReadFile>> {
+    let read = |changed: &CommittedChange| {
+        let path = snapshot.root.join(&changed.path);
+        let text = |blob: &Blob| {
+            let text = snapshot.repo.text_of(blob);
+            text.map(|text| Rope::from_str(&text))
+        };
+        let old = changed.before.as_ref().map(text);
+        let new = changed.after.as_ref().map(text);
+        let diff = match (old, new) {
+            (Some(None), _) | (_, Some(None)) => None,
+            (old, new) => Some(ReviewDiff::new(&path, old.flatten(), new.flatten())),
+        };
+        let label = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let file = ReviewFile {
+            path,
+            label: label(&changed.path),
+            old_label: changed.old_path.as_ref().map(label),
+            change: changed.change,
+            was_executable: changed.before.as_ref().is_some_and(Blob::is_executable),
+            is_unsaved: false,
+            diff,
+        };
+        Some(Arc::new(ReadFile { stamp: None, file }))
+    };
+    let shown = snapshot.changes.len().min(MAX_REVIEWED_FILES);
+    read_each(&snapshot.changes[..shown], read)
 }

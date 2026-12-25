@@ -19,7 +19,7 @@ const SIDEWAYS_STEP: isize = 4;
 
 impl Workbench {
     pub(in super::super) fn open_review(&mut self) {
-        if self.git.repo().is_none() {
+        if self.git.repo().is_none() && !self.review.is_of_commit() {
             self.notify("This folder is not in a git repository".to_string());
             return;
         }
@@ -50,7 +50,10 @@ impl Workbench {
         };
         if !self.review.show_old_line(&path, row) {
             let file = self.store.state().relative_label(&path);
-            self.notify(format!("{file} has no uncommitted changes now"));
+            self.notify(match self.review.is_of_commit() {
+                true => format!("This commit does not change {file}"),
+                false => format!("{file} has no uncommitted changes now"),
+            });
         }
     }
 
@@ -100,6 +103,20 @@ impl Workbench {
         if self.review.is_selecting() && is_plain && self.handle_selecting_key(event) {
             return true;
         }
+        if self.review.is_of_commit() && is_plain {
+            match event.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.run_command(Command::Quit);
+                    return true;
+                }
+                // 历史不能改，说明原因。
+                KeyCode::Char('r' | 'u') => {
+                    self.run_command(Command::RevertChange);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let review = &mut self.review;
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
@@ -116,6 +133,7 @@ impl Workbench {
             KeyCode::Up | KeyCode::Char('k') => drop(review.scroll_by(-1)),
             KeyCode::Down | KeyCode::Char('j') => drop(review.scroll_by(1)),
             KeyCode::Char('v') => review.start_selecting(),
+            KeyCode::Char('m') => review.toggle_message(),
             KeyCode::Left | KeyCode::Char('h') => review.scroll_sideways(-SIDEWAYS_STEP),
             KeyCode::Right | KeyCode::Char('l') => review.scroll_sideways(SIDEWAYS_STEP),
             KeyCode::PageUp | KeyCode::Char('b') => review.scroll_pages(-1),
@@ -186,11 +204,12 @@ impl Workbench {
             return EventResult::Ignored;
         };
         let index = self.review.top + usize::from(at.y - body.y);
-        // 最上面一行一直是文件名。
-        let row = match (at.y == body.y, self.review.rows.get(index)) {
-            (true, Some(row)) => row.file().map(ReviewRow::File),
-            (_, row) => row.copied(),
-        };
+        let row = self.review.rows.get(index).copied();
+        // 最上面一行一直是文件名，除非那里是提交说明。
+        let row = row.map(|row| match row.file().filter(|_| at.y == body.y) {
+            Some(file) => ReviewRow::File(file),
+            None => row,
+        });
         let Some(row) = row else {
             return EventResult::Ignored;
         };
@@ -213,7 +232,8 @@ impl Workbench {
                     let is_first = row.hunk().is_some()
                         && (is_top || above.and_then(|row| row.hunk()) != row.hunk());
                     let change = self.review.file(file).change;
-                    match review_button_at(change, line, at.x) {
+                    let is_read_only = self.review.is_of_commit();
+                    match review_button_at(change, is_read_only, line, at.x) {
                         Some(ReviewButton::Note) if is_first => {
                             self.review.keep_selection_here();
                             self.note_in_review();
@@ -223,7 +243,8 @@ impl Workbench {
                         _ => self.review.press(index, review_side_at(line, at.x)),
                     }
                 }
-                ReviewRow::Blank | ReviewRow::Note(_) => {}
+                ReviewRow::About(0) => self.review.toggle_message(),
+                ReviewRow::Blank | ReviewRow::About(_) | ReviewRow::Note(_) => {}
             }
         }
         match changed || is_click {
@@ -262,7 +283,11 @@ impl Workbench {
         };
         let (path, change, line) = place;
         if change == FileChange::Deleted {
-            self.notify("This file was deleted; press r to bring it back".to_string());
+            let text = match self.review.is_of_commit() {
+                true => "This commit deleted this file",
+                false => "This file was deleted; press r to bring it back",
+            };
+            self.notify(text.to_string());
             return;
         }
         self.review.close();

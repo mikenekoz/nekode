@@ -2,7 +2,6 @@
 
 use super::super::Workbench;
 use crate::core::Command;
-use crate::kernel::notes::Place;
 use crate::kernel::FocusTarget;
 use crate::ui::backend::Backend;
 use crate::ui::core::geom::Rect;
@@ -21,13 +20,16 @@ impl Workbench {
         let height = NoteBarLayout::height(note, area.w).min((area.h / 2).max(3));
         let (rest, bar) = area.split_bottom(height);
         let layout = NoteBarLayout::new(bar, note, writing);
-        let file = |place: &Place| state.relative_label(&place.path);
         let add = self.key_label_for(&Command::AddNote);
         let view = NoteBarPainter {
             note,
             writing,
             is_focused: state.ui.focus == FocusTarget::NoteBar,
-            files: note.places.iter().map(file).collect(),
+            files: note
+                .places
+                .iter()
+                .map(|place| state.place_label(place))
+                .collect(),
             hint: match add {
                 Some(key) => format!("{key} add cite · Enter save · Esc hide"),
                 None => "Enter save · Esc hide".to_string(),

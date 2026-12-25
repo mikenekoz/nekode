@@ -99,13 +99,17 @@ impl Workbench {
             | self.mascot.poll()
             | self.poll_git()
             | self.review.poll()
+            | self.poll_commit()
     }
 
     /// 有批注但没打开的文件，看看磁盘上变了没有。返回画面要不要更新。
     pub(super) fn read_noted_files(&mut self) -> bool {
         let state = self.store.state();
         let followed = state.notes.followed();
-        let closed = followed.filter(|path| state.editor.find_tab(path).is_none());
+        let closed = followed.filter(|path| {
+            // 原来的窗口里改了还没保存的，等回去了再看，磁盘上的不是最新的。
+            state.editor.find_tab(path).is_none() && !self.commit.unsaved_behind.contains(*path)
+        });
         let closed = closed.map(Path::to_path_buf).collect();
         let mut changed = false;
         for path in self.noted_files.changed(closed) {
@@ -118,7 +122,7 @@ impl Workbench {
 
     /// 审阅开着时，隔一会儿看看又有哪些文件改过。
     pub(super) fn poll_review(&mut self) {
-        if !self.review.wants_refresh() {
+        if !self.review.wants_refresh() || self.review.read_commit() {
             return;
         }
         let Some(repo) = self.git.repo().cloned() else {

@@ -1,5 +1,6 @@
 //! Service ports: traits + data contracts.
 
+pub mod commit;
 pub mod config;
 pub mod dir_entry;
 pub mod file_change;
@@ -7,6 +8,7 @@ pub mod lsp;
 pub mod search;
 pub mod settings;
 
+pub use commit::Commit;
 pub use config::EditorConfig;
 pub use dir_entry::DirEntryInfo;
 pub use file_change::FileChange;
