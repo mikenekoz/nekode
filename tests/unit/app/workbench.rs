@@ -3072,6 +3072,54 @@ fn clicking_in_the_hover_popup_keeps_it_open_only_on_links() {
 }
 
 #[test]
+fn a_long_hover_popup_is_scrolled_with_the_wheel_or_its_scrollbar() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "fn main() {}\n")]);
+    let lines: Vec<String> = (0..90).map(|line| format!("line {line}\n\n")).collect();
+    workbench.dispatch_kernel(KernelAction::LspHover {
+        session: 1,
+        section: crate::kernel::state::HoverSection::Description,
+        blocks: vec![crate::kernel::services::ports::LspHoverBlock::Markdown(
+            lines.concat(),
+        )],
+    });
+    workbench.ui.hover_popup.last_anchor = Some((40, 5));
+    render_once(&mut workbench, 120, 40);
+    let (x, track, thumb) = workbench.ui.hover_popup.viewport.scrollbar().unwrap();
+    let send = |workbench: &mut Workbench, kind, x, y| {
+        workbench.handle_input(&mouse(kind, x, y));
+        render_once(workbench, 120, 40);
+        assert!(workbench.store.state().ui.hover.is_active());
+        workbench.ui.hover_popup.viewport.scrollbar().unwrap().2
+    };
+    let wheeled = send(
+        &mut workbench,
+        MouseEventKind::ScrollDown,
+        x - 2,
+        track.start,
+    );
+    assert!(wheeled.start >= thumb.start);
+    // 拖着拖着偏到了窗口外面，也接着拖；松开以后窗口还在。
+    let left = MouseButton::Left;
+    send(&mut workbench, MouseEventKind::Down(left), x, track.start);
+    let end = send(
+        &mut workbench,
+        MouseEventKind::Drag(left),
+        x + 9,
+        track.end + 3,
+    );
+    assert_eq!(end.end, track.end);
+    send(
+        &mut workbench,
+        MouseEventKind::Up(left),
+        x + 9,
+        track.end + 3,
+    );
+    let start = send(&mut workbench, MouseEventKind::Moved, x - 3, track.start);
+    assert_eq!(start, end);
+}
+
+#[test]
 fn the_mouse_can_travel_from_a_word_into_its_hover_popup() {
     let dir = tempdir().unwrap();
     let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "let entries = open();\n\n")]);
@@ -3099,8 +3147,8 @@ fn the_mouse_can_travel_from_a_word_into_its_hover_popup() {
         render_once(workbench, 120, 40);
     };
     let wait = |workbench: &mut Workbench| {
-        if let Some(leaving) = &mut workbench.ui.hover_popup.leaving {
-            leaving.until = Instant::now();
+        if let Some(approach) = &mut workbench.ui.hover_popup.approach {
+            approach.until = approach.until.map(|_| Instant::now());
         }
         workbench.tick();
         workbench.store.state().ui.hover.is_active()
@@ -3122,27 +3170,58 @@ fn the_mouse_can_travel_from_a_word_into_its_hover_popup() {
         assert!(go(&mut workbench, at), "{at:?}");
     }
     assert!(wait(&mut workbench));
-    assert!(workbench.ui.hover_popup.leaving.is_none());
+    // 进去过以后，一移出来就关，回到单词上也一样。
+    assert!(!go(&mut workbench, (left + 9, row)));
 
-    // 移出去也等一会儿，不回来就关。
-    assert!(go(&mut workbench, (left + 60, row + 1)));
-    assert!(!wait(&mut workbench));
-
-    // 离开单词往别处去：不会因为一直在动就一直等。
+    // 从单词靠左的一头斜着往窗口移，也到得了。
     show(&mut workbench);
-    assert!(go(&mut workbench, (left + 30, row)));
-    let until = workbench.ui.hover_popup.leaving.unwrap().until;
-    assert!(go(&mut workbench, (left + 40, row)));
-    assert_eq!(workbench.ui.hover_popup.leaving.unwrap().until, until);
-    // 往窗口靠近才多等。
-    assert!(go(&mut workbench, (left + 25, row)));
-    assert!(workbench.ui.hover_popup.leaving.unwrap().until > until);
-    assert!(!wait(&mut workbench));
+    assert!(go(&mut workbench, (left + 4, row)));
+    assert!(go(&mut workbench, (left + 5, row + 1)));
+    assert!(go(&mut workbench, (left + 7, row + 1)));
+    assert!(!go(&mut workbench, (left + 60, row + 1)));
+
+    // 往别处走马上关。
+    show(&mut workbench);
+    assert!(go(&mut workbench, (left + 11, row)));
+    assert!(!go(&mut workbench, (left + 40, row)));
+    show(&mut workbench);
+    assert!(!go(&mut workbench, (left + 7, row + 20)));
+
+    // 往窗口移，半路停下来，等一会儿也关；一直在旁边晃不算靠近。
+    show(&mut workbench);
+    assert!(go(&mut workbench, (left + 11, row)));
+    let until = workbench.ui.hover_popup.approach.unwrap().until;
+    assert!(go(&mut workbench, (left + 12, row)));
+    assert_eq!(workbench.ui.hover_popup.approach.unwrap().until, until);
+    assert!(until.is_some() && !wait(&mut workbench));
 
     // 滚轮、按键照样马上关。
     show(&mut workbench);
     workbench.handle_input(&mouse(MouseEventKind::ScrollDown, left + 60, row + 20));
     assert!(!workbench.store.state().ui.hover.is_active());
+}
+
+#[test]
+fn the_mouse_has_to_rest_on_a_word_before_the_hover_shows() {
+    let dir = tempdir().unwrap();
+    let (mut workbench, _rx) = with_files(dir.path(), &[("a.rs", "let entries = open();\n")]);
+    render_once(&mut workbench, 120, 40);
+    let layout = workbench.editor_pane_layout().unwrap();
+    let word = (layout.content_area.x + 7, layout.content_area.y);
+    let asks_after = |workbench: &mut Workbench, rested: Duration| {
+        workbench.handle_input(&mouse(MouseEventKind::Moved, word.0, word.1));
+        workbench.last_input_at = Instant::now() - rested;
+        workbench.tick();
+        workbench.ui.hover_popup.last_request.is_some()
+    };
+    assert!(!asks_after(&mut workbench, Duration::from_millis(900)));
+    assert!(asks_after(&mut workbench, Duration::from_millis(1000)));
+    // 可以自己调。
+    let mut config = workbench.store.state().editor.config.clone();
+    config.lsp_hover.delay_ms = 300;
+    workbench.dispatch_kernel(KernelAction::EditorConfigUpdated { config });
+    assert!(!asks_after(&mut workbench, Duration::from_millis(200)));
+    assert!(asks_after(&mut workbench, Duration::from_millis(300)));
 }
 
 #[test]

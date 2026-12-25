@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -70,6 +71,9 @@ pub struct LspHoverConfig {
     pub show_definition_source: bool,
     #[serde(alias = "definitionMaxLines")]
     pub definition_max_lines: usize,
+    /// 鼠标在一个词上停多久才显示说明。
+    #[serde(alias = "delayMs")]
+    pub delay_ms: u64,
 }
 
 impl Default for LspIdentifierDebounceMs {
@@ -108,6 +112,7 @@ impl Default for LspHoverConfig {
         Self {
             show_definition_source: true,
             definition_max_lines: 400,
+            delay_ms: 1000,
         }
     }
 }
@@ -115,6 +120,10 @@ impl Default for LspHoverConfig {
 impl LspHoverConfig {
     pub fn definition_max_lines_clamped(&self) -> usize {
         self.definition_max_lines.clamp(20, 2000)
+    }
+
+    pub fn delay(&self) -> Duration {
+        Duration::from_millis(self.delay_ms.clamp(100, 10_000))
     }
 }
 

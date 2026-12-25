@@ -29,6 +29,7 @@ fn row(place: &str, function: &str, count: usize, text: &str) -> UsageRow {
     UsageRow {
         place: place.to_string(),
         function: function.to_string(),
+        declared: Some((PathBuf::from("rank.rs"), 7)),
         count,
         code: code(text),
     }
@@ -159,7 +160,7 @@ fn a_local_variable_shows_what_the_server_says() {
         note("ValueId", "ValueId(u64)", ""),
     ];
     hover.types.insert(0, types);
-    let to = Some(HoverLink::Type {
+    let to = Some(HoverLink::Symbol {
         name: "ValueId".to_string(),
         path: PathBuf::from("digest.rs"),
         at: 100,
@@ -189,7 +190,8 @@ fn only_the_first_types_are_shown_and_long_comments_are_cut() {
     let mut hover = field();
     hover.usages = None;
     let long = "word ".repeat(60);
-    let notes = ["A", "B", "A", "C", "D"].map(|name| note(name, &format!("{name} struct"), &long));
+    let notes = ["A", "B", "A", "C", "D", "E", "F", "G"]
+        .map(|name| note(name, &format!("{name} struct"), &long));
     hover.types = notes
         .into_iter()
         .map(|note| vec![note])
@@ -200,12 +202,13 @@ fn only_the_first_types_are_shown_and_long_comments_are_cut() {
         .iter()
         .filter(|line| line.ends_with(" struct"))
         .collect();
-    assert_eq!(names, ["A struct", "B struct", "C struct"]);
+    let expected = ["A", "B", "C", "D", "E", "F"].map(|name| format!("{name} struct"));
+    assert_eq!(names, expected.iter().collect::<Vec<_>>());
     let notes: Vec<_> = lines
         .iter()
         .filter(|line| line.starts_with(INDENT))
         .collect();
-    assert_eq!(notes.len(), 6);
+    assert_eq!(notes.len(), 12);
     assert!(notes[1].ends_with('…') && !notes[0].ends_with('…'));
 }
 
@@ -254,17 +257,27 @@ fn the_members_of_a_fields_type_are_listed() {
 }
 
 #[test]
-fn types_that_do_not_fit_are_only_named() {
+fn long_types_are_cut_and_only_a_few_are_listed() {
     let mut hover = field();
     hover.usages = None;
     let long = |name: &str| TypeNote {
-        members: vec![code("a line"); 10],
+        members: [vec![code("a line"); 60], vec![code("}")]].concat(),
         ..note(name, &format!("{name} struct"), "Docs.")
     };
-    hover.types = BTreeMap::from([(0, vec![long("A"), long("B")])]);
+    hover.types = BTreeMap::from([(0, ["A", "B", "C", "D"].map(long).to_vec())]);
     let lines = shown(&hover, 80);
-    assert_eq!(lines.iter().filter(|line| *line == "a line").count(), 10);
-    assert_eq!(lines[lines.len() - 2..], ["B struct", "    Docs."]);
+    let count = |text: &str| lines.iter().filter(|line| *line == text).count();
+    assert_eq!(
+        (count("a line"), count("    … more"), count("}")),
+        (3 * 14, 3, 3)
+    );
+    assert_eq!(lines[lines.len() - 2..], ["D struct", "    Docs."]);
+    // 点 `… more` 和点类型名一样，进去看全部。
+    let row = lines.iter().position(|line| line == "    … more").unwrap();
+    let Some(HoverLink::Symbol { name, at: 100, .. }) = link(&hover, row, "… more") else {
+        panic!("expected a link");
+    };
+    assert_eq!(name, "A");
 }
 
 /// 写着 `text` 的地方，点了去哪里。
@@ -284,7 +297,7 @@ fn type_names_can_be_clicked() {
     hover.types.insert(3, vec![entry("")]);
     let to = |name: &str, path: &str, at| {
         let (name, path) = (name.to_string(), PathBuf::from(path));
-        Some(HoverLink::Type { name, path, at })
+        Some(HoverLink::Symbol { name, path, at })
     };
     assert_eq!(link(&hover, 0, "Digest"), to("Digest", "values.rs", 100));
     assert_eq!(link(&hover, 0, "ValueId"), to("ValueId", "values.rs", 101));
@@ -321,4 +334,42 @@ fn the_first_line_leads_back() {
     assert_eq!(link(&hover, 0, "ValueInfo"), None);
     let narrow = lay_out(&hover, 20, 4);
     assert_eq!(narrow.lines[0].text, "…Entry › ValueInfo");
+}
+
+#[test]
+fn long_paths_do_not_push_the_current_file_aside() {
+    let mut hover = field();
+    hover.types.clear();
+    let usages = hover.usages.as_mut().unwrap();
+    usages
+        .rows
+        .push(row("…/wayland/pointer.c:510", "constrain", 3, "x"));
+    usages.rows.push(row("a.c:7", "b", 1, "y"));
+    let expected = [
+        "   98  open    ×2  self.by_digest.get(1)",
+        "  135  remove      self.by_digest.remove(1)",
+        "  …/wayland/pointer.c:510  constrain  ×3  x",
+        "  a.c:7                    b              y",
+    ];
+    assert_eq!(shown(&hover, 80)[3..7], expected);
+}
+
+#[test]
+fn function_names_can_be_clicked() {
+    let mut hover = field();
+    let lines = shown(&hover, 80);
+    let row = lines
+        .iter()
+        .position(|line| line.contains("remove  "))
+        .unwrap();
+    let to = Some(HoverLink::Symbol {
+        name: "remove".to_string(),
+        path: PathBuf::from("rank.rs"),
+        at: 7,
+    });
+    // 只有函数名能点，后面代码里同样的词不能。
+    assert_eq!(link(&hover, row, "remove"), to);
+    assert_eq!(link(&hover, row, "by_digest"), None);
+    hover.usages.as_mut().unwrap().rows[1].declared = None;
+    assert_eq!(link(&hover, row, "remove"), None);
 }

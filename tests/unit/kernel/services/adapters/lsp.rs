@@ -9,7 +9,7 @@ use crate::kernel::services::ports::{
 };
 use crate::kernel::services::KernelServiceHost;
 use crate::kernel::state::HoverSection;
-use crate::kernel::symbol_card::{SymbolQuestions, Usages};
+use crate::kernel::symbol_card::{SymbolQuestions, UsageRow, Usages};
 use crate::test_support::{write_executable, TestEnv};
 use convert::{definition_target, hover_blocks, resolved_completion};
 use lsp_server::{ErrorCode, Message, Response};
@@ -494,6 +494,26 @@ fn an_implementation_is_placed_relative_to_the_current_file() {
 }
 
 #[test]
+fn places_are_written_as_short_as_is_clear() {
+    let origin = Project::new().origin;
+    let origin = HoverOrigin {
+        home: origin.project.join("src/core/values.rs"),
+        project: origin.project.clone(),
+        path: origin.path.clone(),
+        unsaved: UnsavedFiles::default(),
+        files: Default::default(),
+        ..*origin
+    };
+    let place = |path: &str| origin.place(&origin.project.join(path), 6);
+    assert_eq!(place("src/core/rank.rs"), "rank.rs:7");
+    assert_eq!(place("src/core/engine/a.rs"), "engine/a.rs:7");
+    assert_eq!(place("src/api/dtype.rs"), "src/api/dtype.rs:7");
+    let deep = "src/wayland/protocols/constraints/pointer.c";
+    assert_eq!(place(deep), "…/constraints/pointer.c:7");
+    assert_eq!(place("/usr/lib/hash/map.rs"), "…/hash/map.rs:7");
+}
+
+#[test]
 fn other_crates_in_the_opened_folder_are_ours_too() {
     let fixture = LaunchFixture::new();
     let (service, _host) = fixture.service(LspLaunchSettings::default());
@@ -585,6 +605,15 @@ fn a_few_usages_are_listed_one_by_one_and_many_by_function() {
     ];
     assert_eq!(rows(&few), expected);
     assert_eq!(few.rows[0].code.text, "self.by_digest.get(1);");
+    // 点函数名要去的地方。
+    let declared = |row: &UsageRow, source: &str| {
+        let (path, at) = row.declared.clone().unwrap();
+        let name: String = source.chars().skip(at).take(row.function.len()).collect();
+        assert_eq!(name, row.function);
+        path
+    };
+    assert_eq!(declared(&few.rows[1], VALUES), project.origin.home);
+    assert!(declared(&few.rows[2], DIGEST).ends_with("digest.rs"));
     // 引入和 `impl` 那两行不算用到。
     assert_eq!((few.total, few.in_tests, few.more), (8, 2, 2));
 

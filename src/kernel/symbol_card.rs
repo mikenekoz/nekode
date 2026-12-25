@@ -49,6 +49,8 @@ pub struct UsageRow {
     /// 第一次用到的地方。同一个文件里只有行号，别的文件带上文件名。
     pub place: String,
     pub function: String,
+    /// 函数的名字写在哪个文件的第几个字符处；不在函数、类型里的没有。
+    pub declared: Option<(PathBuf, usize)>,
     pub count: usize,
     pub code: CodeLine,
 }

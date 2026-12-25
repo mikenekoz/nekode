@@ -1,6 +1,6 @@
 use super::super::dnd_rules::{drop_intent, DropIntent};
-use super::super::state::{IdleHoverTarget, LeavingHover, ScrollTarget};
-use super::super::{Workbench, HOVER_LEAVE_DELAY};
+use super::super::state::{HoverApproach, IdleHoverTarget, ScrollTarget};
+use super::super::{Workbench, HOVER_TRAVEL_TIME};
 use crate::app::EventResult;
 use crate::core::event::{InputEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::core::perf;
@@ -399,32 +399,38 @@ impl Workbench {
         }
     }
 
-    /// 鼠标在悬浮窗外面动了一下，窗口先不关：还在那个单词上，或者可能正要移进去。
-    /// 离开之后每靠近一点就多等一会儿，不靠近的话由 [`Self::poll_left_hover`] 关掉。
+    /// 鼠标在悬浮窗外面动了一下，窗口要不要留着：还没进去过，而且还在那个单词上，或者正往
+    /// 窗口移。半路停下来的由 [`Self::poll_stalled_hover`] 关掉。
     pub(in super::super) fn keeps_hover_for(&mut self, event: &InputEvent) -> bool {
         let InputEvent::Mouse(event) = event else {
             return false;
         };
-        if event.kind != MouseEventKind::Moved || !self.store.state().ui.hover.is_active() {
+        let popup = &self.ui.hover_popup;
+        let is_shown = self.store.state().ui.hover.is_active();
+        if event.kind != MouseEventKind::Moved || !is_shown || popup.is_entered {
             return false;
         }
         let at = (event.column, event.row);
-        let Some(distance) = self.ui.hover_popup.viewport.distance(at) else {
+        let Some(distance) = popup.viewport.distance(at) else {
             return false;
         };
-        let now = Instant::now();
-        self.last_input_at = now;
         let is_on_word = self.is_on_hovered_word(at);
-        let popup = &mut self.ui.hover_popup;
-        popup.mouse = None;
-        popup.leaving = match popup.leaving {
-            _ if is_on_word => None,
-            Some(leaving) if distance >= leaving.distance => Some(leaving),
-            _ => Some(LeavingHover {
-                distance,
-                until: now + HOVER_LEAVE_DELAY,
-            }),
-        };
+        let before = popup.approach;
+        // 按键打开的窗口不知道鼠标原来在哪里，第一下都算靠近。
+        let nearest = before.map(|before| before.distance);
+        let nearest = nearest.or_else(|| popup.viewport.distance(popup.last_anchor?));
+        if !is_on_word && nearest.is_some_and(|nearest| distance > nearest) {
+            return false;
+        }
+        let now = Instant::now();
+        let until = before.filter(|before| before.distance == distance);
+        let until = until.and_then(|before| before.until);
+        let until = until.unwrap_or(now + HOVER_TRAVEL_TIME);
+        self.last_input_at = now;
+        self.ui.hover_popup.approach = Some(HoverApproach {
+            distance,
+            until: (!is_on_word).then_some(until),
+        });
         true
     }
 
@@ -446,13 +452,13 @@ impl Workbench {
         })
     }
 
-    /// 鼠标离开单词好一会儿了，也没移到悬浮窗里。
-    pub(in super::super) fn poll_left_hover(&mut self) -> bool {
-        let leaving = self.ui.hover_popup.leaving;
-        if leaving.is_none_or(|leaving| Instant::now() < leaving.until) {
+    /// 鼠标离开了单词，又没有移到悬浮窗里。
+    pub(in super::super) fn poll_stalled_hover(&mut self) -> bool {
+        let until = self.ui.hover_popup.approach.and_then(|at| at.until);
+        if until.is_none_or(|until| Instant::now() < until) {
             return false;
         }
-        self.ui.hover_popup.leaving = None;
+        self.ui.hover_popup.approach = None;
         self.close_hover()
     }
 

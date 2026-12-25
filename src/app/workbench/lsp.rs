@@ -270,7 +270,7 @@ impl Workbench {
             HoverLink::Back(depth) => {
                 self.dispatch_kernel(KernelAction::LspHoverBack { depth });
             }
-            HoverLink::Type { name, path, at } => {
+            HoverLink::Symbol { name, path, at } => {
                 let state = self.store.state();
                 let Some(home) = state.active_tab().and_then(|tab| tab.path.clone()) else {
                     return false;
@@ -285,13 +285,14 @@ impl Workbench {
 
     /// 鼠标在代码上停住时显示说明。光标处的说明由 `LspHover` 命令负责。
     pub(super) fn poll_idle_hover(&mut self) -> bool {
-        let ui = &self.store.state().ui;
+        let state = self.store.state();
+        let (ui, delay) = (&state.ui, state.editor.config.lsp_hover.delay());
         let occupied =
             ui.completion.is_active() || ui.signature_help.text.is_some() || ui.hover.is_active();
         if occupied
             || ui.focus != FocusTarget::Editor
             || !self.shows_cursor_popups()
-            || self.last_input_at.elapsed() < super::HOVER_IDLE_DELAY
+            || self.last_input_at.elapsed() < delay
         {
             return false;
         }

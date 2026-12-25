@@ -21,8 +21,8 @@ const MAX_COMPLETION_ROWS: usize = 8;
 /// 补全列表最宽多少列，再长的附加信息截掉，好在旁边留出放说明的地方。
 const MAX_COMPLETION_WIDTH: usize = 64;
 const MAX_DOC_ROWS: u16 = 15;
-/// “用在哪里”最多占的行数，连同分隔线。
-const USAGES_ROWS: u16 = 8;
+/// 给还没查到的“用在哪里”留这么多行，好决定窗口放在哪边。
+const USAGES_ROWS: u16 = 20;
 /// 补全列表右边至少剩这么宽，说明才放在右边。
 const MIN_SIDE_DOC_WIDTH: u16 = 30;
 
@@ -46,8 +46,10 @@ impl Workbench {
         let mut size = (text.width + 2, height);
         let level = (hover.session, hover.trail.len());
         let before = popup.shown.filter(|shown| shown.root == hover.root);
-        if before.is_none_or(|shown| shown.level != level) {
-            popup.viewport.scroll_to_top();
+        match before {
+            Some(shown) if shown.level == level => {}
+            Some(shown) => popup.change_level(shown.level.1, level.1),
+            None => popup.change_level(0, 0),
         }
         let settled = before.filter(|shown| shown.is_settled);
         let is_below = match settled {
@@ -79,6 +81,12 @@ impl Workbench {
         paint_popup(painter, theme, area);
         let first = popup.viewport.show(area, inner.h, text.lines.len());
         paint_doc_lines(painter, inner, &text.lines[first..], tab_size, theme, base);
+
+        if let Some((x, _, thumb)) = popup.viewport.scrollbar() {
+            let style = base.fg(theme.palette_muted_fg);
+            let height = thumb.end - thumb.start;
+            painter.vline(Pos::new(x, thumb.start), height, '▐', style);
+        }
 
         let pointed = popup.mouse.and_then(|(x, y)| popup.viewport.text_at(x, y));
         let link = pointed.and_then(|(row, column)| Some((row, text.link_at(row, column)?.1)));

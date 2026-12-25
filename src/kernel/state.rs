@@ -326,13 +326,13 @@ pub struct HoverPopupState {
     pub usages: Option<Usages>,
     /// 用在哪里还没查到，窗口可能还会变长。
     pub awaits_usages: bool,
-    /// 是点了哪个类型名来的；鼠标直接停上去的没有。
+    /// 是点了哪个名字来的；鼠标直接停上去的没有。
     pub name: Option<String>,
     /// 一路点过来的各层，由外到内。
     pub trail: Vec<HoverPopupState>,
     /// 最外面那层是哪一次悬停。
     pub root: i32,
-    /// 刚点了这个类型名，说明到了才换过去。
+    /// 刚点了这个名字，说明到了才换过去。
     pub following: Option<String>,
     /// 是退回来的：里面几层晚到的答复不是给它的。
     pub is_restored: bool,

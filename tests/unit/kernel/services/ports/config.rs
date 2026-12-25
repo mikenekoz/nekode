@@ -77,4 +77,8 @@ fn unmentioned_lsp_hover_options_keep_their_defaults() {
     let hover = parse(r#"{ "lspHover": { "showDefinitionSource": false } }"#);
     assert!(!hover.show_definition_source);
     assert_eq!(hover.definition_max_lines, 400);
+    assert_eq!(hover.delay().as_millis(), 1000);
+
+    let hover = parse(r#"{ "lspHover": { "delayMs": 0 } }"#);
+    assert_eq!(hover.delay().as_millis(), 100);
 }

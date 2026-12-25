@@ -5,6 +5,7 @@ use crate::ui::core::geom::{Pos, Rect};
 use crate::ui::core::layout::Insets;
 use crate::views::hover::HoverTextCache;
 use crate::views::markdown::MarkdownTextCache;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -25,18 +26,29 @@ pub(in crate::app::workbench) struct HoverPopupRenderState {
     pub(in crate::app::workbench) shown: Option<ShownHover>,
     /// 鼠标在窗口里的哪里，停在能点的字上时加下划线。
     pub(in crate::app::workbench) mouse: Option<(u16, u16)>,
-    /// 鼠标是在窗口里按下的，松开也归窗口管。
-    pub(in crate::app::workbench) is_pressed: bool,
-    /// 鼠标离开了单词，还没到窗口里。
-    pub(in crate::app::workbench) leaving: Option<LeavingHover>,
+    pub(in crate::app::workbench) pressed: PressedInHover,
+    /// 外面各层滚到了哪里，退回去时接着看。
+    pub(in crate::app::workbench) offsets: Vec<usize>,
+    /// 鼠标还没进过窗口时，离它有多远。
+    pub(in crate::app::workbench) approach: Option<HoverApproach>,
+    /// 鼠标进过窗口了，再移出来就关。
+    pub(in crate::app::workbench) is_entered: bool,
+}
+
+/// 鼠标是在悬浮窗里的什么地方按下的；拖动、松开也归窗口管。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::app::workbench) enum PressedInHover {
+    #[default]
+    No,
+    Text,
+    Scrollbar,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::app::workbench) struct LeavingHover {
-    /// 离窗口最近的时候有多远。
+pub(in crate::app::workbench) struct HoverApproach {
     pub(in crate::app::workbench) distance: u16,
-    /// 到这时还没进去就关掉。
-    pub(in crate::app::workbench) until: Instant,
+    /// 已经离开了单词，到这时还没有更近就关掉。
+    pub(in crate::app::workbench) until: Option<Instant>,
 }
 
 impl HoverPopupRenderState {
@@ -44,10 +56,23 @@ impl HoverPopupRenderState {
     pub(in crate::app::workbench) fn hide(&mut self) {
         self.viewport.hide();
         self.viewport.scroll_to_top();
+        self.offsets.clear();
         self.shown = None;
         self.mouse = None;
-        self.is_pressed = false;
-        self.leaving = None;
+        self.pressed = PressedInHover::No;
+        self.approach = None;
+        self.is_entered = false;
+    }
+
+    /// 从 `before` 层换到 `depth` 层：往里走从头看起，退回去接着原来的地方看。
+    pub(in crate::app::workbench) fn change_level(&mut self, before: usize, depth: usize) {
+        let left_at = self.viewport.offset;
+        let offset = self.offsets.get(depth).copied().unwrap_or(0);
+        self.offsets.resize(depth, 0);
+        if before < depth {
+            self.offsets[before] = left_at;
+        }
+        self.viewport.offset = if before > depth { offset } else { 0 };
     }
 }
 
@@ -116,6 +141,34 @@ impl PopupViewport {
                 .offset
                 .saturating_add_signed(lines)
                 .min(self.max_offset());
+        }
+    }
+
+    /// 内容放不下时，右边框上的滚动条：在第几列，整条和滑块各占哪几行。
+    pub(in crate::app::workbench) fn scrollbar(&self) -> Option<(u16, Range<u16>, Range<u16>)> {
+        let area = self.area.filter(|_| self.total > self.height)?;
+        let inner = area.inset(Insets::all(1));
+        let (track, height) = (usize::from(inner.h), self.height);
+        let thumb = (track * height / self.total).clamp(1, track.max(1));
+        let start = (track - thumb) * self.offset / self.max_offset().max(1);
+        let row = |offset: usize| inner.y + offset as u16;
+        let x = area.right() - 1;
+        Some((x, inner.y..inner.bottom(), row(start)..row(start + thumb)))
+    }
+
+    pub(in crate::app::workbench) fn is_on_scrollbar(&self, (x, y): (u16, u16)) -> bool {
+        self.scrollbar()
+            .is_some_and(|(column, track, _)| column == x && track.contains(&y))
+    }
+
+    /// 把滑块拖到第 `y` 行。
+    pub(in crate::app::workbench) fn drag_scrollbar(&mut self, y: u16) {
+        if let Some((_, track, _)) = self.scrollbar() {
+            let last = usize::from(track.end - track.start)
+                .saturating_sub(1)
+                .max(1);
+            let at = usize::from(y.clamp(track.start, track.end - 1) - track.start);
+            self.offset = (self.max_offset() * at + last / 2) / last;
         }
     }
 

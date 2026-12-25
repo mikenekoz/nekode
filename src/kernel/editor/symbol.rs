@@ -11,8 +11,8 @@ use tree_sitter::Node;
 
 /// 再大的文件多半是生成的，解析它不值得让人等。
 const MAX_BYTES: usize = 2 << 20;
-/// 声明最多显示这么多行，长的结构体只看开头。
-const MAX_SIGNATURE_LINES: usize = 14;
+/// 声明最多取这么多行。悬浮窗里能滚动，一般的结构体都能看全。
+const MAX_SIGNATURE_LINES: usize = 100;
 /// 一个声明里最多看这么多种类型。
 const MAX_TYPE_NAMES: usize = 6;
 const MAX_SUMMARY_CHARS: usize = 80;
@@ -110,6 +110,28 @@ impl SourceFile {
         let line = self.code_lines(row..row + 1, &[]).pop().unwrap_or_default();
         let indent = line.text.len() - line.text.trim_start().len();
         line.slice(indent..line.text.len())
+    }
+
+    /// 大纲里这一项的名字写在第几个字符处；只起分组作用的没有。
+    pub fn name_of(&self, item: &OutlineItem) -> Option<usize> {
+        let mut waiting = vec![self.trees.main.root_node()];
+        while let Some(node) = waiting.pop() {
+            let (first, last) = (node.start_position().row, node.end_position().row);
+            if first > item.line || last < item.line {
+                continue;
+            }
+            let name = name_of(node).filter(|_| (first, last) == (item.line, item.end_line));
+            if let Some(name) = name.filter(|name| self.text_of(*name) == item.name) {
+                // C++ 的 `Foo::bar` 要的是最后那个词。
+                let text = self.text(name.byte_range());
+                let is_part = |ch: char| ch.is_alphanumeric() || ch == '_';
+                let word = text.len() - text.trim_end_matches(is_part).len();
+                return Some(self.rope.byte_to_char(name.end_byte() - word));
+            }
+            let mut cursor = node.walk();
+            waiting.extend(node.named_children(&mut cursor));
+        }
+        None
     }
 
     /// 名字写在第 `char_offset` 个字符处的那个符号。
@@ -541,6 +563,16 @@ fn kind_of(language: LanguageId, node: Node<'_>, ancestors: &[Node<'_>]) -> Opti
             _ => return None,
         },
     })
+}
+
+/// 函数、类型的名字。
+fn name_of(node: Node<'_>) -> Option<Node<'_>> {
+    let name = node.child_by_field_name("name");
+    name.or_else(|| function_declarator(node)?.child_by_field_name("declarator"))
+        .or_else(|| {
+            let is_typedef = node.kind() == "type_definition";
+            is_typedef.then(|| node.child_by_field_name("declarator"))?
+        })
 }
 
 /// 不属于写法的那一段：函数体，宏的各条规则。

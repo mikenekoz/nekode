@@ -328,7 +328,7 @@ To copy without opening the list, press `F1` and choose `Notes: Copy All`. Notes
   * Scroll with the wheel, or sideways with a side wheel or `Shift + wheel`; steps of several lines move line by line at an even pace. Or drag the scrollbar.
   * Click the minimap to jump there, or drag its viewport box to scroll quickly.
   * Click a change mark next to the line numbers to show the old code in place, where you can also revert that change.
-  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second. Hovering a field or a variable also lists what is in its type. Click a type name in the popup to see that type in place, and a name in the first line to go back.
+  * Resting the mouse on a symbol shows the LSP hover. For Rust, Go, C, and C++ it explains the symbol: how it is declared, its comment, what the project's own types in the declaration mean, and where it is used (test uses are only counted). Looking up uses is given up after a second. Hovering a field or a variable also lists what is in its type. Long popups scroll with the wheel or their scrollbar. Click a type in the popup, or a function under “Used in”, to see it explained in place, and a name in the first line to go back.
   * Right-click menu: Cut, Copy, Copy with Location, Paste, Select All, Go to Definition, Find References, Rename Symbol, Format Document, Code Action.
   * In Markdown files, clicking a task-list checkbox (`- [ ]`) toggles it.
 
@@ -411,6 +411,7 @@ When you upgrade from `zcode`, the first start copies your settings, completion 
 | `relative_line_numbers` | `false` | Count line numbers outwards from the caret; `:set rnu` toggles it for the session |
 | `show_indent_guides` | `true` | Show indent guides (`showIndentGuides` is also accepted) |
 | `scroll_lines` | `1` | Lines scrolled per wheel event. Trackpads usually send one event per line of finger travel: `1` follows the finger, larger values scroll faster |
+| `lsp_hover.delay_ms` | `1000` | How many milliseconds the mouse has to rest on a word before its hover shows; `F2` always shows it at once |
 
 ### UI configuration
 

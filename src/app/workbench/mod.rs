@@ -60,9 +60,8 @@ const SIDEBAR_WIDTH_PERCENT: u16 = 20;
 const SIDEBAR_MIN_WIDTH: u16 = 20;
 const MAX_KERNEL_BUS_DRAIN_PER_TICK: usize = 256;
 const OUTLINE_IDLE_DELAY: Duration = Duration::from_millis(200);
-const HOVER_IDLE_DELAY: Duration = Duration::from_millis(500);
-/// 鼠标离开单词之后，悬浮窗还等它这么久，好让人移进去点。
-const HOVER_LEAVE_DELAY: Duration = Duration::from_millis(400);
+/// 鼠标离开单词往悬浮窗移，半路停下来最多等这么久。
+const HOVER_TRAVEL_TIME: Duration = Duration::from_millis(400);
 const DEFINITION_JUMP_HIGHLIGHT_DURATION: Duration = Duration::from_millis(1100);
 const DEFINITION_JUMP_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 

@@ -17,8 +17,14 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-const MAX_USAGE_ROWS: usize = 5;
+/// 用到的地方不超过这么多时，一处一行。
+const FEW_USAGES: usize = 5;
+const MAX_USAGE_ROWS: usize = 50;
+const MAX_PATH_CHARS: usize = 36;
+/// 读用到的那些文件最多花这么久，读不完的只报个数：读的时候别的答复都在等。
+const MAX_READING: Duration = Duration::from_millis(150);
 
 /// 打开着、改过还没保存的文件：服务器说的行号照着它们算，不是磁盘上的。
 #[derive(Clone, Default)]
@@ -132,13 +138,14 @@ impl HoverOrigin {
             let lines = files.entry((is_elsewhere, item.path)).or_default();
             lines.push(item.line);
         }
+        let started = Instant::now();
         let mut functions: Vec<Vec<UsageRow>> = Vec::new();
         for ((is_elsewhere, path), mut lines) in files {
             if is_elsewhere && self.is_test_file(&path) {
                 usages.in_tests += lines.len();
                 continue;
             }
-            let is_full = functions.len() == MAX_USAGE_ROWS;
+            let is_full = functions.len() == MAX_USAGE_ROWS || started.elapsed() > MAX_READING;
             let Some(file) = (!is_full).then(|| self.source(&path)).flatten() else {
                 usages.more += lines.len();
                 continue;
@@ -147,7 +154,7 @@ impl HoverOrigin {
             self.add_usages(&mut usages, &mut functions, &path, &file, &lines);
         }
         let listed: usize = functions.iter().map(Vec::len).sum();
-        usages.rows = match listed <= MAX_USAGE_ROWS {
+        usages.rows = match listed <= FEW_USAGES {
             true => functions.into_iter().flatten().collect(),
             false => {
                 let rows = functions.into_iter().filter_map(|rows| {
@@ -193,6 +200,13 @@ impl HoverOrigin {
                     false => self.place(path, line),
                 },
                 function: owner.map_or(String::new(), |index| outline[index].name.clone()),
+                // 同一个函数里的后几处和第一处一样。
+                declared: match known {
+                    Some(function) => functions[function][0].declared.clone(),
+                    None => owner
+                        .and_then(|index| file.name_of(&outline[index]))
+                        .map(|at| (path.to_path_buf(), at)),
+                },
                 count: 1,
                 code,
             };
@@ -236,18 +250,18 @@ impl HoverOrigin {
         inside.is_ok_and(|inside| !inside.iter().any(is_hidden))
     }
 
-    /// 从当前文件夹写起；不在里面的从打开的文件夹写起，外面的只写最后两层。
+    /// 从当前文件夹写起；不在里面的从打开的文件夹写起。外面的、太长的只写最后两层。
     pub(super) fn place(&self, path: &Path, line: u32) -> String {
         let here = self.home.parent().unwrap_or(&self.project);
         let inside = path.strip_prefix(here);
-        let shown = match inside.or_else(|_| path.strip_prefix(&self.project)) {
-            Ok(inside) => inside.display().to_string(),
-            Err(_) => {
-                let name = path.file_name().unwrap_or_default();
-                let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
-                format!("…/{}/{}", folder.display(), name.display())
-            }
-        };
+        let inside = inside.or_else(|_| path.strip_prefix(&self.project));
+        let inside = inside.map(|inside| inside.display().to_string()).ok();
+        let shown = inside.filter(|inside| inside.chars().count() <= MAX_PATH_CHARS);
+        let shown = shown.unwrap_or_else(|| {
+            let name = path.file_name().unwrap_or_default();
+            let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+            format!("…/{}/{}", folder.display(), name.display())
+        });
         format!("{shown}:{}", line + 1)
     }
 

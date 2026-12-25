@@ -1,4 +1,5 @@
 use super::dnd_rules::WorkbenchDragDropRules;
+use super::state::PressedInHover;
 use super::Workbench;
 use crate::app::EventResult;
 use crate::core::event::{InputEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
@@ -26,23 +27,38 @@ fn handle_in_hover(workbench: &mut Workbench, mouse: &MouseEvent) -> bool {
     let step = state.editor.config.scroll_step().max(1) as isize;
     let is_deeper = !state.ui.hover.trail.is_empty();
     let popup = &mut workbench.ui.hover_popup;
+    if popup.pressed == PressedInHover::Scrollbar {
+        // 拖滚动条时鼠标常会偏到外面去。
+        match mouse.kind {
+            MouseEventKind::Drag(_) => popup.viewport.drag_scrollbar(at.1),
+            _ => popup.pressed = PressedInHover::No,
+        }
+        return true;
+    }
     if !popup.viewport.contains(at.0, at.1) {
         return false;
     }
-    popup.leaving = None;
+    popup.is_entered = true;
+    popup.approach = None;
     match mouse.kind {
         MouseEventKind::ScrollUp => popup.viewport.scroll_by(-step),
         MouseEventKind::ScrollDown => popup.viewport.scroll_by(step),
         MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {}
         MouseEventKind::Moved => popup.mouse = Some(at),
+        MouseEventKind::Down(MouseButton::Left) if popup.viewport.is_on_scrollbar(at) => {
+            popup.pressed = PressedInHover::Scrollbar;
+            popup.viewport.drag_scrollbar(at.1);
+        }
         MouseEventKind::Down(button) => {
             // 已经点进去看了，点偏了也不关。
             let is_link = button == MouseButton::Left && workbench.click_hover_link(at);
-            workbench.ui.hover_popup.is_pressed = is_link || is_deeper;
-            return is_link || is_deeper;
+            if !is_link && !is_deeper {
+                return false;
+            }
+            workbench.ui.hover_popup.pressed = PressedInHover::Text;
         }
-        MouseEventKind::Drag(_) => return popup.is_pressed,
-        MouseEventKind::Up(_) => return std::mem::take(&mut popup.is_pressed),
+        MouseEventKind::Drag(_) => return popup.pressed != PressedInHover::No,
+        MouseEventKind::Up(_) => return std::mem::take(&mut popup.pressed) != PressedInHover::No,
     }
     true
 }

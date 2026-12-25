@@ -11,19 +11,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
-const MAX_TYPES: usize = 3;
-/// 一种类型的注释最多占几行，想细看可以点进去。
+const MAX_TYPES: usize = 6;
+/// 只写一句话的类型，注释最多占几行，想细看可以点进去。
 const MAX_NOTE_LINES: usize = 2;
-/// 列出类型里有什么，几种加起来最多这么多行。
+/// 列出一种类型里有什么，最多这么多行，点进去才是全部；不然“用在哪里”要滚很久才看得到。
 const MAX_MEMBER_LINES: usize = 16;
+/// 最多列出几种，再多的只写一句话。
+const MAX_LISTED_TYPES: usize = 3;
 const INDENT: &str = "    ";
 const CRUMB: &str = " › ";
 
 /// 点一下悬浮窗里的字，去哪里。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverLink {
-    /// 看另一种类型：名字写在 `path` 里的第 `at` 个字符处。
-    Type {
+    /// 看另一个类型、另一个函数：名字写在 `path` 里的第 `at` 个字符处。
+    Symbol {
         name: String,
         path: PathBuf,
         at: usize,
@@ -149,21 +151,23 @@ fn lay_out(hover: &HoverPopupState, max_width: u16, tab_size: u8) -> HoverText {
 impl HoverLine {
     /// 写着这个类型名的地方也能点。
     fn link_word(&mut self, note: &TypeNote) {
-        let own = note.summary.type_names.iter();
-        let own = own.filter(|name| note.summary.text[name.range.clone()] == note.name);
-        let Some(own) = own.min_by_key(|name| name.range.start) else {
-            return;
-        };
-        let Some(start) = find_word(&self.doc.text, &note.name) else {
-            return;
-        };
-        let link = HoverLink::Type {
-            name: note.name.clone(),
-            path: note.path.clone(),
-            at: own.at,
-        };
-        self.links.push((start..start + note.name.len(), link));
+        let start = find_word(&self.doc.text, &note.name);
+        if let Some((start, link)) = start.zip(link_to(note)) {
+            self.links.push((start..start + note.name.len(), link));
+        }
     }
+}
+
+/// 这种类型自己的说明。
+fn link_to(note: &TypeNote) -> Option<HoverLink> {
+    let names = note.summary.type_names.iter();
+    let own = names.filter(|name| note.summary.text[name.range.clone()] == note.name);
+    let own = own.min_by_key(|name| name.range.start)?;
+    Some(HoverLink::Symbol {
+        name: note.name.clone(),
+        path: note.path.clone(),
+        at: own.at,
+    })
 }
 
 impl From<DocLine> for HoverLine {
@@ -243,11 +247,11 @@ impl Layout {
     ) -> Vec<HoverLine> {
         let mut seen: Vec<&str> = Vec::new();
         let mut lines: Vec<HoverLine> = Vec::new();
-        let mut room = MAX_MEMBER_LINES;
+        let mut listed = 0;
         let mut was_long = false;
         for note in notes {
             let shows_members =
-                !card.is_function && !note.members.is_empty() && note.members.len() <= room;
+                !card.is_function && !note.members.is_empty() && listed < MAX_LISTED_TYPES;
             // 函数只写一句话，光有名字的就不写了。
             let says_nothing = !note.members.is_empty() && note.comment.is_empty();
             if seen.len() == MAX_TYPES
@@ -262,10 +266,9 @@ impl Layout {
             }
             was_long = shows_members;
             if shows_members {
-                room -= note.members.len();
-                lines.extend(self.note(&note.comment, ""));
-                let members = note.members.iter();
-                lines.extend(members.map(|line| self.code(line, &note.path, None)));
+                listed += 1;
+                lines.extend(self.note(&note.comment, "", usize::MAX));
+                lines.extend(self.members(note));
                 continue;
             }
             let mut summary = self.code(&note.summary, &note.path, None);
@@ -276,13 +279,31 @@ impl Layout {
                 kind: DocSpanKind::Syntax(HighlightKind::Type),
             }));
             lines.push(summary);
-            lines.extend(self.note(&note.comment, INDENT));
+            lines.extend(self.note(&note.comment, INDENT, MAX_NOTE_LINES));
         }
         lines
     }
 
-    /// 注释的第一段，太长就截断。
-    fn note(&self, comment: &str, indent: &str) -> Vec<HoverLine> {
+    /// 类型里有什么。太长的只列开头，点 `… more` 看全部。
+    fn members(&self, note: &TypeNote) -> Vec<HoverLine> {
+        let code = |line: &CodeLine| self.code(line, &note.path, None);
+        if note.members.len() <= MAX_MEMBER_LINES {
+            return note.members.iter().map(code).collect();
+        }
+        let shown = &note.members[..MAX_MEMBER_LINES - 2];
+        let mut lines: Vec<_> = shown.iter().map(code).collect();
+        let mut more = HoverLine::default();
+        more.doc.decorate(INDENT, 0);
+        decorate(&mut more.doc, "… more", DocSpanKind::Link);
+        let link = link_to(note).map(|link| (INDENT.len()..more.doc.text.len(), link));
+        more.links.extend(link);
+        lines.push(more);
+        lines.extend(note.members.last().map(code));
+        lines
+    }
+
+    /// 注释的第一段，超过 `max_lines` 行就截断。
+    fn note(&self, comment: &str, indent: &str, max_lines: usize) -> Vec<HoverLine> {
         let paragraph = comment.lines().take_while(|line| !line.trim().is_empty());
         let paragraph = paragraph.collect::<Vec<_>>().join(" ");
         if paragraph.is_empty() {
@@ -290,8 +311,8 @@ impl Layout {
         }
         let width = self.max_width.saturating_sub(INDENT.len()).clamp(1, 76);
         let mut parts = wrap_ranges(&paragraph, width);
-        let is_cut = parts.len() > MAX_NOTE_LINES;
-        parts.truncate(MAX_NOTE_LINES);
+        let is_cut = parts.len() > max_lines;
+        parts.truncate(max_lines);
         let count = parts.len();
         let lines = parts.into_iter().enumerate().map(|(index, part)| {
             let mut text = paragraph[part].trim_end().to_string();
@@ -317,41 +338,14 @@ impl Layout {
         if usages.is_partial {
             decorate(&mut title, " so far, still indexing", DocSpanKind::Marker);
         }
-        let rows = &usages.rows;
-        let widest = |text: fn(&UsageRow) -> usize| rows.iter().map(text).max().unwrap_or(0);
-        let place_width = widest(|row| row.place.width());
-        let function_width = widest(|row| row.function.width());
-        let count_width = widest(|row| times(row.count).width());
-
         let mut lines = vec![title.into()];
-        for row in rows {
-            let mut line = DocLine::default();
-            let pad = |text: &str, width: usize| " ".repeat(width - text.width());
-            let count = times(row.count);
-            line.decorate("  ", 0);
-            // 行号靠右对齐，文件名靠左。
-            if row.place.contains(':') {
-                decorate(&mut line, &row.place, DocSpanKind::Marker);
-                line.decorate(&pad(&row.place, place_width), 0);
-            } else {
-                line.decorate(&pad(&row.place, place_width), 0);
-                decorate(&mut line, &row.place, DocSpanKind::Marker);
-            }
-            line.decorate("  ", 0);
-            decorate(
-                &mut line,
-                &row.function,
-                DocSpanKind::Syntax(HighlightKind::Function),
-            );
-            line.decorate(&pad(&row.function, function_width), 0);
-            if count_width > 0 {
-                line.decorate("  ", 0);
-                decorate(&mut line, &count, DocSpanKind::Marker);
-                line.decorate(&pad(&count, count_width), 0);
-            }
-            line.decorate("  ", 0);
-            append_code(&mut line, &row.code);
-            lines.push(self.clipped(line.into()));
+        // 别的文件的路径可能很长，和当前文件的各自对齐，不挤占这边的地方。
+        let is_here = |row: &UsageRow| !row.place.contains(':');
+        for rows in usages
+            .rows
+            .chunk_by(|row, next| is_here(row) == is_here(next))
+        {
+            lines.extend(self.usage_rows(rows));
         }
         let mut rest = Vec::new();
         if usages.more > 0 {
@@ -369,6 +363,51 @@ impl Layout {
         lines
     }
 
+    fn usage_rows(&self, rows: &[UsageRow]) -> Vec<HoverLine> {
+        let widest = |text: fn(&UsageRow) -> usize| rows.iter().map(text).max().unwrap_or(0);
+        let place_width = widest(|row| row.place.width());
+        let function_width = widest(|row| row.function.width());
+        let count_width = widest(|row| times(row.count).width());
+        let lines = rows.iter().map(|row| {
+            let mut line = DocLine::default();
+            let mut links = Vec::new();
+            let pad = |text: &str, width: usize| " ".repeat(width - text.width());
+            let count = times(row.count);
+            line.decorate("  ", 0);
+            // 行号靠右对齐，文件名靠左。
+            let place_pad = pad(&row.place, place_width);
+            if row.place.contains(':') {
+                decorate(&mut line, &row.place, DocSpanKind::Marker);
+                line.decorate(&place_pad, 0);
+            } else {
+                line.decorate(&place_pad, 0);
+                decorate(&mut line, &row.place, DocSpanKind::Marker);
+            }
+            line.decorate("  ", 0);
+            if let Some((path, at)) = row.declared.clone() {
+                let start = line.text.len();
+                let link = HoverLink::Symbol {
+                    name: row.function.clone(),
+                    path,
+                    at,
+                };
+                links.push((start..start + row.function.len(), link));
+            }
+            let function = DocSpanKind::Syntax(HighlightKind::Function);
+            decorate(&mut line, &row.function, function);
+            line.decorate(&pad(&row.function, function_width), 0);
+            if count_width > 0 {
+                line.decorate("  ", 0);
+                decorate(&mut line, &count, DocSpanKind::Marker);
+                line.decorate(&pad(&count, count_width), 0);
+            }
+            line.decorate("  ", 0);
+            append_code(&mut line, &row.code);
+            self.clipped(HoverLine { doc: line, links })
+        });
+        lines.collect()
+    }
+
     fn markdown(&self, text: &str) -> Vec<HoverLine> {
         if text.trim().is_empty() {
             return Vec::new();
@@ -381,7 +420,7 @@ impl Layout {
     fn code(&self, code: &CodeLine, path: &Path, own: Option<&str>) -> HoverLine {
         let links = code.type_names.iter().filter_map(|name| {
             let text = &code.text[name.range.clone()];
-            let link = HoverLink::Type {
+            let link = HoverLink::Symbol {
                 name: text.to_string(),
                 path: path.to_path_buf(),
                 at: name.at,

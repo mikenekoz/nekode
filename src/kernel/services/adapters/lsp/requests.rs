@@ -253,7 +253,7 @@ impl LspClient {
         }
     }
 
-    /// 在说明里点了一个类型名：`path` 里第 `at` 个字符处。
+    /// 在说明里点了一个类型或函数的名字：`path` 里第 `at` 个字符处。
     pub fn follow_hover(&mut self, path: &Path, at: usize, encoding: LspPositionEncoding) {
         let from = self.hover.clone();
         let Some((from, url)) = from.zip(path_to_url(path)) else {

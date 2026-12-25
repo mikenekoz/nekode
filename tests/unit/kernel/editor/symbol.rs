@@ -265,13 +265,13 @@ fn c_declarations_are_read_the_same_way() {
 
 #[test]
 fn a_long_struct_only_shows_its_beginning() {
-    let fields: String = (0..50).map(|n| format!("    field{n}: u8,\n")).collect();
+    let fields: String = (0..500).map(|n| format!("    field{n}: u8,\n")).collect();
     let source = format!("struct Long {{\n{fields}}}\n");
     let shown = signature(&symbol("a.rs", &source, "Long"));
     let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), 14);
-    assert_eq!((lines[0], lines[11]), ("struct Long {", "    field10: u8,"));
-    assert_eq!(lines[12..], ["    …", "}"]);
+    assert_eq!(lines.len(), 100);
+    assert_eq!((lines[0], lines[97]), ("struct Long {", "    field96: u8,"));
+    assert_eq!(lines[98..], ["    …", "}"]);
 }
 
 #[test]
@@ -342,4 +342,35 @@ fn functions_are_told_apart_from_fields() {
     ] {
         assert_eq!(symbol("a.h", source, name).kind, kind, "{name}");
     }
+}
+
+#[test]
+fn outline_items_know_where_their_names_are() {
+    let names = |file: &str, source: &str| {
+        let file = SourceFile::parse(Path::new(file), Rope::from_str(source)).unwrap();
+        let items = file.outline().into_iter().map(|item| {
+            let place = file.name_of(&item).map(|at| {
+                let (line, start) = (file.rope().char_to_line(at), file.rope().char_to_line(at));
+                (line, at - file.rope().line_to_char(start))
+            });
+            (item.name, place)
+        });
+        items.collect::<Vec<_>>()
+    };
+    let item = |name: &str, line, column| (name.to_string(), Some((line, column)));
+    let rust = "// 注释\nimpl Values {\n    pub fn open(open: u8) {}\n}\nstruct Entry;\n";
+    let expected = [
+        ("Values".to_string(), None),
+        item("open", 2, 11),
+        item("Entry", 4, 7),
+    ];
+    assert_eq!(names("a.rs", rust), expected);
+    // 接收者和方法同名，要的是方法。
+    let go = "package a\n\nfunc (take *T) take() {}\n\ntype Key struct{}\n";
+    assert_eq!(names("a.go", go), [item("take", 2, 15), item("Key", 4, 5)]);
+    let c = "static Window *\ndisplay_get (Display *d)\n{\n}\n\nvoid Foo::bar() {}\n";
+    assert_eq!(
+        names("a.cpp", c),
+        [item("display_get", 1, 0), item("Foo::bar", 5, 10)]
+    );
 }

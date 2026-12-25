@@ -133,7 +133,7 @@ pub enum Action {
         session: i32,
         usages: Usages,
     },
-    /// 在悬浮窗里点了一个类型名，已经去问了。
+    /// 在悬浮窗里点了一个类型或函数的名字，已经去问了。
     LspHoverFollow {
         name: String,
     },

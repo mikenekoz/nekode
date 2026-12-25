@@ -40,6 +40,6 @@ pub(in crate::app::workbench) use review::{OpenText, Revert, ReviewState, MAX_RE
 pub(in crate::app::workbench) use smooth_scroll::{ScrollAxis, ScrollTarget, SmoothScroll};
 pub(in crate::app::workbench) use theme::ThemeState;
 pub(in crate::app::workbench) use ui_display::{
-    IdleHoverTarget, LeavingHover, ShownHover, UiDisplayState,
+    HoverApproach, IdleHoverTarget, PressedInHover, ShownHover, UiDisplayState,
 };
 pub(in crate::app::workbench) use vim::{Step, VimInput};
