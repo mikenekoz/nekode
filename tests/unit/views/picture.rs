@@ -79,3 +79,22 @@ fn pixel_art_is_enlarged_into_squares_in_the_bottom_right_corner() {
     });
     assert!(pixels == expected);
 }
+
+#[test]
+fn narrow_windows_do_not_make_pixel_art_coarser() {
+    let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(400, 300, |x, y| {
+        Rgba([(x / 2) as u8, (y / 2) as u8, 90, 255])
+    }));
+    let cell = Some((10, 24));
+    for space in [(170, 53), (78, 53), (78, 90)] {
+        let art = pixel_art(source.clone(), space, cell);
+        assert!(
+            (140..=210).contains(&art.height()),
+            "{space:?}: {}",
+            art.height()
+        );
+        // 放大后仍然占满能用的宽或高。
+        let picture = Picture::from_pixel_art(&art, space, cell);
+        assert!(picture.cols + 1 >= space.0 || picture.rows + 1 >= space.1);
+    }
+}

@@ -16,7 +16,7 @@ const ART_HEIGHT: f64 = 170.0;
 /// 像素画最多用几种颜色。
 const ART_COLORS: usize = 48;
 /// 像素画的画法改了就加一，存下来的旧图才会作废。
-pub const ART_VERSION: u32 = 4;
+pub const ART_VERSION: u32 = 5;
 /// 不知道格子的像素大小时，按这个比例算图片该占几行几列。
 const TYPICAL_CELL: (u16, u16) = (10, 20);
 
@@ -116,7 +116,13 @@ impl Picture {
         cell_pixels: Option<(u16, u16)>,
     ) -> Self {
         let (cell_w, cell_h) = cell_size(cell_pixels);
-        let dot = dot_size(space, cell_pixels);
+        let dot = match cell_pixels {
+            // 画的时候格数是向下取整的，反过来取整就是当时的边长。
+            Some(_) => fit_scale(art.dimensions(), space, cell_pixels)
+                .floor()
+                .max(1.0),
+            None => cell_h / 2.0,
+        };
         let (width, height) = (f64::from(art.width()) * dot, f64::from(art.height()) * dot);
         let cols = ((width / cell_w).ceil() as u16).clamp(1, space.0.max(1));
         let rows = ((height / cell_h).ceil() as u16).clamp(1, space.1.max(1));
@@ -144,13 +150,11 @@ impl Picture {
     }
 }
 
-/// 像素画里一个大像素的边长。没有真像素时就是半格。
-fn dot_size(space: (u16, u16), cell_pixels: Option<(u16, u16)>) -> f64 {
-    let (_, cell_h) = cell_size(cell_pixels);
-    match cell_pixels {
-        Some(_) => (f64::from(space.1) * cell_h / ART_HEIGHT).round().max(1.0),
-        None => cell_h / 2.0,
-    }
+/// 宽高是 `size` 的图片等比放大到占满 `space`（列数、行数），要放大几倍。
+fn fit_scale(size: (u32, u32), space: (u16, u16), cell_pixels: Option<(u16, u16)>) -> f64 {
+    let (cell_w, cell_h) = cell_size(cell_pixels);
+    let (max_w, max_h) = (f64::from(space.0) * cell_w, f64::from(space.1) * cell_h);
+    (max_w / f64::from(size.0)).min(max_h / f64::from(size.1))
 }
 
 /// 抠掉背景，画成放大后能占满 `space`（列数、行数）的像素画，每个大像素只占一个像素。
@@ -161,10 +165,12 @@ pub fn pixel_art(
 ) -> RgbaImage {
     let source = cut_out(source.into_rgba8());
     let size = source.dimensions();
-    let (cell_w, cell_h) = cell_size(cell_pixels);
-    let (max_w, max_h) = (f64::from(space.0) * cell_w, f64::from(space.1) * cell_h);
-    let scale = (max_w / f64::from(size.0)).min(max_h / f64::from(size.1));
-    let dot = dot_size(space, cell_pixels);
+    let scale = fit_scale(size, space, cell_pixels);
+    // 大像素的边长。按图片实际显示的高度算：窗口窄时图片占不满高度，按窗口算会太粗。
+    let dot = match cell_pixels {
+        Some(_) => (f64::from(size.1) * scale / ART_HEIGHT).round().max(1.0),
+        None => cell_size(None).1 / 2.0,
+    };
     let dots = |length: u32| ((f64::from(length) * scale / dot) as u32).max(1);
     pixelate(&source, (dots(size.0), dots(size.1)), ART_COLORS)
 }
