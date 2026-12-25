@@ -444,7 +444,7 @@ fn copying_with_location_names_the_file_within_the_workspace() {
     let result = store.dispatch(Action::RunCommand(Command::CopyWithLocation));
     assert!(matches!(
         result.effects.as_slice(),
-        [Effect::SetClipboardText(text)] if text == "src/a.rs:1\n```rust\nfn a() {}\n```\n"
+        [Effect::SetClipboardText(text)] if text == "\nsrc/a.rs:1\n```rust\nfn a() {}\n```\n"
     ));
     let notice = store.state.ui.notice.as_ref().unwrap();
     assert_eq!(notice.text, "Copied src/a.rs:1");

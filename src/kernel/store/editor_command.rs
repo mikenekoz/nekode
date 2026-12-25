@@ -36,7 +36,9 @@ impl super::Store {
             places => format!("Copied {} places in {file}", places.len()),
         };
         let mut result = self.set_notice(notice, false);
-        result.effects = vec![Effect::SetClipboardText(texts.join("\n"))];
+        // 前后都有换行，贴在写到一半的话中间，也自己占着几行。
+        let text = format!("\n{}", texts.join("\n"));
+        result.effects = vec![Effect::SetClipboardText(text)];
         result
     }
 
