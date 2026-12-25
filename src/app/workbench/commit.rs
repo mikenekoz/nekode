@@ -205,8 +205,7 @@ impl Workbench {
         // 已经打开的文件也要开始监视。
         let version = self.store.state().editor.open_paths_version;
         self.lsp_sync.file_watcher_open_paths_version = version.wrapping_sub(1);
-        let root = self.store.state().workspace_root.clone();
-        let path = root.clone();
+        let path = self.store.state().workspace_root.clone();
         self.dispatch_kernel(KernelAction::ExplorerDirChanged { path });
         // 趁着在看改动，先把语言服务器准备好。
         if let Some(snapshot) = self.commit.snapshot.clone() {
@@ -215,8 +214,7 @@ impl Workbench {
                 .iter()
                 .filter(|change| change.after.is_some());
             let changed = changed.map(|change| snapshot.root.join(&change.path));
-            let changed: Vec<PathBuf> = changed.filter(|path| path.starts_with(&root)).collect();
-            self.with_lsp(|lsp| lsp.prepare(changed.iter().map(PathBuf::as_path)));
+            self.prepare_lsp(changed.collect());
         }
     }
 

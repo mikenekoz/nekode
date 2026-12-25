@@ -36,6 +36,8 @@ pub struct LspTask {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LspServerStatus {
     pub phase: LspServerPhase,
+    /// 服务器说工程还没加载完，这时答“没有”不算数。
+    pub is_loading: bool,
     /// 进行中的任务，按开始顺序排列。
     tasks: Vec<LspTask>,
 }
@@ -47,9 +49,15 @@ impl LspServerStatus {
         if had_tasks {
             self.tasks.clear();
         }
+        self.is_loading &= phase == LspServerPhase::Ready;
         let changed = self.phase != phase;
         self.phase = phase;
         changed || had_tasks
+    }
+
+    /// 现在问它，答案算不算数。
+    pub fn knows_the_project(&self) -> bool {
+        self.phase == LspServerPhase::Ready && !self.is_loading
     }
 
     pub fn update_task(&mut self, token: String, update: LspProgressUpdate) -> bool {

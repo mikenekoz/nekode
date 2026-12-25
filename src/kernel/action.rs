@@ -164,6 +164,10 @@ pub enum Action {
     LspAnswerOutdated {
         command: Command,
     },
+    /// 服务器还在加载，没答上来；`command` 是当初问的。
+    LspNotReadyToAnswer {
+        command: Command,
+    },
     LspApplyWorkspaceEdit {
         edit: LspWorkspaceEdit,
     },
@@ -171,6 +175,12 @@ pub enum Action {
         server: LspServerKind,
         root: PathBuf,
         phase: LspServerPhase,
+    },
+    /// 工程开始加载，或者加载完了。
+    LspLoading {
+        server: LspServerKind,
+        root: PathBuf,
+        is_loading: bool,
     },
     LspProgress {
         server: LspServerKind,

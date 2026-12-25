@@ -98,8 +98,16 @@ impl Workbench {
             | self.formulas.poll()
             | self.mascot.poll()
             | self.poll_git()
-            | self.review.poll()
+            | self.poll_reviewed_files()
             | self.poll_commit()
+    }
+
+    /// 改动读好了。看改动的时候多半要跳转，语言服务器现在就启动，不等打开文件。
+    fn poll_reviewed_files(&mut self) -> bool {
+        let changed = self.review.poll();
+        let files = self.review.files_to_prepare();
+        self.prepare_lsp(files);
+        changed
     }
 
     /// 有批注但没打开的文件，看看磁盘上变了没有。返回画面要不要更新。

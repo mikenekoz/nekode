@@ -2,7 +2,8 @@ use crate::core::edit::Motion;
 use crate::core::{perf, Command};
 use crate::kernel::completion::{rules_for, CodeContext};
 use crate::kernel::editor::DiskState;
-use crate::kernel::services::ports::LspCompletionTriggerContext;
+use crate::kernel::lsp_status::{LspProgressUpdate, LspServerPhase};
+use crate::kernel::services::ports::{LspClientKey, LspCompletionTriggerContext};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ mod explorer_command;
 mod input_dialog;
 pub(crate) mod intel;
 mod lsp_command;
+mod lsp_waiting;
 mod navigation;
 mod notes;
 mod overlay;
@@ -96,6 +98,8 @@ fn perf_action_label(action: &Action) -> &'static str {
         Action::LspAnswerOutdated { .. } => "kernel.action.lsp_answer_outdated",
         Action::LspApplyWorkspaceEdit { .. } => "kernel.action.lsp_apply_workspace_edit",
         Action::LspServerCapabilities { .. } => "kernel.action.lsp_server_capabilities",
+        Action::LspNotReadyToAnswer { .. } => "kernel.action.lsp_not_ready_to_answer",
+        Action::LspLoading { .. } => "kernel.action.lsp_loading",
         Action::LspServerPhase { .. } => "kernel.action.lsp_server_phase",
         Action::LspProgress { .. } => "kernel.action.lsp_progress",
         Action::SearchMessage(_) => "kernel.action.search_message",
@@ -438,6 +442,7 @@ impl Store {
             | Action::LspCompletionResolved { .. }
             | Action::LspSignatureHelp { .. }
             | Action::LspAnswerOutdated { .. }
+            | Action::LspNotReadyToAnswer { .. }
             | Action::LspApplyWorkspaceEdit { .. }) => self.reduce_lsp_action(action),
             Action::SetOutlineVisible(visible) => {
                 DispatchResult::changed(update(&mut self.state.ui.outline_visible, visible))
@@ -446,23 +451,40 @@ impl Store {
                 server,
                 root,
                 phase,
-            } => DispatchResult::changed(
-                self.state
-                    .lsp
-                    .server_status_mut(server, root)
-                    .set_phase(phase),
-            ),
+            } => {
+                if matches!(phase, LspServerPhase::Stopped | LspServerPhase::NotFound) {
+                    let root = root.clone();
+                    self.stop_waiting(&LspClientKey { server, root });
+                }
+                let status = self.state.lsp.server_status_mut(server, root);
+                DispatchResult::changed(status.set_phase(phase))
+            }
+            Action::LspLoading {
+                server,
+                root,
+                is_loading,
+            } => {
+                let status = self.state.lsp.server_status_mut(server, root.clone());
+                status.is_loading = is_loading;
+                self.ask_waiting(&LspClientKey { server, root })
+            }
             Action::LspProgress {
                 server,
                 root,
                 token,
                 update,
-            } => DispatchResult::changed(
-                self.state
-                    .lsp
-                    .server_status_mut(server, root)
-                    .update_task(token, update),
-            ),
+            } => {
+                // 每一步做完或者开始，都可能已经答得上来了，不必等到全部加载完。
+                let is_step = !matches!(update, LspProgressUpdate::Report { .. });
+                let status = self.state.lsp.server_status_mut(server, root.clone());
+                let changed = status.update_task(token, update);
+                let mut result = match is_step {
+                    true => self.ask_waiting(&LspClientKey { server, root }),
+                    false => DispatchResult::changed(false),
+                };
+                result.state_changed |= changed;
+                result
+            }
             Action::Note(action) => self.reduce_note_action(action),
             action @ (Action::CompletionClose
             | Action::CompletionMoveSelection { .. }
@@ -571,7 +593,11 @@ impl Store {
             }
             Command::ReloadSettings => Effect::ReloadSettings.into(),
             Command::OpenSettings => Effect::OpenSettings.into(),
-            Command::ReviewChanges => Effect::ReviewChanges.into(),
+            Command::ReviewChanges => {
+                // 去看改动了，别再从底下跳走。
+                self.state.lsp.waiting = None;
+                Effect::ReviewChanges.into()
+            }
             Command::ReloadFromDisk => self.reload_active_tab(),
             Command::ToggleSidebar => {
                 self.state.ui.sidebar_visible = !self.state.ui.sidebar_visible;

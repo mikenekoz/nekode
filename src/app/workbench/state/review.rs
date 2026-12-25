@@ -80,6 +80,8 @@ pub(in crate::app::workbench) struct ReviewState {
     /// 至少读完过一遍。
     pub(in crate::app::workbench) is_loaded: bool,
     is_loading: bool,
+    /// 打开之后还没有为这些文件启动过语言服务器。
+    needs_lsp: bool,
     asked_at: Instant,
     /// 正在读的那一遍已经过时，读完要马上再读。
     is_stale: bool,
@@ -124,6 +126,7 @@ impl ReviewState {
             files: Vec::new(),
             is_loaded: false,
             is_loading: false,
+            needs_lsp: false,
             asked_at: Instant::now(),
             is_stale: false,
             folds: ReviewFolds::default(),
@@ -156,6 +159,7 @@ impl ReviewState {
             return;
         }
         self.is_loaded = false;
+        self.needs_lsp = true;
         self.failure = None;
         self.is_stale = true;
         self.came_from = came_from;
@@ -187,6 +191,16 @@ impl ReviewState {
     pub(in crate::app::workbench) fn wants_refresh(&self) -> bool {
         let is_due = !self.is_of_commit() && self.asked_at.elapsed() > REFRESH;
         self.is_open && !self.is_loading && (self.is_stale || is_due)
+    }
+
+    /// 刚读好的、还没提交的改动涉及哪些文件；每次打开只给一次。
+    /// 历史提交的要等代码到齐，不在这里。
+    pub(in crate::app::workbench) fn files_to_prepare(&mut self) -> Vec<PathBuf> {
+        let is_due = self.is_open && self.is_loaded && !self.is_of_commit();
+        if !is_due || !std::mem::take(&mut self.needs_lsp) {
+            return Vec::new();
+        }
+        self.files().map(|file| file.path.clone()).collect()
     }
 
     /// 看历史提交时读它改过的文件，返回是不是这样。

@@ -195,6 +195,8 @@ While the search bar is open:
 | `Ctrl + t` | Workspace Symbols |
 | `Ctrl + Shift + [` / `]` | Fold / unfold (folding ranges come from the language server) |
 
+While rust-analyzer is still loading the project, a jump or a reference search you ask for is remembered and carried out as soon as it can be answered, so there is no need to press the key again. Moving the cursor cancels it.
+
 Signature help and Format Document / Selection have no default key; run them from the [command line](#command-line).
 
 **Explorer** (when focused; creating, copying, and deleting need a click on the list or `Ctrl + Shift + e` first: while the pointer merely rests on it, keys still go to the editor)
@@ -260,6 +262,8 @@ In a git repository, `Ctrl + Shift + d` puts every uncommitted change into one l
 | `Esc` / `q` | Close |
 
 nekode only reads from git: it never stages, commits, or switches branches.
+
+Opening the changes also starts the language server, so jumps usually work by the time you enter a file. On startup rust-analyzer compiles and runs the project's build scripts and proc macros; keep that in mind with code you do not trust.
 
 #### Reviewing a Commit
 
@@ -472,6 +476,18 @@ You can override per-language LSP server command/args and optional initialize op
 ```
 
 Server names: `rust-analyzer`, `gopls`, `pyright`, `tsls` (typescript-language-server), `clangd`, `jdtls`.
+
+By default rust-analyzer shares the `target` folder with your own `cargo`, so while one of them compiles, the other waits. If you often read code during a build, give rust-analyzer its own `target/rust-analyzer`; the first start then compiles everything again, and it takes up more disk space:
+
+```json
+{
+  "lsp": {
+    "servers": {
+      "rust-analyzer": { "initialization_options": { "cargo": { "targetDir": true } } }
+    }
+  }
+}
+```
 
 For Go, if `gopls` is installed under `~/go/bin`, prefer setting an absolute command path as above.
 

@@ -107,6 +107,14 @@ fn main() {
     let mut has_progress =
         std::env::var("NEKODE_LSP_STUB_SEND_PROGRESS").is_ok_and(|value| value == "1");
 
+    // 装作还在加载工程，答了一次“没有定义”才加载完。
+    let mut is_loading = std::env::var_os("NEKODE_LSP_STUB_LOADING").is_some();
+    let status = |is_loading: bool| {
+        let params = json!({"health": "ok", "quiescent": !is_loading});
+        let method = "experimental/serverStatus".to_string();
+        Message::Notification(Notification::new(method, params))
+    };
+
     loop {
         let msg = match Message::read(&mut reader) {
             Ok(Some(msg)) => msg,
@@ -118,6 +126,16 @@ fn main() {
             Message::Request(req) => {
                 trace.log(&format!("request {}", req.method));
                 let is_inlay_hint = req.method == lsp_types::request::InlayHintRequest::METHOD;
+                if is_loading && req.method == lsp_types::request::GotoDefinition::METHOD {
+                    is_loading = false;
+                    let nothing = Response::new_ok(req.id, Value::Null);
+                    for msg in [Message::Response(nothing), status(false)] {
+                        if send(&mut writer, msg).is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 let (resp, new_root, extra_msgs) =
                     handle_request(req, workspace_root.as_ref(), &mut next_server_request_id);
                 if let Some(root) = new_root {
@@ -146,6 +164,10 @@ fn main() {
             }
             Message::Notification(not) => {
                 trace.log(&format!("notification {}", not.method));
+                let is_initialized = not.method == lsp_types::notification::Initialized::METHOD;
+                if is_loading && is_initialized && send(&mut writer, status(true)).is_err() {
+                    return;
+                }
                 if not.method == lsp_types::notification::DidChangeWatchedFiles::METHOD {
                     trace.log(&format!("watched {}", not.params["changes"]));
                 }

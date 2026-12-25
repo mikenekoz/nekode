@@ -12,7 +12,7 @@ use crate::kernel::services::ports::lsp::position_at_char;
 use crate::kernel::services::ports::{LspPosition, LspPositionEncoding, LspRange, LspTextChange};
 use crate::kernel::{Action as KernelAction, FocusTarget};
 use crate::models::text_change::replay;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// 一条命令之后隔多久重新请求；`None` 表示这条命令不影响它。
@@ -101,6 +101,13 @@ impl Workbench {
         if let Some(service) = self.kernel_services.get_mut::<LspService>() {
             run(service);
         }
+    }
+
+    /// 先把看这些文件要用的服务器启动起来。工作区外的不算。
+    pub(super) fn prepare_lsp(&mut self, paths: Vec<PathBuf>) {
+        let root = self.store.state().workspace_root.clone();
+        let paths = paths.iter().map(PathBuf::as_path);
+        self.with_lsp(|lsp| lsp.prepare(paths.filter(|path| path.starts_with(&root))));
     }
 
     /// 只找管 `path` 的那个服务器；没有就什么都不做。

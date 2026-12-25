@@ -47,6 +47,7 @@ impl Workbench {
             }],
             None => self.status_left(tab),
         };
+        left.splice(..0, self.waiting_segment());
         left.splice(..0, self.commit_segments());
         left.splice(..0, self.vim_segments());
         let mut right = self.status_right(tab);
@@ -98,6 +99,16 @@ impl Workbench {
         let opening = self.commit.opening.as_ref();
         let opening = opening.map(|name| segment(format!("Opening {name}…"), theme.header_fg));
         viewing.into_iter().chain(code).chain(opening).collect()
+    }
+
+    /// 服务器还在加载，跳转要等一会儿。进度就写在后面。
+    fn waiting_segment(&self) -> Option<Segment> {
+        let question = self.store.state().awaited_question()?;
+        (question.command == Command::LspDefinition).then(|| Segment {
+            text: "Will jump when loaded".to_string(),
+            color: self.theme.core.accent_fg,
+            rank: 0,
+        })
     }
 
     /// vim 处在什么模式、正在往哪里录宏。

@@ -521,10 +521,16 @@ impl super::super::Store {
                 })
             }
             Action::LspDefinition { path, line, column } => {
+                // 等了很久才答，用户已经去看别处了，就不要再跳。
+                let is_unwanted = self.state.awaited_question().is_none();
+                if self.state.lsp.waiting.take().is_some() && is_unwanted {
+                    return DispatchResult::changed(true);
+                }
                 self.jump_to(path, Some(EditorTarget::Lsp { line, column }))
             }
             // 列表是提问时打开的。等答复时用户可能已经关掉它，不要再弹出来。
             Action::LspReferences { mut items } => {
+                self.state.lsp.waiting = None;
                 items.sort();
                 items.dedup();
                 DispatchResult::changed(self.state.locations.set_items(items))
@@ -571,6 +577,7 @@ impl super::super::Store {
             }
             Action::LspSignatureHelp { payload } => self.handle_signature_help(payload),
             Action::LspAnswerOutdated { command } => self.ask_again(command),
+            Action::LspNotReadyToAnswer { command } => self.keep_waiting(command),
             Action::LspApplyWorkspaceEdit { edit } => {
                 let mut effects = Vec::new();
                 let changed = self.apply_workspace_edit(edit, &mut effects);

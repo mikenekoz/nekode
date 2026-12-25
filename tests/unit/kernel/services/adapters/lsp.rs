@@ -290,10 +290,8 @@ fn an_empty_answer_clears_lists_and_tells_a_waiting_user() {
     }
 }
 
-#[test]
-fn a_failed_request_is_explained_or_asked_again() {
-    let host = KernelServiceHost::new(None);
-    let reader = Reader {
+fn reader(host: &KernelServiceHost) -> Reader {
+    Reader {
         server: LspServerKind::RustAnalyzer,
         root: PathBuf::from("."),
         ctx: host.context(),
@@ -306,7 +304,54 @@ fn a_failed_request_is_explained_or_asked_again() {
             name: String::new(),
         },
         encoding: Default::default(),
+        is_loading: Default::default(),
+    }
+}
+
+#[test]
+fn finding_nothing_does_not_count_until_the_project_is_loaded() {
+    let host = KernelServiceHost::new(None);
+    let reader = reader(&host);
+    let actions = || std::iter::from_fn(|| host.next_action()).collect::<Vec<_>>();
+    let answer = |kind: LspRequestKind, result: Value| {
+        lock(&reader.in_flight).insert(1, kind);
+        reader.on_response(Response::new_ok(1.into(), result));
+        actions()
     };
+    let load = |quiescent: bool| {
+        let status = json!({ "health": "ok", "quiescent": quiescent, "message": null });
+        let method = "experimental/serverStatus".to_string();
+        reader.on_notification(lsp_server::Notification::new(method, status));
+        assert!(matches!(
+            actions()[..],
+            [Action::LspLoading { is_loading, .. }] if is_loading != quiescent
+        ));
+    };
+
+    load(false);
+    for result in [Value::Null, json!([])] {
+        let actions = answer(LspRequestKind::Definition, result);
+        let command = crate::core::Command::LspDefinition;
+        assert!(
+            matches!(&actions[..], [Action::LspNotReadyToAnswer { command: asked }] if *asked == command)
+        );
+    }
+    let place = json!([{ "uri": "file:///a.rs", "range": lsp_types::Range::default() }]);
+    let found = answer(LspRequestKind::Definition, place);
+    assert!(matches!(found[..], [Action::LspDefinition { .. }]));
+    // 别的请求没有人在等，照旧。
+    let hint = answer(LspRequestKind::SignatureHelp, Value::Null);
+    assert!(matches!(hint[..], [Action::LspSignatureHelp { .. }]));
+
+    load(true);
+    let nothing = answer(LspRequestKind::Definition, Value::Null);
+    assert!(matches!(nothing[..], [Action::ShowNotice(_)]));
+}
+
+#[test]
+fn a_failed_request_is_explained_or_asked_again() {
+    let host = KernelServiceHost::new(None);
+    let reader = reader(&host);
     let fail = |kind: LspRequestKind, code: ErrorCode| {
         lock(&reader.in_flight).insert(1, kind);
         let message = "no such name\ndetails".to_string();

@@ -640,6 +640,19 @@ impl AppState {
         self.lsp.roots.client_key(&self.workspace_root, path)
     }
 
+    /// 等着服务器回答的问题；用户已经去做别的事了就没有。
+    pub fn awaited_question(&self) -> Option<&WaitingQuestion> {
+        let question = self.lsp.waiting.as_ref()?;
+        let tab = question.request.tab(&self.editor)?;
+        let is_in_front = match question.command {
+            Command::LspReferences => self.ui.overlay.active == Some(OverlayKind::Locations),
+            _ => self.ui.focus == FocusTarget::Editor && !self.ui.overlay.is_visible(),
+        };
+        let is_same_place =
+            tab.edit_version == question.request.version && tab.buffer.cursor() == question.cursor;
+        (is_in_front && is_same_place).then_some(question)
+    }
+
     /// 语言服务器还没就绪时没有。
     pub fn lsp_capabilities(&self, path: &Path) -> Option<&LspServerCapabilities> {
         self.lsp
@@ -698,6 +711,18 @@ pub struct LspState {
     roots: ProjectRoots,
     pub server_capabilities: FxHashMap<LspClientKey, LspServerCapabilities>,
     pub server_status: FxHashMap<LspClientKey, LspServerStatus>,
+    pub(in crate::kernel) waiting: Option<WaitingQuestion>,
+}
+
+/// 服务器加载完之前问的跳转或引用，等它能答了再替用户问一遍。
+#[derive(Debug, Clone)]
+pub struct WaitingQuestion {
+    pub command: Command,
+    pub(in crate::kernel) server: LspClientKey,
+    pub(in crate::kernel) request: PopupRequest,
+    pub(in crate::kernel) cursor: (usize, usize),
+    /// 问过了，没答上来，要再问。
+    pub(in crate::kernel) is_unanswered: bool,
 }
 
 impl LspState {

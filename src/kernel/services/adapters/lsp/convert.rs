@@ -744,7 +744,8 @@ pub(super) fn client_capabilities() -> lsp_types::ClientCapabilities {
             ..Default::default()
         }),
         general: Some(general),
-        ..Default::default()
+        // rust-analyzer 会说工程加载完了没有，没加载完时答“没有”不算数。
+        experimental: Some(serde_json::json!({ "serverStatusNotification": true })),
     }
 }
 

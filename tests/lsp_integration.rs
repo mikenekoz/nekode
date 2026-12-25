@@ -2169,3 +2169,68 @@ fn moving_the_mouse_after_typing_does_not_lose_the_refresh() {
         asked() > before
     });
 }
+
+#[test]
+fn a_jump_asked_while_the_project_loads_happens_once_it_is_ready() {
+    let dir = tempdir().unwrap();
+    let (a_path, target) = (
+        dir.path().join("a.rs"),
+        dir.path().join("definition_target.rs"),
+    );
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path).set("NEKODE_LSP_STUB_LOADING", "1");
+    std::fs::write(&a_path, "fn main() {}\n").unwrap();
+    std::fs::write(&target, "pub fn target() {}\n").unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    open(&mut workbench, &a_path);
+    press(&mut workbench, KeyCode::F(12));
+    drive_until(&mut workbench, &rx, Duration::from_secs(3), |workbench| {
+        let tab = workbench.state().active_tab().unwrap();
+        tab.path.as_deref() == Some(&target)
+    });
+    let asked = trace_count(&trace_path, "request textDocument/definition");
+    assert_eq!(asked, 2);
+    assert!(workbench.state().ui.notice.is_none());
+}
+
+#[test]
+fn reviewing_changes_starts_the_server_before_a_file_is_opened() {
+    let dir = tempdir().unwrap();
+    let trace_path = dir.path().join("lsp_trace.txt");
+    let _env = stub_env(&trace_path);
+    let git = |args: &[&str]| {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir.path())
+            .output();
+        assert!(git.unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "notes\n").unwrap();
+    git(&["add", "a.rs", "notes.txt"]);
+    git(&["commit", "-qm", "first"]);
+    std::fs::write(dir.path().join("a.rs"), "fn main() { new() }\n").unwrap();
+
+    let (mut workbench, rx) = start(dir.path());
+    // 仓库是在后台找的，读到了旧内容就是找到了。
+    open(&mut workbench, &notes);
+    drive_until(&mut workbench, &rx, Duration::from_secs(5), |workbench| {
+        let tab = workbench.state().active_tab();
+        tab.is_some_and(|tab| tab.changes().is_some())
+    });
+    assert!(!traced(&trace_path, "request initialize"));
+    press(&mut workbench, KeyCode::F(1));
+    for ch in "review".chars() {
+        press(&mut workbench, KeyCode::Char(ch));
+    }
+    press(&mut workbench, KeyCode::Enter);
+    drive_until(&mut workbench, &rx, Duration::from_secs(5), |_| {
+        traced(&trace_path, "request initialize")
+    });
+    assert!(!traced(&trace_path, "didOpen"));
+}

@@ -131,6 +131,15 @@ pub(super) fn command_to_ask_again(kind: &LspRequestKind) -> Option<Command> {
     }
 }
 
+/// 服务器还在加载工程，答不上来时，哪些问题要等它加载好了再问。
+pub(super) fn command_to_ask_later(kind: &LspRequestKind) -> Option<Command> {
+    match kind {
+        LspRequestKind::Definition => Some(Command::LspDefinition),
+        LspRequestKind::References => Some(Command::LspReferences),
+        _ => None,
+    }
+}
+
 fn notice(text: &str) -> Action {
     Action::ShowNotice(text.to_string())
 }

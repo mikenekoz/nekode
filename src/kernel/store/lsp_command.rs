@@ -93,6 +93,7 @@ impl super::Store {
         if let Some(reason) = self.why_unavailable(&command) {
             return self.show_notice(reason);
         }
+        self.wait_if_loading(&command);
         match command {
             Command::LspHover => self.hover_at_cursor(),
             Command::LspCompletion => self.invoke_completion(),

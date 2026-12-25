@@ -233,6 +233,9 @@ impl Workbench {
             empty_message: match kind {
                 OverlayKind::Problems => "No problems",
                 OverlayKind::CodeActions => "No code actions here",
+                OverlayKind::Locations if self.store.state().awaited_question().is_some() => {
+                    "The language server is still loading…"
+                }
                 OverlayKind::Locations => "No references",
                 OverlayKind::Symbols => "No symbols",
                 OverlayKind::Files if self.store.state().file_finder.scanning => "Listing files…",

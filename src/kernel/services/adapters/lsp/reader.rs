@@ -1,6 +1,6 @@
 //! 读服务器发来的消息，变成动作派发出去。每个服务器一个线程。
 
-use super::answers::{action_for, command_to_ask_again};
+use super::answers::{action_for, command_to_ask_again, command_to_ask_later};
 use super::convert::{diagnostics_from_params, server_capabilities_from_lsp};
 use super::process::Outbox;
 use super::requests::{InFlightRequests, LspRequestKind};
@@ -13,6 +13,7 @@ use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response}
 use lsp_types::notification::{self, Notification as _};
 use lsp_types::request::{self, Request as _};
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::Value;
 use std::cell::Cell;
 use std::io::BufReader;
@@ -32,6 +33,17 @@ pub(super) struct Reader {
     pub(super) workspace_folder: lsp_types::WorkspaceFolder,
     /// 握手时定下来的，这个服务器怎么数列。
     pub(super) encoding: Cell<LspPositionEncoding>,
+    /// 服务器说工程还没加载完。
+    pub(super) is_loading: Cell<bool>,
+}
+
+/// rust-analyzer 自己加的通知，协议里没有。
+const SERVER_STATUS: &str = "experimental/serverStatus";
+
+#[derive(Deserialize)]
+struct ServerStatus {
+    /// 没有正在加载的东西了。
+    quiescent: bool,
 }
 
 impl Reader {
@@ -83,6 +95,12 @@ impl Reader {
             let exit = Notification::new(notification::Exit::METHOD.to_string(), ());
             return lock(&self.outbox).send_now(Message::Notification(exit));
         }
+        let has_answer = !matches!(&response.result, None | Some(Value::Null))
+            && response.result != Some(Value::Array(Vec::new()));
+        let is_too_early = self.is_loading.get() && !has_answer;
+        if let Some(command) = command_to_ask_later(&kind).filter(|_| is_too_early) {
+            return self.ctx.dispatch(Action::LspNotReadyToAnswer { command });
+        }
         let mut failure = None;
         if let Some(err) = &response.error {
             let is_outdated = err.code == ErrorCode::ContentModified as i32;
@@ -119,7 +137,7 @@ impl Reader {
         lock(&self.outbox).finish_handshake();
     }
 
-    fn on_notification(&self, notification: Notification) {
+    pub(super) fn on_notification(&self, notification: Notification) {
         let params = Some(notification.params);
         match notification.method.as_str() {
             notification::PublishDiagnostics::METHOD => {
@@ -130,6 +148,16 @@ impl Reader {
             notification::Progress::METHOD => {
                 if let Some(progress) = parse::<lsp_types::ProgressParams>(params) {
                     self.on_progress(progress);
+                }
+            }
+            SERVER_STATUS => {
+                if let Some(status) = parse::<ServerStatus>(params) {
+                    self.is_loading.set(!status.quiescent);
+                    self.ctx.dispatch(Action::LspLoading {
+                        server: self.server,
+                        root: self.root.clone(),
+                        is_loading: !status.quiescent,
+                    });
                 }
             }
             notification::LogMessage::METHOD => {

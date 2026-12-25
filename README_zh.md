@@ -192,6 +192,8 @@ nekode
 | `Ctrl + t` | 工作区符号 (Workspace Symbols) |
 | `Ctrl + Shift + [` / `]` | 折叠 / 展开代码块（折叠范围由 LSP 提供） |
 
+rust-analyzer 刚启动、还在加载工程时，按下的跳转定义和查找引用会先记着，能答了自动跳过去或列出来，不用再按；这期间移动了光标就算取消。
+
 签名帮助、格式化文档 / 选区没有默认快捷键，可以通过[命令行](#命令行)执行。
 
 **文件资源管理器（聚焦时；新建、复制、删除这些要先点一下列表或按 `Ctrl + Shift + e`，鼠标只是停在上面时按键仍归编辑器）**
@@ -257,6 +259,8 @@ nekode
 | `Esc` / `q` | 关闭 |
 
 nekode 只读取 git，不会暂存、提交或切换分支。
+
+打开改动时，语言服务器就先启动，等你进到文件里多半已经能跳转了。rust-analyzer 启动时会编译并运行工程的构建脚本和过程宏，看不信任的代码时要留意。
 
 #### 审阅某次提交
 
@@ -469,6 +473,18 @@ nekode 只读取 git，不会暂存、提交或切换分支。
 ```
 
 可用的 server 名称：`rust-analyzer`、`gopls`、`pyright`、`tsls`（typescript-language-server）、`clangd`、`jdtls`。
+
+rust-analyzer 默认和你自己的 `cargo` 共用 `target` 目录，一个在编译时另一个要等着。经常一边编译一边看代码的话，可以让它单独用 `target/rust-analyzer`，代价是第一次要重新编译，也多占一份磁盘：
+
+```json
+{
+  "lsp": {
+    "servers": {
+      "rust-analyzer": { "initialization_options": { "cargo": { "targetDir": true } } }
+    }
+  }
+}
+```
 
 对 Go 而言，如果 `gopls` 安装在 `~/go/bin`，建议像上面一样显式配置绝对路径。
 
