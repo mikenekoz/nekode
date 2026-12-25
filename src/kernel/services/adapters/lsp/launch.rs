@@ -1,6 +1,7 @@
 //! 去哪里找语言服务器，用什么参数启动。
 
 use crate::kernel::services::ports::{LspClientKey, LspServerKind};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,37 @@ pub(super) fn launch_plan(workspace_root: &Path, key: &LspClientKey) -> LaunchPl
         args,
         install_hint,
     }
+}
+
+/// 代码只看不改时用的设置。
+///
+/// rust-analyzer 平时要先编译构建脚本和过程宏，再跑一遍 `cargo check`，大的工程要一两分钟，
+/// 其间跳转都没有结果。不编译的话，跳转几乎不受影响（rustc 里抽 400 处，399 处一样），
+/// 几秒钟就能用；只是看不懂宏生成的代码，报的错会不准，所以也不报。
+pub(super) fn reading_options(server: LspServerKind) -> Option<Value> {
+    match server {
+        LspServerKind::RustAnalyzer => Some(json!({
+            "cargo": { "buildScripts": { "enable": false } },
+            "procMacro": { "enable": false },
+            "checkOnSave": false,
+            "diagnostics": { "enable": false },
+        })),
+        _ => None,
+    }
+}
+
+/// 用户写了的以用户的为准，没写的用 `defaults` 里的。
+pub(super) fn merged(defaults: Option<Value>, wanted: Option<Value>) -> Option<Value> {
+    Some(match (defaults, wanted) {
+        (Some(Value::Object(mut defaults)), Some(Value::Object(wanted))) => {
+            for (name, value) in wanted {
+                let value = merged(defaults.remove(&name), Some(value))?;
+                defaults.insert(name, value);
+            }
+            Value::Object(defaults)
+        }
+        (defaults, wanted) => wanted.or(defaults)?,
+    })
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {

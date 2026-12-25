@@ -23,7 +23,7 @@ mod reader;
 mod requests;
 mod sync;
 
-use launch::launch_plan;
+use launch::{launch_plan, merged, reading_options};
 use process::LspProcess;
 use requests::InFlightRequests;
 
@@ -57,6 +57,8 @@ pub struct LspService {
     roots: ProjectRoots,
     ctx: KernelServiceContext,
     launch: LspLaunchSettings,
+    /// 代码只看不改，见 [`launch::reading_options`]。
+    is_for_reading: bool,
     clients: FxHashMap<LspClientKey, LspClient>,
     /// 找过但没找到的服务器，不再反复查找；重新加载设置时清空。
     missing: FxHashSet<LspClientKey>,
@@ -73,8 +75,30 @@ impl LspService {
             roots: ProjectRoots::default(),
             ctx,
             launch,
+            is_for_reading: false,
             clients: FxHashMap::default(),
             missing: FxHashSet::default(),
+        }
+    }
+
+    /// 代码只看不改：不检查错误，换来快得多的跳转。
+    pub fn for_reading(self) -> Self {
+        Self {
+            is_for_reading: true,
+            ..self
+        }
+    }
+
+    /// 先把看这些文件要用的服务器启动起来，每种语言一个，不等真的打开文件。
+    pub fn prepare<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) {
+        let mut started = FxHashSet::default();
+        for path in paths {
+            let Some(client) = self.client_for(path) else {
+                continue;
+            };
+            if started.insert(client.server) {
+                client.ensure_started();
+            }
         }
     }
 
@@ -106,7 +130,10 @@ impl LspService {
         Some(LaunchCommand {
             command: settings.command.or(found)?,
             args: settings.args.unwrap_or_else(default_args),
-            initialization_options: settings.initialization_options,
+            initialization_options: match self.is_for_reading {
+                true => merged(reading_options(key.server), settings.initialization_options),
+                false => settings.initialization_options,
+            },
         })
     }
 

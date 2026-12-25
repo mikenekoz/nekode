@@ -760,3 +760,58 @@ fn servers_are_told_what_the_editor_can_apply() {
         json!(["documentation", "additionalTextEdits"])
     );
 }
+
+#[test]
+fn reading_needs_no_compiling_unless_the_user_wants_it() {
+    let fixture = LaunchFixture::new();
+    fixture.install("cargo/bin/rust-analyzer");
+    let options = |launch: LspLaunchSettings, is_for_reading: bool| {
+        let (service, _host) = fixture.service(launch);
+        let service = match is_for_reading {
+            true => service.for_reading(),
+            false => service,
+        };
+        let root = fixture.path("");
+        let server = LspServerKind::RustAnalyzer;
+        let command = service.launch_command(&LspClientKey { server, root });
+        command.unwrap().initialization_options
+    };
+    assert_eq!(options(LspLaunchSettings::default(), false), None);
+    let reading = options(LspLaunchSettings::default(), true).unwrap();
+    assert_eq!(reading["checkOnSave"], json!(false));
+    assert_eq!(reading["procMacro"]["enable"], json!(false));
+
+    let mut launch = LspLaunchSettings::default();
+    let wanted = json!({ "procMacro": { "enable": true }, "cargo": { "features": "all" } });
+    let settings = LspServerSettings {
+        initialization_options: Some(wanted.clone()),
+        ..Default::default()
+    };
+    launch.servers.insert(LspServerKind::RustAnalyzer, settings);
+    let both = options(launch.clone(), true).unwrap();
+    assert_eq!(both["procMacro"]["enable"], json!(true));
+    assert_eq!(both["cargo"]["features"], json!("all"));
+    assert_eq!(both["cargo"]["buildScripts"]["enable"], json!(false));
+    assert_eq!(options(launch, false), Some(wanted));
+}
+
+#[test]
+fn servers_can_be_started_before_a_file_is_opened() {
+    let fixture = LaunchFixture::new();
+    let server = fixture.path("cargo/bin/rust-analyzer");
+    let started = fixture.path("started");
+    let script = format!(
+        "#!/bin/sh\necho one >> '{}'\nread line\n",
+        started.display()
+    );
+    write_executable(&server, &script);
+    let (mut service, _host) = fixture.service(LspLaunchSettings::default());
+    let files = ["a.rs", "b.rs", "notes.txt", "c.go"].map(|name| fixture.path(name));
+    service.prepare(files.iter().map(PathBuf::as_path));
+    let since = Instant::now();
+    while !started.exists() && since.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(std::fs::read_to_string(started).unwrap(), "one\n");
+}

@@ -205,6 +205,10 @@ impl Workbench {
             let ctx = kernel_services.context();
             let launch = with_env_lsp_command(LspLaunchSettings::default());
             let service = LspService::new(absolute_root.clone(), launch, ctx);
+            let service = match &snapshot {
+                Some(_) => service.for_reading(),
+                None => service,
+            };
             let _ = kernel_services.register(service);
         }
 
